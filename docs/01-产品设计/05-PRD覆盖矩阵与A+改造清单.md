@@ -219,10 +219,59 @@
 - Loop / Join 的 `outputSchema`：原生 DO_WHILE/JOIN 输出为引擎结构（如轮次映射、分支聚合），不会自动产出任意声明的业务字段；下游引用需按引擎输出结构或后续增加聚合映射。
 - Supervisor：当前为确定性受控调度（按 allowedAgents 顺序、maxSteps 上限、done 提前结束），不是自主规划型 Supervisor。
 
+## 3.2 开发线一（产品闭环与前端 UX）验证记录（2026-12-24）
+
+范围：不依赖 Workbench 平台 API 即可落地的产品闭环——执行中心全局运行与控制、人工任务中心、触发器与触发记录、能力开放与分享导入、Dashboard 真实统计、工作流运行设置；同时按《前端开发与 UX 设计规范》清理 shadcn-admin 示例界面并重构导航。
+
+### 官方来源与复用清单（Official First / Reuse First）
+
+- 规范与组件来源：项目内 `.trae/skills/shadcn`（rules：styling / composition / forms / icons）、`components.json`（new-york、slate、lucide、`@/components/ui` 别名）、官方 shadcn CLI 引入组件。
+- 通过官方 CLI 新增到 `apps/frontend/src/components/ui`：`chart`（Recharts 封装）、`empty`、`field`、`input-group`、`native-select`、`toggle-group`、`toggle`；已有官方组件直接复用：`card`、`table`、`tabs`、`dialog`、`sheet`、`dropdown-menu`、`collapsible`、`alert`、`alert-dialog`、`badge`、`button`、`select`、`switch`、`separator`、`skeleton`、`spinner`、`sonner`、`sidebar`、`sidebar` 布局。
+- 上游源码修改：仅将 CLI 生成文件中的 `cn` 导入由包名 `cn` 调整为项目 `@/lib/utils`（与项目其余组件一致），未改动组件行为与样式。`pnpm-lock.yaml` 恢复为项目原有 `recharts ^3.8.1` 锁定版本，未新增依赖。
+- 应用/模块/页面级复用：直接沿用 shadcn-admin 的 `SidebarProvider + AppSidebar + Main` 应用壳、页面标题+主操作区布局、Card 完整结构（Header/Title/Description/Content）、Tabs 页签模块、Dialog 表单模块、DropdownMenu 行操作菜单模块、Sheet 侧滑详情模块。
+- 页面复用：`features/dashboard` 使用官方 Chart + Card 组合；`executions / human-tasks / triggers / capabilities` 为业务适配页面，由官方组件组合而成，未手写通用 UI 原语。
+- 自研代码及必要性（仅业务适配层）：
+  - `features/operations/api.ts`、`lib/api-client.ts`：真实 API 调用与 `ApiError` 解析；
+  - `features/operations/run-status.ts`：Conductor 状态/来源到中文标签与 Badge variant 的业务映射；
+  - `features/operations/human-output-form.tsx`：按 Human 节点 `outputSchema` 生成真实表单（官方 Field/FieldGroup/Input/Switch/Textarea/FieldError 组合）；
+  - `features/operations/confirm-dialog.tsx`：官方 AlertDialog 的业务确认组合；
+  - 各页面自身只做数据加载、状态反馈与官方组件编排，不封装新的通用组件。
+
+### 渐进式披露与交互收敛
+
+| 位置 | 收敛方式 |
+|---|---|
+| Dashboard | 移除与侧边栏重复的底部快捷入口、指标卡重复跳转与「查看详情」假入口；保留指标卡、7 日图表、状态分布与最近运行 |
+| 工作流列表 | 卡片不再常驻启停 Switch 与并发 Select；次要设置收敛到卡片右上角「运行设置」按钮打开的 Dialog，卡片用 Badge 展示状态 |
+| 执行中心 | 主筛选仅保留工作流/状态，运行类型与触发来源折叠在「更多筛选」并可显示已启用数量；4 个字段不再常驻；运行详情由 Dialog 改为右侧 Sheet，概览/任务/事件用 Tabs，任务输入输出用 Collapsible |
+| 触发器 | 行操作收敛为「触发一次」+「更多操作」菜单（启用/停用、编辑、删除）；创建/编辑弹窗的 JSON 高级配置默认折叠，按需展开；弹窗内容超长时可滚动 |
+| 能力与分享 | 能力行与分享行的复制/升级/关闭、复制 Token/导入/撤销收敛到「更多操作」菜单；兼容性差异以 Badge + 列表显式展示 |
+| 全局 | 破坏性操作统一使用 ConfirmDialog（AlertDialog）；所有 Loading/Empty/Error 使用官方 Skeleton/Empty/Alert；表单使用 FieldGroup + Field + data-invalid/aria-invalid；状态反馈使用 Button + Spinner + data-icon，无自定义 isPending |
+
+### 验证记录（2026-12-24）
+
+| 验证项 | 结果 |
+|---|---|
+| 构建 | contracts、backend、frontend 构建均通过；routeTree 已重新生成包含 executions/human-tasks/triggers/capabilities |
+| 单测 | contracts 11/11、backend 1/1、frontend 14 文件 87/87 通过（`vite.config.ts` 限定 vitest 仅收集 `src/**`，避免把 Playwright e2e 当作浏览器单测） |
+| 真实 API 验证（47 项断言） | 启停/并发拒绝与触发记录、cron/时区/静态输入/映射字段校验、定时与手动触发器 CRUD、Webhook 密钥 401 与输入映射、分享创建/查询/导入（默认停用、未发布不可正式运行）/撤销后拒绝导入、能力开放/发现/兼容/固定版本调用/关闭拒绝/重新开放/升级、全局运行筛选、人工任务接口、不存在运行控制 404。说明：① 分享概要接口按设计不返回 token，脚本中该项断言口径随后修正；② 旧后端进程未加载最新级联删除实现导致删除导入工作流 500，重启加载最新构建后 DELETE 返回 200、再查 404 |
+| 既有 E2E（`workflow-editor.spec.ts`） | 16/17 通过；失败项为「草稿测试使用独立快照并在运行记录标记为测试」超时，根因是本次重启后端未携带原进程运行时环境变量：后端日志 `未配置 WORKBENCH_ORIGIN，无法调用 Workbench 平台 Agent`（本机验证原使用 `AGENT_PROVIDER=deepseek` + 平台/LLM 凭证）。属环境凭证缺失，非本次 UI/接口改动回归；带凭证重启后端后可复测 |
+| 新增 E2E（`e2e/operations.spec.ts`） | 7/7 通过：侧边栏清理、Dashboard 真实统计且无重复入口、执行中心更多筛选与 Sheet 详情、人工任务切换、触发器创建校验/高级配置折叠/更多操作/触发一次与触发记录、能力与分享兼容性及菜单、工作流运行设置 Dialog 与并发策略保存 |
+| 真实浏览器验证 | 6 个页面 × 视口/主题（桌面浅/深、平板浅、移动浅/深）共 30/30 通过：标题可见、无 console/page 错误、无页面级横向溢出、主题 class 正确；30 张截图位于 `/tmp/ux-evidence/`。期间发现并修复 Dashboard 移动端图表卡片溢出（Card 增加 `min-w-0`）与触发器/导入弹窗展开后按钮超出视口（增加 `max-h-[85vh] overflow-y-auto`） |
+| Lint | 新增与改动文件 0 error；仓库存量 3 个 `react-hooks/set-state-in-effect` error 位于未改动的编辑器文件（template-autocomplete.tsx×2、routes/workflows/$workflowId.tsx） |
+| 测试数据治理 | 验证与 E2E 结束后：工作流仅保留真实「最小闭环验证」，triggers/trigger_records/shares/capabilities 均为 0，runs 恢复为基线 5 条 |
+
+### 已知边界（显式暴露，不伪造）
+
+- 触发器定时调度为后端进程内 20 秒 tick（仅调用 Conductor 启动运行），非独立调度集群；`docs/00-工程规范` 约束下未引入第二套任务队列。
+- 能力发现/调用当前未接 Workbench 平台身份鉴权，需平台身份 API 就绪后接入；外部调用固定已开放快照版本。
+- 分享导入仅导入定义与触发器（默认停用），不携带运行历史与共享能力开放配置。
+- 移动端执行中心列表使用官方 Table 容器内部横向滚动，页面整体无横向溢出。
+
 ## 4. 后续开发线验收顺序
 
 1. **A+ 第一批**：本次完成并通过 E2E。
 2. **A+ 第二批**：编辑器体验收口。
 3. **开发线 B**：九种节点全量编译与真实执行，跑通 E2E-01/E2E-03。
 4. **开发线 C**：Workbench Agent 发现/执行/身份会话/平台触发，替换本地 Agent 文本编码与 DeepSeek 适配器。
-5. **产品补齐阶段**：执行治理、人工任务、版本/分享/能力开放、Dashboard，最终按 E2E-01～12 与 INV-01～30 验收。
+5. **开发线一（产品闭环与前端 UX）**：已完成（见 3.2）；剩余依赖平台 API 的身份鉴权与 Agent 实联归入开发线 C，最终按 E2E-01～12 与 INV-01～30 验收。
