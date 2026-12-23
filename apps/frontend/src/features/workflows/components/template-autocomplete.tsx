@@ -3,18 +3,18 @@
  * components/ui/template-autocomplete.tsx (Apache-2.0).
  * Copyright 2025 Vercel, Inc.
  *
- * 本地改动：移除 jotai 与模板插件注册表，改用本项目的 WorkflowEditor 上下文；
- * 变量候选来自上游节点显式声明的 outputSchema，不再内置 HTTP/数据库/trigger 等业务节点字段。
+ * 本地改动：候选变量来自 contracts 的控制结构数据流可见性分析，
+ * 插入值为 Conductor 原生 ${...} 表达式，引用标识使用稳定节点 id 而非显示名。
  */
 import { Check } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import type { VisibleVariable } from '@workbench-workflow/contracts'
 import { cn } from '@/lib/utils'
 import {
-  useEditorEdges,
-  useEditorNodes,
+  useSelectedNodeId,
+  useVisibleVariables,
 } from '../store/workflow-editor-store'
-import type { EditorNode, SchemaField } from '../types'
 
 type TemplateAutocompleteProps = {
   isOpen: boolean
@@ -25,57 +25,31 @@ type TemplateAutocompleteProps = {
   filter?: string
 }
 
-const getNodeDisplayName = (node: EditorNode): string =>
-  node.data.label || node.data.type
-
-// Convert schema fields to field descriptions
-const schemaToFields = (
-  schema: SchemaField[],
-  prefix = ''
-): Array<{ field: string; description: string }> => {
-  const fields: Array<{ field: string; description: string }> = []
-
-  for (const schemaField of schema) {
-    const fieldPath = prefix
-      ? `${prefix}.${schemaField.name}`
-      : schemaField.name
-    const typeLabel =
-      schemaField.type === 'array'
-        ? `${schemaField.itemType}[]`
-        : schemaField.type
-    const description = schemaField.description || typeLabel
-
-    fields.push({ field: fieldPath, description })
-
-    if (
-      schemaField.type === 'object' &&
-      schemaField.fields &&
-      schemaField.fields.length > 0
-    ) {
-      fields.push(...schemaToFields(schemaField.fields, fieldPath))
-    }
-
-    if (
-      schemaField.type === 'array' &&
-      schemaField.itemType === 'object' &&
-      schemaField.fields &&
-      schemaField.fields.length > 0
-    ) {
-      const arrayItemPath = `${fieldPath}[0]`
-      fields.push(...schemaToFields(schemaField.fields, arrayItemPath))
-    }
+function describeVariable(variable: VisibleVariable): string {
+  if (variable.source === 'workflowInput') {
+    return `工作流输入.${variable.path.join('.')}`
   }
-
-  return fields
+  if (variable.source === 'loopItem') {
+    return `${variable.nodeLabel}.当前元素${
+      variable.path.length > 0 ? `.${variable.path.join('.')}` : ''
+    }`
+  }
+  if (variable.source === 'loopIndex') {
+    return `${variable.nodeLabel}.轮次`
+  }
+  return `${variable.nodeLabel}.${variable.path.join('.')}`
 }
 
-// 输出约定未声明的节点仅暴露整体 data 字段，符合“按需声明、不伪造输出字段”的产品规则
-const getNodeFields = (node: EditorNode) => {
-  const schema = node.data.outputSchema
-  if (schema && schema.length > 0) {
-    return schemaToFields(schema)
-  }
-  return [{ field: 'data', description: 'Output data' }]
+function describeVariableMeta(variable: VisibleVariable): string {
+  const typeLabel =
+    variable.itemType
+      ? `${variable.itemType}[]`
+      : variable.type === 'any'
+        ? '变量'
+        : variable.type
+  return variable.description
+    ? `${typeLabel} · ${variable.description}`
+    : typeLabel
 }
 
 export function TemplateAutocomplete({
@@ -86,8 +60,8 @@ export function TemplateAutocomplete({
   currentNodeId,
   filter = '',
 }: TemplateAutocompleteProps) {
-  const nodes = useEditorNodes()
-  const edges = useEditorEdges()
+  const selectedNodeId = useSelectedNodeId()
+  const variables = useVisibleVariables(currentNodeId ?? selectedNodeId)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const menuRef = useRef<HTMLDivElement>(null)
   const [mounted, setMounted] = useState(false)
@@ -97,73 +71,18 @@ export function TemplateAutocomplete({
     return () => setMounted(false)
   }, [])
 
-  // Find all nodes that come before the current node
-  const getUpstreamNodes = () => {
-    if (!currentNodeId) {
-      return []
-    }
+  const options = variables.map((variable) => ({
+    token: variable.token,
+    label: describeVariable(variable),
+    meta: describeVariableMeta(variable),
+    searchText: `${describeVariable(variable)} ${variable.description ?? ''} ${
+      variable.token
+    }`.toLowerCase(),
+  }))
 
-    const visited = new Set<string>()
-    const upstream: string[] = []
-
-    const traverse = (nodeId: string) => {
-      if (visited.has(nodeId)) {
-        return
-      }
-      visited.add(nodeId)
-
-      const incomingEdges = edges.filter((edge) => edge.target === nodeId)
-      for (const edge of incomingEdges) {
-        upstream.push(edge.source)
-        traverse(edge.source)
-      }
-    }
-
-    traverse(currentNodeId)
-
-    return nodes.filter((node) => upstream.includes(node.id))
-  }
-
-  const upstreamNodes = getUpstreamNodes()
-
-  const options: Array<{
-    type: 'node' | 'field'
-    nodeId: string
-    nodeName: string
-    field?: string
-    description?: string
-    template: string
-  }> = []
-
-  for (const node of upstreamNodes) {
-    const nodeName = getNodeDisplayName(node)
-    const fields = getNodeFields(node)
-
-    options.push({
-      type: 'node',
-      nodeId: node.id,
-      nodeName,
-      template: `{{@${node.id}:${nodeName}}}`,
-    })
-
-    for (const field of fields) {
-      options.push({
-        type: 'field',
-        nodeId: node.id,
-        nodeName,
-        field: field.field,
-        description: field.description,
-        template: `{{@${node.id}:${nodeName}.${field.field}}}`,
-      })
-    }
-  }
-
-  const filteredOptions = filter
-    ? options.filter(
-        (opt) =>
-          opt.nodeName.toLowerCase().includes(filter.toLowerCase()) ||
-          (opt.field && opt.field.toLowerCase().includes(filter.toLowerCase()))
-      )
+  const normalizedFilter = filter.trim().toLowerCase()
+  const filteredOptions = normalizedFilter
+    ? options.filter((option) => option.searchText.includes(normalizedFilter))
     : options
 
   useEffect(() => {
@@ -188,7 +107,7 @@ export function TemplateAutocomplete({
         case 'Enter':
           e.preventDefault()
           if (filteredOptions[selectedIndex]) {
-            onSelect(filteredOptions[selectedIndex].template)
+            onSelect(filteredOptions[selectedIndex].token)
           }
           break
         case 'Escape':
@@ -240,28 +159,13 @@ export function TemplateAutocomplete({
                 ? 'bg-accent text-accent-foreground'
                 : 'hover:bg-accent/50'
             )}
-            key={`${option.nodeId}-${option.field || 'root'}`}
-            onClick={() => onSelect(option.template)}
+            key={option.token}
+            onClick={() => onSelect(option.token)}
             onMouseEnter={() => setSelectedIndex(index)}
           >
             <div className='flex-1'>
-              <div className='font-medium'>
-                {option.type === 'node' ? (
-                  option.nodeName
-                ) : (
-                  <>
-                    <span className='text-muted-foreground'>
-                      {option.nodeName}.
-                    </span>
-                    {option.field}
-                  </>
-                )}
-              </div>
-              {option.description && (
-                <div className='text-muted-foreground text-xs'>
-                  {option.description}
-                </div>
-              )}
+              <div className='font-medium'>{option.label}</div>
+              <div className='text-muted-foreground text-xs'>{option.meta}</div>
             </div>
             {index === selectedIndex && <Check className='h-4 w-4' />}
           </div>

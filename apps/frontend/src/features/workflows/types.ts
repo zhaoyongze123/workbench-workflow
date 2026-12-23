@@ -1,41 +1,24 @@
-// 工作流编辑器探索模块的类型定义（Spike 阶段最小模型，非最终产品 DSL）
+import type {
+  SchemaField as ContractSchemaField,
+  WorkflowNodeKind,
+} from '@workbench-workflow/contracts'
 
-export type SchemaFieldType = 'string' | 'number' | 'boolean' | 'array' | 'object';
-export type SchemaFieldItemType = 'string' | 'number' | 'boolean' | 'object';
+/** 编辑器组件复用契约层的字段定义，保证前后端同一份输出约定 */
+export type SchemaField = ContractSchemaField
 
-export interface SchemaField {
-  id?: string;
-  name: string;
-  type: SchemaFieldType;
-  itemType?: SchemaFieldItemType;
-  fields?: SchemaField[];
-  description?: string;
-}
-
-export type WorkflowNodeType =
-  | 'start'
-  | 'agent'
-  | 'condition'
-  | 'parallel'
-  | 'join'
-  | 'loop'
-  | 'supervisor'
-  | 'human'
-  | 'end';
-
-export interface EditorNodeData {
-  label: string;
-  type: WorkflowNodeType;
-  outputSchema?: SchemaField[];
-}
-
+/** 组件展示视图（由画布与业务配置派生，不作为额外状态源） */
 export interface EditorNode {
-  id: string;
-  data: EditorNodeData;
+  id: string
+  data: {
+    label: string
+    type: WorkflowNodeKind
+    outputSchema?: SchemaField[]
+  }
 }
 
 export interface EditorEdge {
-  id?: string;
-  source: string;
-  target: string;
+  id?: string
+  source: string
+  target: string
+  sourceHandle?: string
 }

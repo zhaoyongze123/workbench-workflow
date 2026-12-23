@@ -4,9 +4,11 @@
  * Copyright 2025 Vercel, Inc.
  *
  * 本地改动：移除 jotai 与模板插件注册表，改用本项目的 WorkflowEditor 上下文；
- * 节点显示名直接取节点标签，不再解析 action 插件。
+ * 底层保存 Conductor 原生 ${...} 表达式（稳定节点 id + 字段路径），
+ * 展示层将节点 id 映射为当前显示名，重命名节点不会改变变量引用。
  */
 import { useEffect, useRef, useState, type ClipboardEvent } from 'react'
+import { parseReferenceExpression } from '@workbench-workflow/contracts'
 import { cn } from '@/lib/utils'
 import {
   useEditorNodes,
@@ -24,50 +26,60 @@ export interface TemplateBadgeInputProps {
   id?: string
 }
 
-// Helper to check if a template references an existing node
-function doesNodeExist(template: string, nodes: EditorNode[]): boolean {
-  const match = template.match(/\{\{@([^:]+):([^}]+)\}\}/)
-  if (!match) return false
+const TEMPLATE_EXPRESSION_PATTERN = /\$\{([^}]+)\}/g
 
-  const nodeId = match[1]
-  return nodes.some((n) => n.id === nodeId)
+function parseToken(token: string) {
+  const inner = token.match(/^\$\{([^}]+)\}$/)
+  if (!inner) return null
+  return parseReferenceExpression(inner[1], token)
 }
 
-// Helper to get display text from template by looking up current node label
-function getDisplayTextForTemplate(
-  template: string,
-  nodes: EditorNode[]
-): string {
-  const match = template.match(/\{\{@([^:]+):([^}]+)\}\}/)
-  if (!match) return template
-
-  const nodeId = match[1]
-  const rest = match[2]
-
-  const node = nodes.find((n) => n.id === nodeId)
-  if (!node) {
-    return rest
+// 校验引用对象是否存在：流程输入需要 Start 节点，节点/循环引用需要对应稳定 id
+function doesReferenceExist(token: string, nodes: EditorNode[]): boolean {
+  const parsed = parseToken(token)
+  if (!parsed) return false
+  if (parsed.kind === 'workflowInput') {
+    return nodes.some((node) => node.data.type === 'start')
   }
-
-  const displayLabel = node.data.label
-  const dotIndex = rest.indexOf('.')
-
-  if (dotIndex === -1) {
-    return displayLabel || rest
+  if (
+    parsed.kind === 'nodeOutput' ||
+    parsed.kind === 'loopItem' ||
+    parsed.kind === 'loopIndex'
+  ) {
+    return nodes.some((node) => node.id === parsed.nodeId)
   }
+  return false
+}
 
-  const field = rest.substring(dotIndex + 1)
+// 展示层用当前节点标签替换稳定节点 id，底层存储仍为原生表达式
+function getDisplayTextForTemplate(token: string, nodes: EditorNode[]): string {
+  const parsed = parseToken(token)
+  if (!parsed) return token
 
-  if (!displayLabel) {
-    return rest
+  if (parsed.kind === 'workflowInput') {
+    return `工作流输入${
+      parsed.path.length > 0 ? `.${parsed.path.join('.')}` : ''
+    }`
   }
-
-  return `${displayLabel}.${field}`
+  const node = nodes.find((item) => item.id === parsed.nodeId)
+  const label = node?.data.label || parsed.nodeId || '未知节点'
+  if (parsed.kind === 'loopItem') {
+    return `${label}.当前元素${
+      parsed.path.length > 0 ? `.${parsed.path.join('.')}` : ''
+    }`
+  }
+  if (parsed.kind === 'loopIndex') {
+    return `${label}.轮次`
+  }
+  if (parsed.kind === 'nodeOutput') {
+    return `${label}.${parsed.path.join('.')}`
+  }
+  return parsed.expression
 }
 
 /**
  * An input component that renders template variables as styled badges
- * Converts {{@nodeId:DisplayName.field}} to badges showing "DisplayName.field"
+ * Converts ${nodeId.output.field} to badges showing "NodeLabel.field"
  */
 export function TemplateBadgeInput({
   value = '',
@@ -239,12 +251,12 @@ export function TemplateBadgeInput({
       return
     }
 
-    const pattern = /\{\{@([^:]+):([^}]+)\}\}/g
+    const pattern = new RegExp(TEMPLATE_EXPRESSION_PATTERN.source, 'g')
     let lastIndex = 0
     let match: RegExpExecArray | null
 
     while ((match = pattern.exec(text)) !== null) {
-      const [fullMatch] = match
+      const fullMatch = match[0]
       const matchStart = match.index
 
       if (matchStart > lastIndex) {
@@ -254,7 +266,7 @@ export function TemplateBadgeInput({
       }
 
       const badge = document.createElement('span')
-      const nodeExists = doesNodeExist(fullMatch, nodes)
+      const nodeExists = doesReferenceExist(fullMatch, nodes)
       badge.className = nodeExists
         ? 'inline-flex items-center gap-1 rounded bg-blue-500/10 px-1.5 py-0.5 text-blue-600 dark:text-blue-400 font-mono text-xs border border-blue-500/20 mx-0.5'
         : 'inline-flex items-center gap-1 rounded bg-red-500/10 px-1.5 py-0.5 text-red-600 dark:text-red-400 font-mono text-xs border border-red-500/20 mx-0.5'
@@ -328,11 +340,9 @@ export function TemplateBadgeInput({
       return
     }
 
-    const oldTemplates = (
-      internalValue.match(/\{\{@([^:]+):([^}]+)\}\}/g) || []
-    ).length
-    const newTemplates = (newValue.match(/\{\{@([^:]+):([^}]+)\}\}/g) || [])
-      .length
+    const tokenPattern = new RegExp(TEMPLATE_EXPRESSION_PATTERN.source, 'g')
+    const oldTemplates = (internalValue.match(tokenPattern) || []).length
+    const newTemplates = (newValue.match(tokenPattern) || []).length
 
     if (newTemplates > oldTemplates) {
       setInternalValue(newValue)

@@ -1,0 +1,162 @@
+import type {
+  ConductorTaskDef,
+  ConductorWorkflowDef,
+  EditorCanvasDocument,
+  JsonValue,
+  WorkbenchBusinessConfig,
+} from '@workbench-workflow/contracts'
+
+export interface WorkflowSummary {
+  id: string
+  name: string
+  draftRevision: number
+  publishedVersion: number | null
+  updatedAt: string
+}
+
+export interface WorkflowDraftResponse {
+  id: string
+  name: string
+  canvas: EditorCanvasDocument
+  business: WorkbenchBusinessConfig
+  draftRevision: number
+  publishedVersion: number | null
+  publishedDefinition: ConductorWorkflowDef | null
+  updatedAt: string
+}
+
+export interface PublishResponse {
+  version: number
+  workflowDef: ConductorWorkflowDef
+  taskDef: ConductorTaskDef
+}
+
+export interface StartRunResponse {
+  runId: string
+  workflowId: string
+  workflowVersion: number
+  conductorWorkflowId: string
+}
+
+export interface RunTaskView {
+  taskId: string | null
+  referenceTaskName: string | null
+  taskType: string | null
+  taskDefName: string | null
+  status: string | null
+  inputData: Record<string, unknown>
+  outputData: Record<string, unknown> | null
+  reasonForIncompletion: string | null
+  iteration: number | null
+  startTime: number | null
+  endTime: number | null
+}
+
+export interface RunView {
+  runId: string
+  workflowId: string
+  workflowVersion: number
+  conductorWorkflowId: string
+  status: string
+  input: Record<string, JsonValue>
+  output: Record<string, JsonValue> | null
+  reasonForIncompletion: string | null
+  startTime: number | null
+  endTime: number | null
+  createdAt: string
+  tasks: RunTaskView[]
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly issues: string[] = []
+  ) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  })
+  const text = await response.text()
+  let payload: unknown = undefined
+  if (text.length > 0) {
+    try {
+      payload = JSON.parse(text)
+    } catch {
+      payload = text
+    }
+  }
+  if (!response.ok) {
+    const record =
+      payload !== null && typeof payload === 'object'
+        ? (payload as Record<string, unknown>)
+        : {}
+    const baseMessage =
+      typeof record.message === 'string'
+        ? record.message
+        : `请求失败 (HTTP ${response.status})`
+    const rawIssues = Array.isArray(record.issues)
+      ? record.issues.filter((item): item is string => typeof item === 'string')
+      : []
+    throw new ApiError(baseMessage, response.status, rawIssues)
+  }
+  return payload as T
+}
+
+export function listWorkflows(): Promise<WorkflowSummary[]> {
+  return request<WorkflowSummary[]>('/api/workflows')
+}
+
+export function createWorkflow(payload: {
+  name: string
+  canvas: EditorCanvasDocument
+  business: WorkbenchBusinessConfig
+}): Promise<WorkflowDraftResponse> {
+  return request<WorkflowDraftResponse>('/api/workflows', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function getWorkflow(id: string): Promise<WorkflowDraftResponse> {
+  return request<WorkflowDraftResponse>(`/api/workflows/${id}`)
+}
+
+export function saveWorkflowDraft(
+  id: string,
+  payload: { canvas: EditorCanvasDocument; business: WorkbenchBusinessConfig }
+): Promise<WorkflowDraftResponse> {
+  return request<WorkflowDraftResponse>(`/api/workflows/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function publishWorkflow(id: string): Promise<PublishResponse> {
+  return request<PublishResponse>(`/api/workflows/${id}/publish`, {
+    method: 'POST',
+  })
+}
+
+export function startWorkflowRun(
+  workflowId: string,
+  input: Record<string, JsonValue>
+): Promise<StartRunResponse> {
+  return request<StartRunResponse>(`/api/workflows/${workflowId}/runs`, {
+    method: 'POST',
+    body: JSON.stringify({ input }),
+  })
+}
+
+export function getWorkflowRun(runId: string): Promise<RunView> {
+  return request<RunView>(`/api/runs/${runId}`)
+}
