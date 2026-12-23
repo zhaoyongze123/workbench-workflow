@@ -38,16 +38,16 @@
 | ED-04 编辑辅助 | 已验证 | 撤销、重做、多选、复制粘贴、快捷键（⌘S/Z/Y/C/V/D/A、Delete、Esc） | — |
 | ED-05 节点属性配置 | 已验证 | 九类节点属性面板 | 控制节点表单已具备，执行属开发线 B |
 | ED-06 草稿保存 | 已验证 | 保存、dirty 状态、刷新恢复 | — |
-| ED-07 校验反馈 | 部分 | 发布前校验接口 + 问题面板（阻断/风险、点击定位节点）；发布前强制校验 | 控制节点校验随开发线 B 补全 |
+| ED-07 校验反馈 | 已验证 | 发布前校验接口 + 问题面板（阻断/风险、点击定位节点）；控制节点配置与拓扑编译校验 | 发布时引擎外部依赖错误仍需人工排查 |
 | ED-08 调试入口 | 已验证 | 草稿全流程测试、单节点测试入口；RunDialog/面板显示测试标记与副作用提示 | 单节点目前支持线性可编译节点，控制节点待 B |
 | ND-01 Start | 部分 | 统一输入 Schema 配置 | 触发器入口；SchemaBuilder 必填/默认值补完中 |
 | ND-02 Agent | 部分 | 引用编码、指令、输入映射、输出约定、执行策略 | 真实 Agent 选择器（开发线 C）；会话策略表单 |
-| ND-03 Condition | 仅表单 | 分支与结构化规则配置（本次改可视化规则） | SWITCH 编译与执行（开发线 B） |
-| ND-04 Parallel | 仅表单 | 节点配置与画布 | FORK_JOIN 编译与执行（开发线 B） |
-| ND-05 Join | 仅表单 | 汇聚规则配置 | JOIN 编译与执行（开发线 B） |
-| ND-06 Loop | 仅表单 | 条件/集合模式、次数边界 | DO_WHILE 编译、轮次追溯（开发线 B） |
-| ND-07 Supervisor | 仅表单 | 目标、允许 Agent、最大步数 | Worker 受控调度与动态任务记录（开发线 B） |
-| ND-08 Human | 仅表单 | 标题、说明、处理角色、输出约定 | HUMAN 任务、待办、挂起恢复（开发线 B/C） |
+| ND-03 Condition | 已验证 | 可视化规则编辑；分支端口 sourceHandle 映射；编译为 SWITCH javascript（decisionCases/defaultCase）；真实执行验证通过 | 分支表达式基于 Conductor JS 上下文，复杂表达式错误需在运行/校验时排查 |
+| ND-04 Parallel | 已验证 | 多条分支出边编译为 FORK_JOIN，分支任务真实并行执行并汇聚 | 分支内嵌套复杂控制结构可用但 UI 未做专门约束提示 |
+| ND-05 Join | 部分 | 编译为原生 JOIN（joinOn/joinMode），真实并行汇聚验证通过 | Conductor 原生仅等待全部分支；waitFor=any 当前显式校验拒绝，待后续方案 |
+| ND-06 Loop | 部分 | 循环体 parentId 作用域 + body/next 端口；条件/集合模式编译为 DO_WHILE（maxIterations 边界、loopItem/loopIndex），真实执行验证通过；轮次状态回显归一化 | Loop 自定义 outputSchema 字段尚不能由原生 DO_WHILE 自动产出，待聚合映射阶段 |
+| ND-07 Supervisor | 已验证 | 编译为 workbench_supervisor SIMPLE 任务；Worker 按 allowedAgents/maxSteps 受控调用真实 Agent 并校验输出约定，真实执行验证通过 | 当前为确定性轮询调度，自主规划型调度待后续增强 |
+| ND-08 Human | 已验证 | 编译为 HUMAN 任务；新增人工任务提交接口与运行记录处理弹窗；真实并行/循环中挂起推进验证通过 | 人工待办中心/指派通知待执行中心阶段 |
 | ND-09 End | 已验证 | 输出映射、编译为 outputParameters | 文件产物输出（DT-06） |
 | DT-01 流程输入 | 部分 | SchemaBuilder 输入定义；后端校验必填/类型 | 本次补中文化、必填、默认值；约束细化 |
 | DT-02 输入映射 | 部分 | 模板变量与本次变量选择器 | 文件/产物引用；类型兼容检查 |
@@ -77,7 +77,7 @@
 | VA-05 外部资源校验 | 部分 | 发布时校验 agentCode 非空 | 真实 Agent 可用性与授权（开发线 C） |
 | VA-06 版本兼容 | 未开始 | — | 触发器与开放能力兼容检查 |
 | VA-07 错误定位 | 部分 | 后端错误信息/toast | 问题列表与点击定位节点 |
-| TEST-01 单节点测试 | 部分 | 截取目标节点及上游依赖、自动补测试 End、独立测试快照与真实执行；Start 节点禁止单测 | 控制节点单节点测试待开发线 B；副作用提示已展示 |
+| TEST-01 单节点测试 | 部分 | 截取目标节点及上游依赖、自动补测试 End、独立测试快照与真实执行；支持 Agent/Human/Supervisor/End 与 Condition（所有分支汇入测试 End） | Parallel/Join/Loop 依赖完整分支/循环体结构，当前显式提示使用“测试整个草稿” |
 | TEST-02 完整流程测试 | 已验证 | 使用当前编辑态草稿独立测试快照，注册 `ww_test_<id>` 独立测试定义，不改正式发布版本 | — |
 | TEST-03 测试记录与追溯 | 部分 | 运行记录带“草稿测试/单节点测试”标记并展示测试版本 | 独立筛选与生产统计排除待执行中心阶段 |
 | VER-01 保存草稿 | 已验证 | 草稿 revision 递增 | — |
@@ -170,7 +170,7 @@
 | A+-08 | 节点复制粘贴与快捷键 | 工具栏复制按钮、属性面板复制节点；⌘C/⌘V/⌘D/⌘Z/⌘⇧Z/⌘A、Delete 弹确认、Esc 清空选择；输入框内不拦截原生快捷键 | 已完成 |
 | A+-09 | 定位节点与自动布局 | 工具栏节点定位菜单；问题面板定位联动画布居中；自动布局按无环层级排布并适应画布 | 已完成 |
 | A+-10 | 版本历史与回滚 | 发布快照入库；版本页签展示历史列表、当前标记；回滚前重新校验并确认引擎版本存在，不修改草稿 | 已完成 |
-| A+-11 | 草稿测试标记与测试入口 | 工具栏“测试”支持整个草稿/仅选中节点；独立 `ww_test_<id>` 测试定义与测试快照，不改正式发布版本；运行记录显示测试标记；对话框提示真实副作用 | 已完成（控制节点单测待开发线 B） |
+| A+-11 | 草稿测试标记与测试入口 | 工具栏“测试”支持整个草稿/仅选中节点；独立 `ww_test_<id>` 测试定义与测试快照，不改正式发布版本；运行记录显示测试标记；对话框提示真实副作用 | 已完成（Condition 单测与全草稿控制流测试已支持；Parallel/Join/Loop 须使用整个草稿测试） |
 
 ### A+ 第二批验证记录（2026-12-24）
 
@@ -201,6 +201,23 @@
 - 可视变量摘要：`visible-variables-hint.tsx`
 - 条件规则：`apps/frontend/src/features/workflows/config/condition-branches-editor.tsx`
 - 输入/输出 Schema：`apps/frontend/src/features/workflows/components/schema-builder.tsx`
+
+## 3.1 开发线 B 验证记录（2026-12-24）
+
+| 验证项 | 结果 |
+|---|---|
+| 编译器与契约单测 | contracts 11/11 通过（线性、Condition、Parallel/Join、Loop、Human/Supervisor、可见性） |
+| Condition 真实执行 | 高分输入命中 SWITCH 分支并执行 Agent；默认输入仅执行 SWITCH 空分支完成；Condition 单节点测试 COMPLETED 且不改变 publishedVersion |
+| Parallel + Human + Join 真实执行 | FORK_JOIN 并行启动真实 Agent 与 HUMAN 任务；通过提交接口完成人工任务后 JOIN 汇聚，全部任务 COMPLETED，最终输出包含 Agent 结果与人工 approved |
+| Loop 真实执行 | 集合模式遍历 2 项真实执行 2 轮 Agent（任务名 `body_1__1/__2`）；条件模式 + maxIterations=2 + Human 循环体完成 2 轮并终止；轮次状态回显归一到原节点 |
+| Supervisor 真实执行 | `workbench_supervisor` 任务按 allowedAgents/maxSteps 调用真实 Agent，输出字段通过 outputSchema 校验，`output.supervisor.steps=1` |
+| 浏览器 E2E | 16 条既有/控制端口与人工任务 UI 用例通过；新增人工任务提交弹窗推进流程用例（17 条回归） |
+| 数据清理 | `[E2E]`/`[VERIFY]` 工作流 0 条、测试运行 0 条；真实工作流 publishedVersion=4、draftRevision=16 未变化 |
+
+### 已知原生边界（显式暴露，不伪造）
+- Join `waitFor=any`：Conductor 3.34.12 的 JOIN 仅按 joinOn 等待全部分支，`joinMode` 只有 SYNC/ASYNC 且均等待全部；当前校验与编译显式拒绝 `any`。
+- Loop / Join 的 `outputSchema`：原生 DO_WHILE/JOIN 输出为引擎结构（如轮次映射、分支聚合），不会自动产出任意声明的业务字段；下游引用需按引擎输出结构或后续增加聚合映射。
+- Supervisor：当前为确定性受控调度（按 allowedAgents 顺序、maxSteps 上限、done 提前结束），不是自主规划型 Supervisor。
 
 ## 4. 后续开发线验收顺序
 
