@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   jsonValueSchema,
@@ -162,7 +162,22 @@ export class ExecutionsService {
     if (!run) {
       throw new NotFoundException(`运行记录不存在: ${runId}`);
     }
+    return this.buildRunView(run);
+  }
 
+  /** 工作流运行记录列表（按创建时间倒序，状态与任务详情实时读取 Conductor） */
+  async listRuns(workflowId: string): Promise<RunView[]> {
+    const workflow = await this.workflows.requireRow(workflowId);
+    const runs = await this.db
+      .select()
+      .from(workflowRuns)
+      .where(eq(workflowRuns.workflowId, workflow.id))
+      .orderBy(desc(workflowRuns.createdAt))
+      .limit(20);
+    return Promise.all(runs.map((run) => this.buildRunView(run)));
+  }
+
+  private async buildRunView(run: typeof workflowRuns.$inferSelect): Promise<RunView> {
     let execution: Record<string, unknown>;
     try {
       execution = await this.conductor.getWorkflowExecution(run.conductorWorkflowId);

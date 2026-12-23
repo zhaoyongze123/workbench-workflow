@@ -13,6 +13,12 @@ export class ExecutionsController {
     return this.executions.startRun(workflowId, body);
   }
 
+  @Get('workflows/:workflowId/runs')
+  @ApiOperation({ summary: '列出工作流运行记录（实时读取 Conductor 状态与任务详情）' })
+  listRuns(@Param('workflowId') workflowId: string) {
+    return this.executions.listRuns(workflowId);
+  }
+
   @Get('runs/:runId')
   @ApiOperation({ summary: '查询运行状态、实际任务输入输出与最终结果（实时读取 Conductor）' })
   getRun(@Param('runId') runId: string) {

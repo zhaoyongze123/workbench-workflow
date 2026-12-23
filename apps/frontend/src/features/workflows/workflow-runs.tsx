@@ -1,0 +1,629 @@
+/**
+ * Adapted from vercel-labs/workflow-builder-template
+ * components/workflow/workflow-runs.tsx (Apache-2.0).
+ * Copyright 2025 Vercel, Inc.
+ *
+ * 本地改动：
+ * - 移除 Jotai/Next Image/插件输出配置依赖，接入本项目 workflow runs API；
+ * - 运行记录与步骤日志直接映射 Conductor 真实执行任务，不伪造执行数据；
+ * - 变更日志初建于 run.tasks 的真实输入/输出/失败原因，并支持自动刷新运行中记录。
+ */
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Copy,
+  Loader2,
+  Play,
+  X,
+} from 'lucide-react'
+import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
+import { toast } from 'sonner'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Spinner } from '@/components/ui/spinner'
+import { cn } from '@/lib/utils'
+import {
+  listWorkflowRuns,
+  type RunTaskView,
+  type RunView,
+} from './api/workflows-api'
+
+type LogStatus = 'pending' | 'running' | 'success' | 'error'
+type RunStatus = 'pending' | 'running' | 'success' | 'error' | 'cancelled'
+
+type ExecutionLog = {
+  id: string
+  nodeId: string
+  nodeName: string
+  nodeType: string
+  status: LogStatus
+  startedAtMs: number
+  durationMs: number | null
+  input?: unknown
+  output?: unknown
+  error: string | null
+}
+
+type WorkflowExecution = {
+  id: string
+  conductorWorkflowId: string
+  version: number
+  status: RunStatus
+  startedAtMs: number
+  durationMs: number | null
+  error: string | null
+  input: unknown
+  output: unknown
+  tasks: ExecutionLog[]
+}
+
+type WorkflowRunsProps = {
+  workflowId: string
+  isActive?: boolean
+  refreshRef?: React.MutableRefObject<(() => Promise<void>) | null>
+  selectedRunId?: string | null
+  onSelectRun?: (run: RunView | null) => void
+}
+
+function mapRunStatus(status: string): RunStatus {
+  switch (status) {
+    case 'COMPLETED':
+      return 'success'
+    case 'FAILED':
+    case 'TERMINATED':
+    case 'TIMED_OUT':
+      return 'error'
+    case 'RUNNING':
+    case 'PAUSED':
+      return 'running'
+    case 'CANCELLED':
+    case 'CANCELED':
+      return 'cancelled'
+    default:
+      return 'pending'
+  }
+}
+
+function mapTaskStatus(status: string | null): LogStatus {
+  switch (status) {
+    case 'COMPLETED':
+      return 'success'
+    case 'FAILED':
+    case 'FAILED_WITH_TERMINAL_ERROR':
+    case 'TIMED_OUT':
+    case 'TERMINATED':
+    case 'CANCELED':
+    case 'CANCELLED':
+      return 'error'
+    case 'IN_PROGRESS':
+      return 'running'
+    default:
+      return 'pending'
+  }
+}
+
+function mapTaskToLog(task: RunTaskView, index: number): ExecutionLog {
+  const startedAtMs = task.startTime ?? 0
+  const durationMs =
+    task.startTime !== null && task.endTime !== null
+      ? Math.max(0, task.endTime - task.startTime)
+      : null
+  return {
+    id: task.taskId ?? `${task.referenceTaskName ?? 'task'}-${index}`,
+    nodeId: task.referenceTaskName ?? task.taskId ?? `task-${index}`,
+    nodeName: task.referenceTaskName ?? task.taskId ?? `任务 ${index + 1}`,
+    nodeType: task.taskType ?? task.taskDefName ?? 'TASK',
+    status: mapTaskStatus(task.status),
+    startedAtMs,
+    durationMs,
+    input: task.inputData,
+    output: task.outputData ?? undefined,
+    error: task.reasonForIncompletion,
+  }
+}
+
+function mapRunToExecution(run: RunView): WorkflowExecution {
+  return {
+    id: run.runId,
+    conductorWorkflowId: run.conductorWorkflowId,
+    version: run.workflowVersion,
+    status: mapRunStatus(run.status),
+    startedAtMs: run.startTime ?? new Date(run.createdAt).getTime(),
+    durationMs:
+      run.startTime !== null && run.endTime !== null
+        ? Math.max(0, run.endTime - run.startTime)
+        : null,
+    error: run.reasonForIncompletion,
+    input: run.input,
+    output: run.output,
+    tasks: run.tasks.map(mapTaskToLog),
+  }
+}
+
+function getRelativeTime(timestamp: number): string {
+  const diff = Date.now() - timestamp
+  const seconds = Math.floor(diff / 1000)
+  if (seconds < 60) return '刚刚'
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes} 分钟前`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小时前`
+  const days = Math.floor(hours / 24)
+  if (days < 30) return `${days} 天前`
+  return new Date(timestamp).toLocaleDateString('zh-CN')
+}
+
+function formatDuration(durationMs: number | null): string | null {
+  if (durationMs === null) return null
+  if (durationMs < 1000) return `${durationMs}ms`
+  return `${(durationMs / 1000).toFixed(2)}s`
+}
+
+function CopyButton({
+  data,
+  isError = false,
+}: {
+  data: unknown
+  isError?: boolean
+}) {
+  return (
+    <Button
+      className='h-7 px-2'
+      onClick={() => {
+        const text = typeof data === 'string' ? data : JSON.stringify(data, null, 2)
+        void navigator.clipboard
+          .writeText(text)
+          .then(() => toast.success('已复制到剪贴板'))
+          .catch(() => toast.error('复制失败'))
+      }}
+      size='sm'
+      type='button'
+      variant='ghost'
+    >
+      <Copy className={cn('h-3 w-3', isError && 'text-red-600')} />
+    </Button>
+  )
+}
+
+function CollapsibleSection({
+  title,
+  children,
+  defaultExpanded = false,
+  copyData,
+  isError = false,
+}: {
+  title: string
+  children: React.ReactNode
+  defaultExpanded?: boolean
+  copyData?: unknown
+  isError?: boolean
+}) {
+  const [isOpen, setIsOpen] = useState(defaultExpanded)
+  return (
+    <div>
+      <div className='mb-2 flex w-full items-center justify-between'>
+        <button
+          className='flex items-center gap-1.5'
+          onClick={() => setIsOpen(!isOpen)}
+          type='button'
+        >
+          {isOpen ? (
+            <ChevronDown className='text-muted-foreground h-3 w-3' />
+          ) : (
+            <ChevronRight className='text-muted-foreground h-3 w-3' />
+          )}
+          <span className='text-muted-foreground text-xs font-medium tracking-wide uppercase'>
+            {title}
+          </span>
+        </button>
+        {copyData !== undefined && (
+          <CopyButton data={copyData} isError={isError} />
+        )}
+      </div>
+      {isOpen && children}
+    </div>
+  )
+}
+
+function OutputDisplay({ output }: { output: unknown }) {
+  return (
+    <CollapsibleSection copyData={output} title='输出'>
+      <pre className='bg-muted/50 overflow-auto rounded-lg border p-3 font-mono text-xs leading-relaxed'>
+        {JSON.stringify(output, null, 2)}
+      </pre>
+    </CollapsibleSection>
+  )
+}
+
+function ExecutionLogEntry({
+  log,
+  isExpanded,
+  onToggle,
+  getStatusIcon,
+  getStatusDotClass,
+  isFirst,
+  isLast,
+}: {
+  log: ExecutionLog
+  isExpanded: boolean
+  onToggle: () => void
+  getStatusIcon: (status: string) => JSX.Element
+  getStatusDotClass: (status: string) => string
+  isFirst: boolean
+  isLast: boolean
+}) {
+  const duration = formatDuration(log.durationMs)
+  return (
+    <div className='relative flex gap-3'>
+      <div className='relative -ml-px flex flex-col items-center pt-2'>
+        {!isFirst && <div className='bg-border absolute bottom-full h-2 w-px' />}
+        <div
+          className={cn(
+            'z-10 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-0',
+            getStatusDotClass(log.status)
+          )}
+        >
+          {getStatusIcon(log.status)}
+        </div>
+        {!isLast && (
+          <div className='bg-border absolute top-[calc(0.5rem+1.25rem)] bottom-0 w-px' />
+        )}
+      </div>
+
+      <div className='min-w-0 flex-1'>
+        <button
+          className='group hover:bg-muted/50 w-full rounded-lg py-2 text-left transition-colors'
+          onClick={onToggle}
+          type='button'
+        >
+          <div className='flex items-center gap-3'>
+            <div className='min-w-0 flex-1'>
+              <div className='flex items-center gap-2'>
+                {isExpanded ? (
+                  <ChevronDown className='text-muted-foreground h-3.5 w-3.5 shrink-0' />
+                ) : (
+                  <ChevronRight className='text-muted-foreground h-3.5 w-3.5 shrink-0' />
+                )}
+                <span className='group-hover:text-foreground truncate text-sm font-medium transition-colors'>
+                  {log.nodeName}
+                </span>
+                <Badge className='max-w-32 truncate' variant='outline'>
+                  {log.nodeType}
+                </Badge>
+              </div>
+            </div>
+            {duration && (
+              <span className='text-muted-foreground shrink-0 font-mono text-xs tabular-nums'>
+                {duration}
+              </span>
+            )}
+          </div>
+        </button>
+
+        {isExpanded && (
+          <div className='mt-2 mb-2 space-y-3 px-3'>
+            {log.input !== null && log.input !== undefined && (
+              <CollapsibleSection copyData={log.input} title='输入'>
+                <pre className='bg-muted/50 overflow-auto rounded-lg border p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap'>
+                  {JSON.stringify(log.input, null, 2)}
+                </pre>
+              </CollapsibleSection>
+            )}
+            {log.output !== null && log.output !== undefined && (
+              <OutputDisplay output={log.output} />
+            )}
+            {log.error && (
+              <CollapsibleSection
+                copyData={log.error}
+                defaultExpanded
+                isError
+                title='错误'
+              >
+                <pre className='overflow-auto rounded-lg border border-red-500/20 bg-red-500/5 p-3 font-mono text-xs leading-relaxed text-red-600 whitespace-pre-wrap'>
+                  {log.error}
+                </pre>
+              </CollapsibleSection>
+            )}
+            {!(log.input || log.output || log.error) && (
+              <div className='bg-muted/30 text-muted-foreground rounded-lg border py-4 text-center text-xs'>
+                暂无任务数据
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export function WorkflowRuns({
+  workflowId,
+  isActive = false,
+  refreshRef,
+  selectedRunId: controlledSelectedRunId,
+  onSelectRun,
+}: WorkflowRunsProps) {
+  const [executions, setExecutions] = useState<WorkflowExecution[]>([])
+  const [rawRuns, setRawRuns] = useState<RunView[]>([])
+  const [expandedRuns, setExpandedRuns] = useState<Set<string>>(new Set())
+  const [expandedLogs, setExpandedLogs] = useState<Set<string>>(new Set())
+  const [selectedExecutionId, setSelectedExecutionId] = useState<string | null>(
+    controlledSelectedRunId ?? null
+  )
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const autoExpandedExecutionRef = useRef<string | null>(null)
+
+  const loadExecutions = useCallback(
+    async (showLoading = true) => {
+      if (!workflowId) {
+        setLoading(false)
+        return
+      }
+      try {
+        if (showLoading) setLoading(true)
+        const data = await listWorkflowRuns(workflowId)
+        setRawRuns(data)
+        setExecutions(data.map(mapRunToExecution))
+        setError(null)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err))
+      } finally {
+        if (showLoading) setLoading(false)
+      }
+    },
+    [workflowId]
+  )
+
+  useEffect(() => {
+    void loadExecutions()
+  }, [loadExecutions])
+
+  useEffect(() => {
+    if (isActive) {
+      void loadExecutions(false)
+    }
+  }, [isActive, loadExecutions])
+
+  useEffect(() => {
+    if (refreshRef) {
+      refreshRef.current = () => loadExecutions(false)
+      return () => {
+        refreshRef.current = null
+      }
+    }
+  }, [refreshRef, loadExecutions])
+
+  // 运行中的记录自动刷新，终态后停止轮询
+  useEffect(() => {
+    if (executions.length === 0) return
+    const hasActive = executions.some(
+      (execution) => execution.status === 'running' || execution.status === 'pending'
+    )
+    if (!hasActive) return
+    const timer = window.setTimeout(() => {
+      void loadExecutions(false)
+    }, 2000)
+    return () => window.clearTimeout(timer)
+  }, [executions, loadExecutions])
+
+  useEffect(() => {
+    if (selectedExecutionId === null && executions.length > 0) {
+      const autoExpandId =
+        controlledSelectedRunId ??
+        rawRuns.find((run) => !['COMPLETED', 'FAILED', 'TERMINATED'].includes(run.status))
+          ?.runId ??
+        null
+      if (
+        autoExpandId &&
+        autoExpandedExecutionRef.current !== autoExpandId &&
+        executions.some((execution) => execution.id === autoExpandId)
+      ) {
+        autoExpandedExecutionRef.current = autoExpandId
+        setExpandedRuns((prev) => new Set(prev).add(autoExpandId))
+      }
+    }
+  }, [executions, rawRuns, selectedExecutionId, controlledSelectedRunId])
+
+  useEffect(() => {
+    if (controlledSelectedRunId !== undefined) {
+      setSelectedExecutionId(controlledSelectedRunId)
+    }
+  }, [controlledSelectedRunId])
+
+  const toggleRun = (runId: string) => {
+    setExpandedRuns((prev) => {
+      const next = new Set(prev)
+      if (next.has(runId)) next.delete(runId)
+      else next.add(runId)
+      return next
+    })
+  }
+
+  const toggleLog = (logId: string) => {
+    setExpandedLogs((prev) => {
+      const next = new Set(prev)
+      if (next.has(logId)) next.delete(logId)
+      else next.add(logId)
+      return next
+    })
+  }
+
+  const selectRun = (runId: string) => {
+    setSelectedExecutionId(runId)
+    onSelectRun?.(rawRuns.find((run) => run.runId === runId) ?? null)
+  }
+
+  const getStatusIcon = (status: string) => {
+    switch (status) {
+      case 'success':
+        return <Check className='h-3 w-3 text-white' />
+      case 'error':
+        return <X className='h-3 w-3 text-white' />
+      case 'running':
+        return <Loader2 className='h-3 w-3 animate-spin text-white' />
+      default:
+        return <Clock className='h-3 w-3 text-white' />
+    }
+  }
+
+  const getStatusDotClass = (status: string) => {
+    switch (status) {
+      case 'success':
+        return 'bg-green-600'
+      case 'error':
+        return 'bg-red-600'
+      case 'running':
+        return 'bg-blue-600'
+      default:
+        return 'bg-muted-foreground'
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className='flex items-center justify-center py-12'>
+        <Spinner />
+      </div>
+    )
+  }
+
+  if (error && executions.length === 0) {
+    return (
+      <div className='flex flex-col items-center justify-center gap-3 py-12 text-center'>
+        <p className='text-destructive text-sm'>加载运行记录失败：{error}</p>
+        <Button onClick={() => void loadExecutions()} size='sm' variant='outline'>
+          重试
+        </Button>
+      </div>
+    )
+  }
+
+  if (executions.length === 0) {
+    return (
+      <div className='flex flex-col items-center justify-center py-16'>
+        <div className='mb-3 rounded-lg border border-dashed p-4'>
+          <Play className='text-muted-foreground h-6 w-6' />
+        </div>
+        <div className='text-foreground text-sm font-medium'>暂无运行记录</div>
+        <div className='text-muted-foreground mt-1 text-xs'>
+          运行已发布的工作流后，真实执行结果会显示在这里
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className='space-y-3'>
+      {error && <p className='text-destructive text-xs'>刷新失败：{error}</p>}
+      {executions.map((execution, index) => {
+        const isExpanded = expandedRuns.has(execution.id)
+        const isSelected = selectedExecutionId === execution.id
+        const duration = formatDuration(execution.durationMs)
+        return (
+          <div
+            className={cn(
+              'bg-card overflow-hidden rounded-lg border transition-all',
+              isSelected &&
+                'ring-primary ring-2 ring-offset-2 ring-offset-background'
+            )}
+            key={execution.id}
+          >
+            <div className='flex w-full items-center gap-3 p-4'>
+              <button
+                className='hover:bg-muted flex size-5 shrink-0 items-center justify-center rounded-full border-0 transition-colors'
+                onClick={() => toggleRun(execution.id)}
+                type='button'
+              >
+                <div
+                  className={cn(
+                    'flex size-5 items-center justify-center rounded-full border-0',
+                    getStatusDotClass(execution.status)
+                  )}
+                >
+                  {getStatusIcon(execution.status)}
+                </div>
+              </button>
+
+              <button
+                className='min-w-0 flex-1 text-left transition-colors hover:opacity-80'
+                onClick={() => selectRun(execution.id)}
+                type='button'
+              >
+                <div className='mb-1 flex items-center gap-2'>
+                  <span className='text-sm font-semibold'>
+                    Run #{executions.length - index}
+                  </span>
+                  <Badge variant='outline'>v{execution.version}</Badge>
+                </div>
+                <div className='text-muted-foreground flex flex-wrap items-center gap-2 font-mono text-xs'>
+                  <span>{getRelativeTime(execution.startedAtMs)}</span>
+                  {duration && (
+                    <>
+                      <span>•</span>
+                      <span className='tabular-nums'>{duration}</span>
+                    </>
+                  )}
+                  <span>•</span>
+                  <span>{execution.tasks.length} 个步骤</span>
+                </div>
+              </button>
+
+              <button
+                className='hover:bg-muted flex shrink-0 items-center justify-center rounded p-1 transition-colors'
+                onClick={() => toggleRun(execution.id)}
+                type='button'
+              >
+                {isExpanded ? (
+                  <ChevronDown className='text-muted-foreground h-4 w-4' />
+                ) : (
+                  <ChevronRight className='text-muted-foreground h-4 w-4' />
+                )}
+              </button>
+            </div>
+
+            {isExpanded && (
+              <div className='bg-muted/20 border-t'>
+                <div className='space-y-4 p-4'>
+                  {execution.error && (
+                    <div className='rounded-lg border border-red-500/20 bg-red-500/5 p-3 text-xs text-red-600 whitespace-pre-wrap'>
+                      失败原因：{execution.error}
+                    </div>
+                  )}
+                  {execution.output !== null && execution.output !== undefined && (
+                    <OutputDisplay output={execution.output} />
+                  )}
+                  {execution.tasks.length === 0 ? (
+                    <div className='text-muted-foreground py-4 text-center text-xs'>
+                      暂无步骤记录
+                    </div>
+                  ) : (
+                    <div>
+                      {execution.tasks.map((log, logIndex) => (
+                        <ExecutionLogEntry
+                          getStatusDotClass={getStatusDotClass}
+                          getStatusIcon={getStatusIcon}
+                          isExpanded={expandedLogs.has(log.id)}
+                          isFirst={logIndex === 0}
+                          isLast={logIndex === execution.tasks.length - 1}
+                          key={log.id}
+                          log={log}
+                          onToggle={() => toggleLog(log.id)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  <div className='text-muted-foreground font-mono text-[10px]'>
+                    Conductor Workflow ID: {execution.conductorWorkflowId}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}

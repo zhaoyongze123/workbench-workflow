@@ -1,98 +1,214 @@
 import '@xyflow/react/dist/style.css'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Background,
   Controls,
+  MiniMap,
   ReactFlow,
   type Edge as FlowEdge,
   type Node as FlowNode,
   type NodeChangeset,
+  type NodeTypes,
+  type OnEdgesChange,
+  type OnNodeDrag,
+  type OnNodesChange,
 } from '@xyflow/react'
-import type {
-  EditorCanvasDocument,
-  WorkflowNodeKind,
-} from '@workbench-workflow/contracts'
+import { useWorkflowEditorStore } from '../store/workflow-editor-store'
+import { WorkflowNodeCard, type WorkflowFlowNodeData } from './workflow-node'
 
-const NODE_KIND_LABELS: Record<WorkflowNodeKind, string> = {
-  start: '开始',
-  agent: 'Agent',
-  condition: '条件',
-  parallel: '并行',
-  join: '汇聚',
-  loop: '循环',
-  supervisor: 'Supervisor',
-  human: '人工',
-  end: '结束',
+const nodeTypes: NodeTypes = {
+  workflow: WorkflowNodeCard,
 }
 
-interface WorkflowCanvasProps {
-  canvas: EditorCanvasDocument
-  selectedNodeId: string | null
-  onSelectNode: (nodeId: string) => void
-  onMoveNode: (nodeId: string, position: { x: number; y: number }) => void
-}
+// React Flow 内部同步 effect 按引用比较这些配置，必须保持稳定引用，避免无限更新
+const FIT_VIEW_OPTIONS = { padding: 0.25, maxZoom: 1 }
+const PRO_OPTIONS = { hideAttribution: true }
 
 function toFlowNodes(
-  canvas: EditorCanvasDocument,
-  selectedNodeId: string | null
+  canvas: ReturnType<typeof useWorkflowEditorStore>['canvas'],
+  selectedNodeIds: string[],
+  nodeRunStatuses: ReturnType<typeof useWorkflowEditorStore>['nodeRunStatuses']
 ): FlowNode[] {
+  const selected = new Set(selectedNodeIds)
   return canvas.nodes.map((node) => ({
     id: node.id,
+    type: 'workflow',
     position: node.position,
-    selected: node.id === selectedNodeId,
-    data: { label: `${node.label} · ${NODE_KIND_LABELS[node.kind]}` },
-  }))
-}
-
-function toFlowEdges(canvas: EditorCanvasDocument): FlowEdge[] {
-  return canvas.edges.map((edge) => ({
-    id: edge.id,
-    source: edge.source,
-    target: edge.target,
-    label: edge.sourceHandle,
+    selected: selected.has(node.id),
+    data: {
+      label: node.label,
+      kind: node.kind,
+      status: nodeRunStatuses[node.id],
+    } satisfies WorkflowFlowNodeData,
   }))
 }
 
 /**
- * 最小闭环画布：使用 @xyflow/react 渲染真实画布状态，
- * 节点身份来自契约层稳定节点 id，位置变更持久化到草稿。
+ * 完整编辑器画布：受控于 Editor Store，支持节点拖动、选择、连线、点击选中边、
+ * MiniMap/Controls 与运行状态回显；节点位置变更持久化到草稿历史。
  */
-export function WorkflowCanvas({
-  canvas,
-  selectedNodeId,
-  onSelectNode,
-  onMoveNode,
-}: WorkflowCanvasProps) {
+export function WorkflowCanvas() {
+  const {
+    canvas,
+    selectedNodeIds,
+    selectedEdgeIds,
+    nodeRunStatuses,
+    moveNode,
+    connectNodes,
+    setSelectionFromFlow,
+    deleteNode,
+    deleteEdge,
+  } = useWorkflowEditorStore()
+
+  const selectedNodeIdsKey = selectedNodeIds.join(',')
+  const selectedEdgeIdsKey = selectedEdgeIds.join(',')
+
   const [flowNodes, setFlowNodes] = useState<FlowNode[]>(() =>
-    toFlowNodes(canvas, selectedNodeId)
+    toFlowNodes(canvas, selectedNodeIds, nodeRunStatuses)
   )
+  const [flowEdges, setFlowEdges] = useState<FlowEdge[]>(() => [])
 
   useEffect(() => {
-    setFlowNodes(toFlowNodes(canvas, selectedNodeId))
-  }, [canvas, selectedNodeId])
+    setFlowNodes(toFlowNodes(canvas, selectedNodeIds, nodeRunStatuses))
+    // 依赖数组使用稳定 key，避免选择数组每次新引用导致无意义重绘
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canvas, selectedNodeIdsKey, nodeRunStatuses])
 
-  const flowEdges = useMemo(() => toFlowEdges(canvas), [canvas])
+  useEffect(() => {
+    const selected = new Set(selectedEdgeIds)
+    setFlowEdges(
+      canvas.edges.map((edge) => ({
+        id: edge.id,
+        source: edge.source,
+        target: edge.target,
+        sourceHandle: edge.sourceHandle,
+        selected: selected.has(edge.id),
+        deletable: true,
+      }))
+    )
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canvas.edges, selectedEdgeIdsKey])
 
-  const handleNodesChange = (changes: NodeChangeset) => {
+  const handleNodesChange: OnNodesChange = useCallback((changes: NodeChangeset) => {
     setFlowNodes((nodes) => changes.applyTo(nodes))
-  }
+  }, [])
+
+  const handleEdgesChange: OnEdgesChange = useCallback((changes) => {
+    setFlowEdges((edges) => changes.applyTo(edges))
+  }, [])
+
+  const handleConnect = useCallback(
+    (connection: { source: string | null; target: string | null }) => {
+      if (connection.source && connection.target) {
+        connectNodes(connection.source, connection.target)
+      }
+    },
+    [connectNodes]
+  )
+
+  const handleEdgeClick = useCallback(
+    (_: React.MouseEvent, edge: FlowEdge) => {
+      setSelectionFromFlow([], [edge.id])
+    },
+    [setSelectionFromFlow]
+  )
+
+  const handleEdgesDelete = useCallback(
+    (edges: FlowEdge[]) => {
+      edges.forEach((edge) => deleteEdge(edge.id))
+    },
+    [deleteEdge]
+  )
+
+  const handleNodeDragStop: OnNodeDrag = useCallback(
+    (_, node, draggedNodes) => {
+      // 多选拖动时每个被拖动节点都保存最终位置
+      for (const dragged of draggedNodes ?? [node]) {
+        moveNode(dragged.id, {
+          x: dragged.position.x,
+          y: dragged.position.y,
+        })
+      }
+    },
+    [moveNode]
+  )
+
+  const handleNodeClick = useCallback(
+    (_: React.MouseEvent, node: FlowNode) => {
+      setSelectionFromFlow([node.id], [])
+    },
+    [setSelectionFromFlow]
+  )
+
+  const handleNodesDelete = useCallback(
+    (nodes: FlowNode[]) => {
+      nodes.forEach((node) => deleteNode(node.id))
+    },
+    [deleteNode]
+  )
+
+  const handlePaneClick = useCallback(() => {
+    setSelectionFromFlow([], [])
+  }, [setSelectionFromFlow])
+
+  const handleSelectionChange = useCallback(
+    ({ nodes, edges }: { nodes: FlowNode[]; edges: FlowEdge[] }) => {
+      setSelectionFromFlow(
+        nodes.map((node) => node.id),
+        edges.map((edge) => edge.id)
+      )
+    },
+    [setSelectionFromFlow]
+  )
+
+  const minimapNodeColor = useMemo(
+    () => (node: FlowNode) => {
+      const data = node.data as WorkflowFlowNodeData | undefined
+      switch (data?.kind) {
+        case 'start':
+        case 'end':
+          return '#94a3b8'
+        case 'agent':
+          return '#3b82f6'
+        case 'human':
+          return '#f97316'
+        default:
+          return '#a855f7'
+      }
+    },
+    []
+  )
 
   return (
-    <div className='h-[360px] w-full overflow-hidden rounded-md border'>
+    <div className='h-full w-full'>
       <ReactFlow
         edges={flowEdges}
         fitView
+        fitViewOptions={FIT_VIEW_OPTIONS}
+        minZoom={0.3}
+        nodeTypes={nodeTypes}
         nodes={flowNodes}
-        nodesConnectable={false}
-        onNodeClick={(_, node) => onSelectNode(node.id)}
-        onNodeDragStop={(_, node) => {
-          onMoveNode(node.id, { x: node.position.x, y: node.position.y })
-        }}
+        onConnect={handleConnect}
+        onEdgeClick={handleEdgeClick}
+        onEdgesChange={handleEdgesChange}
+        onEdgesDelete={handleEdgesDelete}
+        onNodeDragStop={handleNodeDragStop}
+        onNodeClick={handleNodeClick}
         onNodesChange={handleNodesChange}
-        proOptions={{ hideAttribution: true }}
+        onNodesDelete={handleNodesDelete}
+        onPaneClick={handlePaneClick}
+        onSelectionChange={handleSelectionChange}
+        proOptions={PRO_OPTIONS}
+        deleteKeyCode={null}
       >
         <Background />
         <Controls showInteractive={false} />
+        <MiniMap
+          className='!bg-background/80 !border-border rounded-md border'
+          nodeColor={minimapNodeColor}
+          pannable
+          zoomable
+        />
       </ReactFlow>
     </div>
   )

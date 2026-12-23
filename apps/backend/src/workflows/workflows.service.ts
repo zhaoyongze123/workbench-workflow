@@ -40,6 +40,7 @@ const createWorkflowSchema = z
 
 const saveDraftSchema = z
   .object({
+    name: z.string().min(1).max(200).optional(),
     canvas: editorCanvasDocumentSchema,
     business: businessConfigSchema,
   })
@@ -128,6 +129,7 @@ export class WorkflowsService {
     const [row] = await this.db
       .update(workflows)
       .set({
+        ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
         canvas: parsed.data.canvas,
         businessConfig: parsed.data.business,
         draftRevision: sql`${workflows.draftRevision} + 1`,

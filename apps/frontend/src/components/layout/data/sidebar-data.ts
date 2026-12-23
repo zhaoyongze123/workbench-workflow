@@ -21,6 +21,7 @@ import {
   AudioWaveform,
   Command,
   GalleryVerticalEnd,
+  Workflow,
 } from 'lucide-react'
 import { type SidebarData } from '../types'
 
@@ -55,6 +56,11 @@ export const sidebarData: SidebarData = {
           title: 'Dashboard',
           url: '/',
           icon: LayoutDashboard,
+        },
+        {
+          title: '工作流',
+          url: '/workflows',
+          icon: Workflow,
         },
         {
           title: 'Tasks',

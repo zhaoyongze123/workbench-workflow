@@ -133,7 +133,11 @@ export function getWorkflow(id: string): Promise<WorkflowDraftResponse> {
 
 export function saveWorkflowDraft(
   id: string,
-  payload: { canvas: EditorCanvasDocument; business: WorkbenchBusinessConfig }
+  payload: {
+    name?: string
+    canvas: EditorCanvasDocument
+    business: WorkbenchBusinessConfig
+  }
 ): Promise<WorkflowDraftResponse> {
   return request<WorkflowDraftResponse>(`/api/workflows/${id}`, {
     method: 'PUT',
@@ -159,4 +163,8 @@ export function startWorkflowRun(
 
 export function getWorkflowRun(runId: string): Promise<RunView> {
   return request<RunView>(`/api/runs/${runId}`)
+}
+
+export function listWorkflowRuns(workflowId: string): Promise<RunView[]> {
+  return request<RunView[]>(`/api/workflows/${workflowId}/runs`)
 }
