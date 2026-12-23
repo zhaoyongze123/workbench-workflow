@@ -1,14 +1,16 @@
 import { expect, test, type Page } from '@playwright/test'
 
 /**
- * 工作流编辑器 E2E（真实后端 + 真实 Conductor 数据，不使用 Mock）。
+ * 工作流编辑器 E2E（真实后端 + 真实 Conductor，不使用 Mock）。
  *
- * 数据策略：
- * - 只读取已有工作流，不新建（后端暂无删除接口，新建会留下脏数据）；
- * - 保存草稿用例会真实写入一次，并在 afterAll 用原始 canvas/business 还原内容；
- * - draftRevision 会因保存而增大，属于本地开发数据的可接受副作用。
+ * 测试数据治理：
+ * - beforeAll 先清理历史残留（名称以 [E2E] 开头的工作流），再创建本次专用工作流；
+ * - 所有用例只操作该测试工作流，不读写真实业务工作流；
+ * - afterAll 通过删除接口清理，删除失败时用例失败，避免静默留下脏数据。
  */
 const API_BASE = process.env.E2E_API_URL ?? 'http://127.0.0.1:3000/api'
+const TEST_WORKFLOW_NAME = '[E2E] 工作流编辑器回归'
+const TEST_NAME_PREFIX = '[E2E]'
 
 type WorkflowNode = { id: string; kind: string; label: string }
 
@@ -26,9 +28,51 @@ type WorkflowDraft = {
   business: { nodes: Record<string, WorkflowBusinessNode> }
 }
 
+/** 与新建工作流页面一致的线性骨架，agent_a 带模板引用用于 badge 用例 */
+const SKELETON = {
+  canvas: {
+    nodes: [
+      { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 120 } },
+      {
+        id: 'agent_a',
+        kind: 'agent',
+        label: 'Agent A',
+        position: { x: 260, y: 120 },
+      },
+      { id: 'end', kind: 'end', label: '结束', position: { x: 520, y: 120 } },
+    ],
+    edges: [
+      { id: 'e_start_a', source: 'start', target: 'agent_a' },
+      { id: 'e_a_end', source: 'agent_a', target: 'end' },
+    ],
+  },
+  business: {
+    nodes: {
+      start: {
+        kind: 'start',
+        inputSchema: [
+          {
+            name: 'topic',
+            type: 'string',
+            required: true,
+            description: '需要处理的主题',
+          },
+        ],
+      },
+      agent_a: {
+        kind: 'agent',
+        agentCode: 'calc-agent',
+        instruction: '围绕主题「${workflow.input.topic}」总结三条关键事实',
+        inputs: {},
+        outputSchema: [],
+      },
+      end: { kind: 'end', outputs: [] },
+    },
+  },
+}
+
 let workflow: WorkflowDraft | null = null
 let skipReason: string | null = null
-let draftTouched = false
 
 test.beforeAll(async ({ request }) => {
   const health = await request.get(`${API_BASE}/health`).catch(() => null)
@@ -37,37 +81,38 @@ test.beforeAll(async ({ request }) => {
     return
   }
 
+  // 清理上一次异常中断可能留下的测试数据
   const listResponse = await request.get(`${API_BASE}/workflows`)
   if (!listResponse.ok()) {
     skipReason = `读取工作流列表失败：${listResponse.status()}`
     return
   }
-  const list = (await listResponse.json()) as { id: string }[]
-  if (list.length === 0) {
-    skipReason = '当前环境没有工作流，请先在工作流列表页创建'
-    return
+  const list = (await listResponse.json()) as { id: string; name: string }[]
+  for (const item of list) {
+    if (!item.name.startsWith(TEST_NAME_PREFIX)) continue
+    const removed = await request.delete(`${API_BASE}/workflows/${item.id}`)
+    if (!removed.ok()) {
+      skipReason = `清理残留测试工作流失败：${removed.status()}`
+      return
+    }
   }
 
-  const detailResponse = await request.get(
-    `${API_BASE}/workflows/${list[0].id}`
-  )
-  if (!detailResponse.ok()) {
-    skipReason = `读取工作流详情失败：${detailResponse.status()}`
+  const createResponse = await request.post(`${API_BASE}/workflows`, {
+    data: { name: TEST_WORKFLOW_NAME, ...SKELETON },
+  })
+  if (!createResponse.ok()) {
+    skipReason = `创建测试工作流失败：${createResponse.status()}`
     return
   }
-  workflow = (await detailResponse.json()) as WorkflowDraft
+  workflow = (await createResponse.json()) as WorkflowDraft
 })
 
 test.afterAll(async ({ request }) => {
-  // 还原被保存用例修改的草稿内容，避免污染真实工作流
-  if (!workflow || !draftTouched) return
-  await request.put(`${API_BASE}/workflows/${workflow.id}`, {
-    data: {
-      name: workflow.name,
-      canvas: workflow.canvas,
-      business: workflow.business,
-    },
-  })
+  if (!workflow) return
+  const removed = await request.delete(`${API_BASE}/workflows/${workflow.id}`)
+  if (!removed.ok()) {
+    throw new Error(`删除测试工作流失败：${removed.status()}`)
+  }
 })
 
 test.beforeEach(() => {
@@ -80,12 +125,12 @@ async function openEditor(page: Page) {
   await expect(page.locator('.react-flow__node').first()).toBeVisible()
 }
 
-test('工作流列表展示真实工作流并可进入编辑器', async ({ page }) => {
+test('工作流列表展示测试工作流并可进入编辑器', async ({ page }) => {
   if (!workflow) throw new Error('workflow fixture 未初始化')
   await page.goto('/workflows')
   await expect(page.getByRole('heading', { name: '工作流' })).toBeVisible()
 
-  const card = page.getByText(workflow.name, { exact: true }).first()
+  const card = page.getByText(TEST_WORKFLOW_NAME, { exact: true }).first()
   await expect(card).toBeVisible()
   await card.click()
 
@@ -117,18 +162,9 @@ test('编辑器展示工具栏、画布节点与三个页签', async ({ page }) 
 
 test('选择 Agent 节点显示模板 badge 与可见变量', async ({ page }) => {
   if (!workflow) throw new Error('workflow fixture 未初始化')
-
-  const agentNode = workflow.canvas.nodes.find((node) => {
-    const config = workflow?.business.nodes[node.id]
-    return config?.kind === 'agent' && (config.instruction ?? '').includes('${')
-  })
-  test.skip(!agentNode, '当前工作流没有带模板引用的 Agent 节点')
-
   await openEditor(page)
-  await page
-    .locator('.react-flow__node')
-    .filter({ hasText: agentNode!.label })
-    .click()
+
+  await page.locator('.react-flow__node').filter({ hasText: 'Agent A' }).click()
 
   await expect(page.getByText('任务指令')).toBeVisible()
   await expect(page.getByText('当前节点可见变量')).toBeVisible()
@@ -161,45 +197,32 @@ test('保存草稿后未保存标记消失且 revision 增加', async ({ page, r
   await page.getByRole('button', { name: '保存草稿' }).click()
   await expect(page.getByText(/草稿已保存/)).toBeVisible()
   await expect(page.locator('[data-testid=unsaved-indicator]')).toHaveCount(0)
-  draftTouched = true
 
   const response = await request.get(`${API_BASE}/workflows/${workflow.id}`)
   const latest = (await response.json()) as WorkflowDraft
   expect(latest.draftRevision).toBeGreaterThan(workflow.draftRevision)
 })
 
-test('定义页签展示真实 Conductor 定义与草稿契约', async ({ page }) => {
-  if (!workflow) throw new Error('workflow fixture 未初始化')
+test('定义页签展示草稿契约并提示未发布', async ({ page }) => {
   await openEditor(page)
-
   await page.getByRole('tab', { name: '定义' }).click()
+
   await expect(page.getByText('Conductor 定义', { exact: true })).toBeVisible()
   await expect(
     page.getByText('当前草稿契约数据（Canvas + Business Config）')
   ).toBeVisible()
-
-  if (workflow.publishedVersion !== null) {
-    await expect(page.locator('.monaco-editor').first()).toBeVisible()
-  }
+  await expect(page.getByText(/工作流尚未发布/)).toBeVisible()
+  await expect(page.locator('.monaco-editor').first()).toBeVisible()
 })
 
-test('运行记录页签展示真实运行或明确空态', async ({ page }) => {
+test('运行记录页签对未运行工作流展示明确空态', async ({ page }) => {
   await openEditor(page)
   await page.getByRole('tab', { name: '运行记录' }).click()
 
   await expect(page.getByRole('heading', { name: '运行记录' })).toBeVisible()
   await expect(page.getByRole('button', { name: '刷新' })).toBeVisible()
-
-  // 运行记录通过接口异步加载，先等待“有记录”或“空态”任一出现
-  const runCard = page.getByText(/Run #/)
-  const emptyState = page.getByText('暂无运行记录', { exact: true })
-  await expect(runCard.first().or(emptyState)).toBeVisible()
-
-  if (await emptyState.isVisible()) {
-    await expect(
-      page.getByText('运行已发布的工作流后，真实执行结果会显示在这里')
-    ).toBeVisible()
-  } else {
-    await expect(page.getByText(/个步骤/).first()).toBeVisible()
-  }
+  await expect(page.getByText('暂无运行记录', { exact: true })).toBeVisible()
+  await expect(
+    page.getByText('运行已发布的工作流后，真实执行结果会显示在这里')
+  ).toBeVisible()
 })
