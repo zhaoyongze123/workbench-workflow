@@ -309,12 +309,29 @@ test('校验问题面板区分阻断与风险，并可点击定位节点', async
   await expect(dialog.getByText('阻断问题', { exact: true })).toBeVisible()
   await expect(dialog.getByText('风险提示', { exact: true })).toBeVisible()
   const firstError = dialog.getByTestId('validation-issue-error').first()
-  await expect(firstError).toContainText('Conductor 编译尚未实现')
+  await expect(firstError).toContainText('未接入主执行路径')
   await firstError.click()
 
   await expect(dialog).toBeHidden()
   await expect(page.getByText('节点属性')).toBeVisible()
   await expect(page.getByText('condition · condition_1')).toBeVisible()
+})
+
+test('控制节点渲染分支与循环出口端口', async ({ page }) => {
+  await openEditor(page)
+
+  await page.getByRole('button', { name: '添加节点' }).click()
+  await page.getByRole('menuitem', { name: '条件分支' }).click()
+  const conditionNode = page.locator('.react-flow__node').filter({ hasText: '条件 4' })
+  await expect(conditionNode).toBeVisible()
+  await expect(conditionNode.getByText('分支 1', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: '添加节点' }).click()
+  await page.getByRole('menuitem', { name: '循环' }).click()
+  const loopNode = page.locator('.react-flow__node').filter({ hasText: '循环 5' })
+  await expect(loopNode).toBeVisible()
+  await expect(loopNode.getByText('循环体', { exact: true })).toBeVisible()
+  await expect(loopNode.getByText('退出', { exact: true })).toBeVisible()
 })
 
 test('节点复制粘贴与快捷键撤销/重做', async ({ page }) => {
@@ -414,4 +431,87 @@ test('草稿测试使用独立快照并在运行记录标记为测试', async ({
     '草稿测试'
   )
   await expect(page.getByText('草稿测试完成')).toBeVisible({ timeout: 90000 })
+})
+
+test('人工任务可在运行记录中提交并推进流程', async ({ page, request }) => {
+  test.setTimeout(60000)
+  const created = await request.post(`${API_BASE}/workflows`, {
+    data: {
+      name: '[E2E] 人工任务回归',
+      canvas: {
+        nodes: [
+          { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 120 } },
+          { id: 'human_1', kind: 'human', label: '人工确认', position: { x: 240, y: 120 } },
+          { id: 'end', kind: 'end', label: '结束', position: { x: 480, y: 120 } },
+        ],
+        edges: [
+          { id: 'e1', source: 'start', target: 'human_1' },
+          { id: 'e2', source: 'human_1', target: 'end' },
+        ],
+      },
+      business: {
+        nodes: {
+          start: { kind: 'start', inputSchema: [] },
+          human_1: {
+            kind: 'human',
+            title: '人工确认',
+            description: '请确认执行',
+            assigneeRoles: ['reviewer'],
+            outputSchema: [
+              { name: 'approved', type: 'boolean', required: true },
+            ],
+          },
+          end: {
+            kind: 'end',
+            outputs: [
+              { name: 'approved', value: '${human_1.output.approved}' },
+            ],
+          },
+        },
+      },
+    },
+  })
+  expect(created.ok()).toBe(true)
+  const tempWorkflow = (await created.json()) as { id: string }
+  try {
+    const published = await request.post(
+      `${API_BASE}/workflows/${tempWorkflow.id}/publish`
+    )
+    expect(published.ok()).toBe(true)
+    const started = await request.post(
+      `${API_BASE}/workflows/${tempWorkflow.id}/runs`,
+      { data: { input: {} } }
+    )
+    expect(started.ok()).toBe(true)
+    const run = (await started.json()) as { runId: string }
+
+    await page.goto(`/workflows/${tempWorkflow.id}`)
+    await expect(page.locator('.react-flow__node').first()).toBeVisible()
+    await page.getByRole('tab', { name: '运行记录' }).click()
+    await page.getByRole('button', { name: /human_1/ }).click()
+    await expect(page.getByTestId('complete-human-task')).toBeVisible()
+    await page.getByTestId('complete-human-task').click()
+
+    await page
+      .getByTestId('human-task-output')
+      .fill('{"approved":true}')
+    await page.getByRole('button', { name: '提交并推进流程' }).click()
+    await expect(page.getByText('人工任务已提交，流程继续执行')).toBeVisible()
+
+    await expect
+      .poll(
+        async () => {
+          const response = await request.get(`${API_BASE}/runs/${run.runId}`)
+          const data = (await response.json()) as {
+            status: string
+            output: { approved?: boolean } | null
+          }
+          return { status: data.status, approved: data.output?.approved }
+        },
+        { timeout: 15000 }
+      )
+      .toEqual({ status: 'COMPLETED', approved: true })
+  } finally {
+    await request.delete(`${API_BASE}/workflows/${tempWorkflow.id}`)
+  }
 })

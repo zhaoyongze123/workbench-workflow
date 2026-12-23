@@ -239,6 +239,20 @@ export function getWorkflowRun(runId: string): Promise<RunView> {
   return request<RunView>(`/api/runs/${runId}`)
 }
 
+export function completeHumanTask(
+  runId: string,
+  taskId: string,
+  output: Record<string, unknown>
+): Promise<RunView> {
+  return request<RunView>(
+    `/api/runs/${runId}/human-tasks/${taskId}/complete`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ output }),
+    }
+  )
+}
+
 export function listWorkflowRuns(workflowId: string): Promise<RunView[]> {
   return request<RunView[]>(`/api/workflows/${workflowId}/runs`)
 }

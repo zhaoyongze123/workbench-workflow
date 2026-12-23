@@ -9,6 +9,8 @@ import { jsonValueSchema, type JsonValue } from './schema.js';
 export const CONDUCTOR_SCHEMA_VERSION = 2;
 /** 业务侧统一注册的 Workbench Agent 任务定义名，Worker 轮询并调用真实 Agent */
 export const WORKBENCH_AGENT_TASK_NAME = 'workbench_agent';
+/** Supervisor 受控调度任务定义名：Conductor 无原生对应，由 Worker 按 allowedAgents/maxSteps 受控调用 Agent */
+export const WORKBENCH_SUPERVISOR_TASK_NAME = 'workbench_supervisor';
 
 export const conductorTaskTypeSchema = z.enum([
   'SIMPLE',

@@ -25,8 +25,31 @@ const nodeTypes: NodeTypes = {
 const FIT_VIEW_OPTIONS = { padding: 0.25, maxZoom: 1 }
 const PRO_OPTIONS = { hideAttribution: true }
 
+function getSourceHandles(
+  node: ReturnType<typeof useWorkflowEditorStore>['canvas']['nodes'][number],
+  business: ReturnType<typeof useWorkflowEditorStore>['business']
+): WorkflowFlowNodeData['sourceHandles'] {
+  if (node.kind === 'condition') {
+    const config = business.nodes[node.id]
+    if (config?.kind !== 'condition') return undefined
+    return config.branches.map((branch) => ({
+      id: branch.id,
+      label: branch.label,
+      isDefault: branch.id === config.defaultBranchId,
+    }))
+  }
+  if (node.kind === 'loop') {
+    return [
+      { id: 'body', label: '循环体' },
+      { id: 'next', label: '退出' },
+    ]
+  }
+  return undefined
+}
+
 function toFlowNodes(
   canvas: ReturnType<typeof useWorkflowEditorStore>['canvas'],
+  business: ReturnType<typeof useWorkflowEditorStore>['business'],
   selectedNodeIds: string[],
   nodeRunStatuses: ReturnType<typeof useWorkflowEditorStore>['nodeRunStatuses']
 ): FlowNode[] {
@@ -40,6 +63,7 @@ function toFlowNodes(
       label: node.label,
       kind: node.kind,
       status: nodeRunStatuses[node.id],
+      sourceHandles: getSourceHandles(node, business),
     } satisfies WorkflowFlowNodeData,
   }))
 }
@@ -51,6 +75,7 @@ function toFlowNodes(
 export function WorkflowCanvas() {
   const {
     canvas,
+    business,
     selectedNodeIds,
     selectedEdgeIds,
     nodeRunStatuses,
@@ -70,16 +95,18 @@ export function WorkflowCanvas() {
   const selectedEdgeIdsKey = selectedEdgeIds.join(',')
 
   const [flowNodes, setFlowNodes] = useState<FlowNode[]>(() =>
-    toFlowNodes(canvas, selectedNodeIds, nodeRunStatuses)
+    toFlowNodes(canvas, business, selectedNodeIds, nodeRunStatuses)
   )
   const [flowEdges, setFlowEdges] = useState<FlowEdge[]>(() => [])
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setFlowNodes(toFlowNodes(canvas, selectedNodeIds, nodeRunStatuses))
+    setFlowNodes(
+      toFlowNodes(canvas, business, selectedNodeIds, nodeRunStatuses)
+    )
     // 依赖数组使用稳定 key，避免选择数组每次新引用导致无意义重绘
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canvas, selectedNodeIdsKey, nodeRunStatuses])
+  }, [canvas, business, selectedNodeIdsKey, nodeRunStatuses])
 
   useEffect(() => {
     const selected = new Set(selectedEdgeIds)
@@ -108,7 +135,16 @@ export function WorkflowCanvas() {
   const handleConnect = useCallback(
     (connection: { source: string | null; target: string | null }) => {
       if (connection.source && connection.target) {
-        connectNodes(connection.source, connection.target)
+        const handleConnection = connection as {
+          source: string | null
+          target: string | null
+          sourceHandle?: string | null
+        }
+        connectNodes(
+          connection.source,
+          connection.target,
+          handleConnection.sourceHandle ?? undefined
+        )
       }
     },
     [connectNodes]

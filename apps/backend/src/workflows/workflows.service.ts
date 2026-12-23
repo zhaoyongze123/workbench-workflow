@@ -235,7 +235,9 @@ export class WorkflowsService {
     }
 
     try {
-      await this.conductor.ensureTaskDef(compiled.taskDef);
+      for (const taskDef of compiled.taskDefs) {
+        await this.conductor.ensureTaskDef(taskDef);
+      }
       await this.conductor.registerWorkflow(compiled.workflowDef);
     } catch (error) {
       if (error instanceof ConductorRequestError) {

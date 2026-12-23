@@ -689,6 +689,9 @@ export function NodeConfigPanel({
 
           {selectedConfig?.kind === 'condition' && (
             <>
+              <p className='text-muted-foreground rounded-md border bg-muted/30 p-2 text-[11px] leading-relaxed'>
+                在画布中从条件节点右侧对应的分支端口连线到目标节点；所有分支最终需汇聚到同一节点或 End 后继续执行。
+              </p>
               <ConditionBranchesEditor
                 branches={selectedConfig.branches}
                 defaultBranchId={selectedConfig.defaultBranchId}

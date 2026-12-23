@@ -37,6 +37,12 @@ const startRunSchema = z
   })
   .strict();
 
+const completeHumanTaskSchema = z
+  .object({
+    output: z.record(z.string(), jsonValueSchema).default({}),
+  })
+  .strict();
+
 const testRunSchema = z
   .object({
     input: z.record(z.string(), jsonValueSchema).default({}),
@@ -271,7 +277,9 @@ export class ExecutionsService {
         ...compiled.workflowDef,
         name: testName,
       });
-      await this.conductor.ensureTaskDef(compiled.taskDef);
+      for (const taskDef of compiled.taskDefs) {
+        await this.conductor.ensureTaskDef(taskDef);
+      }
       await this.conductor.registerWorkflow(workflowDef);
     } catch (error) {
       if (error instanceof CompileValidationError) {
@@ -335,6 +343,110 @@ export class ExecutionsService {
       testNodeId: run.testNodeId,
       conductorWorkflowId: run.conductorWorkflowId,
     };
+  }
+
+  /**
+   * 提交人工任务输出：校验任务确实属于该运行且为待处理 HUMAN 任务，
+   * 通过 Conductor 原生任务回写推进流程，不伪造人工处理结果。
+   */
+  async completeHumanTask(
+    runId: string,
+    taskId: string,
+    body: unknown,
+  ): Promise<RunView> {
+    if (!runIdSchema.safeParse(runId).success) {
+      throw new BadRequestException('runId 不合法');
+    }
+    const taskIdResult = z.string().min(1).safeParse(taskId);
+    if (!taskIdResult.success) {
+      throw new BadRequestException('taskId 不合法');
+    }
+    const parsed = completeHumanTaskSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException({
+        code: 'INVALID_HUMAN_TASK_OUTPUT',
+        message: '人工任务输出必须是 JSON 对象',
+        issues: parsed.error.issues.map(
+          (issue) => `${issue.path.join('.')}: ${issue.message}`,
+        ),
+      });
+    }
+    const [run] = await this.db
+      .select()
+      .from(workflowRuns)
+      .where(eq(workflowRuns.id, runId))
+      .limit(1);
+    if (!run) {
+      throw new NotFoundException('运行不存在');
+    }
+
+    let execution: Record<string, unknown>;
+    try {
+      const raw = await this.conductor.getWorkflowExecution(
+        run.conductorWorkflowId,
+      );
+      if (!isRecord(raw)) {
+        throw new BadGatewayException({
+          code: 'CONDUCTOR_EXECUTION_INVALID',
+          message: 'Conductor 执行结果格式异常',
+        });
+      }
+      execution = raw;
+    } catch (error) {
+      if (error instanceof BadGatewayException) throw error;
+      if (error instanceof ConductorRequestError) {
+        throw new BadGatewayException({
+          code: 'CONDUCTOR_QUERY_FAILED',
+          message: `查询 Conductor 执行失败: ${error.message}`,
+        });
+      }
+      throw error;
+    }
+
+    const tasks = Array.isArray(execution.tasks)
+      ? execution.tasks.filter(isRecord)
+      : [];
+    const task = tasks.find((item) => item.taskId === taskId);
+    if (!task) {
+      throw new NotFoundException('人工任务不存在或不属于当前运行');
+    }
+    const taskType =
+      typeof task.taskType === 'string' ? task.taskType : '';
+    if (taskType !== 'HUMAN') {
+      throw new BadRequestException({
+        code: 'NOT_HUMAN_TASK',
+        message: `任务 ${taskId} 不是 HUMAN 任务（当前类型 ${taskType || '未知'}）`,
+      });
+    }
+    const status = typeof task.status === 'string' ? task.status : '';
+    if (status !== 'IN_PROGRESS' && status !== 'SCHEDULED') {
+      throw new BadRequestException({
+        code: 'HUMAN_TASK_NOT_ACTIVE',
+        message: `人工任务当前状态为 ${status || '未知'}，不能重复提交`,
+      });
+    }
+    const workflowInstanceId =
+      typeof task.workflowInstanceId === 'string'
+        ? task.workflowInstanceId
+        : run.conductorWorkflowId;
+    try {
+      await this.conductor.updateTask({
+        workflowInstanceId,
+        taskId,
+        status: 'COMPLETED',
+        outputData: parsed.data.output,
+        workerId: 'workbench-human-api',
+      });
+    } catch (error) {
+      if (error instanceof ConductorRequestError) {
+        throw new BadGatewayException({
+          code: 'CONDUCTOR_TASK_UPDATE_FAILED',
+          message: `提交人工任务失败: ${error.message}`,
+        });
+      }
+      throw error;
+    }
+    return this.getRun(runId);
   }
 
   async getRun(runId: string): Promise<RunView> {
@@ -429,6 +541,16 @@ function buildNodeTestDraft(
       message: 'Start 节点无需单独测试，请测试后续节点或整个草稿',
     });
   }
+  if (
+    target.kind === 'parallel' ||
+    target.kind === 'join' ||
+    target.kind === 'loop'
+  ) {
+    throw new BadRequestException({
+      code: 'CONTROL_NODE_NEEDS_FULL_TEST',
+      message: `${target.kind} 节点依赖分支/循环体结构，请使用“测试整个草稿”`,
+    });
+  }
 
   const included = new Set<string>([targetNodeId]);
   let changed = true;
@@ -467,25 +589,45 @@ function buildNodeTestDraft(
       endId = `test_end_${endSuffix}`;
       endSuffix += 1;
     }
-    const edgeIds = new Set(edges.map((edge) => edge.id));
-    let edgeId = `e_${target.id}_${endId}`;
-    let suffix = 2;
-    while (edgeIds.has(edgeId)) {
-      edgeId = `e_${target.id}_${endId}_${suffix}`;
-      suffix += 1;
-    }
     nodes.push({
       id: endId,
       kind: 'end',
       label: '测试结束',
       position: { x: target.position.x + 260, y: target.position.y },
     });
-    edges.push({
-      id: edgeId,
-      source: target.id,
-      target: endId,
-    });
     businessNodes[endId] = { kind: 'end', outputs: [] };
+    const edgeIds = new Set(edges.map((edge) => edge.id));
+    const addEdge = (sourceHandle?: string) => {
+      let edgeId = `e_${target.id}_${sourceHandle ?? endId}`;
+      let suffix = 2;
+      while (edgeIds.has(edgeId)) {
+        edgeId = `e_${target.id}_${sourceHandle ?? endId}_${suffix}`;
+        suffix += 1;
+      }
+      edgeIds.add(edgeId);
+      edges.push({
+        id: edgeId,
+        source: target.id,
+        target: endId,
+        ...(sourceHandle ? { sourceHandle } : {}),
+      });
+    };
+
+    if (target.kind === 'condition') {
+      // 条件节点单测：所有分支直接汇入测试 End，仅验证条件选择链路
+      const targetConfig = businessNodes[target.id];
+      if (targetConfig?.kind !== 'condition') {
+        throw new BadRequestException({
+          code: 'INVALID_TEST_DRAFT',
+          message: `条件节点 ${target.id} 缺少业务配置`,
+        });
+      }
+      for (const branch of targetConfig.branches) {
+        addEdge(branch.id);
+      }
+    } else {
+      addEdge();
+    }
   }
 
   return {

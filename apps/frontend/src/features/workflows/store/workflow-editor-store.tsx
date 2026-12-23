@@ -95,7 +95,7 @@ interface WorkflowEditorStoreValue {
   deleteNode: (nodeId: string) => void
   deleteEdge: (edgeId: string) => void
   deleteSelected: () => void
-  connectNodes: (source: string, target: string) => void
+  connectNodes: (source: string, target: string, sourceHandle?: string) => void
   copySelected: () => void
   pasteClipboard: () => void
   duplicateSelected: () => void
@@ -149,8 +149,8 @@ function createDefaultBusinessConfig(
               combinator: 'all',
               conditions: [
                 {
-                  left: { kind: 'workflowInput', path: [] },
-                  operator: 'isNotEmpty',
+                  left: { kind: 'literal', value: '' },
+                  operator: 'isEmpty',
                 },
               ],
             },
@@ -735,7 +735,7 @@ export function WorkflowEditorProvider({
   }, [])
 
   const connectNodes = useCallback(
-    (source: string, target: string) => {
+    (source: string, target: string, sourceHandle?: string) => {
       if (source === target) return
       commit((draft) => {
         const sourceNode = draft.canvas.nodes.find(
@@ -745,21 +745,48 @@ export function WorkflowEditorProvider({
           (node) => node.id === target
         )
         if (!sourceNode || !targetNode) return null
+        const normalizedHandle = sourceHandle ?? undefined
         const duplicate = draft.canvas.edges.some(
-          (edge) => edge.source === source && edge.target === target
+          (edge) =>
+            edge.source === source &&
+            edge.target === target &&
+            (edge.sourceHandle ?? undefined) === normalizedHandle
         )
         if (duplicate) return null
         const edgeIds = new Set(draft.canvas.edges.map((edge) => edge.id))
+
+        // 控制流作用域维护：Loop“循环体”端口连线自动把目标节点纳入循环作用域，
+        // 循环体内节点继续连线时继承相同 parentId，供可见性分析与编译识别循环体。
+        let nextNodes = draft.canvas.nodes
+        let nextParentId = targetNode.parentId
+        if (sourceNode.kind === 'loop' && normalizedHandle === 'body') {
+          nextParentId = source
+        } else if (
+          sourceNode.parentId &&
+          target !== sourceNode.parentId &&
+          targetNode.kind !== 'start' &&
+          targetNode.kind !== 'end'
+        ) {
+          nextParentId = sourceNode.parentId
+        }
+        if (nextParentId !== targetNode.parentId) {
+          nextNodes = draft.canvas.nodes.map((node) =>
+            node.id === target ? { ...node, parentId: nextParentId } : node
+          )
+        }
+
         return {
           ...draft,
           canvas: {
             ...draft.canvas,
+            nodes: nextNodes,
             edges: [
               ...draft.canvas.edges,
               {
                 id: generateEdgeId(source, target, edgeIds),
                 source,
                 target,
+                ...(normalizedHandle ? { sourceHandle: normalizedHandle } : {}),
               },
             ],
           },
@@ -853,8 +880,23 @@ export function WorkflowEditorProvider({
       commit((draft) => {
         const node = draft.canvas.nodes.find((item) => item.id === nodeId)
         if (!node || node.kind !== config.kind) return null
+        let nextCanvas = draft.canvas
+        if (config.kind === 'condition') {
+          // 删除分支时同步清理该分支对应的连线，避免留下悬空 sourceHandle
+          const branchIds = new Set(config.branches.map((branch) => branch.id))
+          const edges = draft.canvas.edges.filter(
+            (edge) =>
+              edge.source !== nodeId ||
+              !edge.sourceHandle ||
+              branchIds.has(edge.sourceHandle)
+          )
+          if (edges.length !== draft.canvas.edges.length) {
+            nextCanvas = { ...draft.canvas, edges }
+          }
+        }
         return {
           ...draft,
+          canvas: nextCanvas,
           business: {
             nodes: { ...draft.business.nodes, [nodeId]: config },
           },

@@ -16,15 +16,26 @@ import {
   Copy,
   Loader2,
   Play,
+  UserCheck,
   X,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
+import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 import {
+  completeHumanTask,
   listWorkflowRuns,
   type RunTaskView,
   type RunView,
@@ -35,6 +46,7 @@ type RunStatus = 'pending' | 'running' | 'success' | 'error' | 'cancelled'
 
 type ExecutionLog = {
   id: string
+  taskId: string | null
   nodeId: string
   nodeName: string
   nodeType: string
@@ -114,6 +126,7 @@ function mapTaskToLog(task: RunTaskView, index: number): ExecutionLog {
       : null
   return {
     id: task.taskId ?? `${task.referenceTaskName ?? 'task'}-${index}`,
+    taskId: task.taskId,
     nodeId: task.referenceTaskName ?? task.taskId ?? `task-${index}`,
     nodeName: task.referenceTaskName ?? task.taskId ?? `任务 ${index + 1}`,
     nodeType: task.taskType ?? task.taskDefName ?? 'TASK',
@@ -249,6 +262,7 @@ function ExecutionLogEntry({
   getStatusDotClass,
   isFirst,
   isLast,
+  onCompleteHuman,
 }: {
   log: ExecutionLog
   isExpanded: boolean
@@ -257,6 +271,7 @@ function ExecutionLogEntry({
   getStatusDotClass: (status: string) => string
   isFirst: boolean
   isLast: boolean
+  onCompleteHuman?: () => void
 }) {
   const duration = formatDuration(log.durationMs)
   return (
@@ -308,6 +323,24 @@ function ExecutionLogEntry({
 
         {isExpanded && (
           <div className='mt-2 mb-2 space-y-3 px-3'>
+            {log.nodeType === 'HUMAN' &&
+              log.status === 'running' &&
+              onCompleteHuman && (
+                <div className='flex items-center justify-between gap-2 rounded-md border border-blue-500/20 bg-blue-500/5 p-2.5'>
+                  <span className='text-xs text-blue-700 dark:text-blue-400'>
+                    该人工任务正在等待处理，提交后将推进 Conductor 流程
+                  </span>
+                  <Button
+                    data-testid='complete-human-task'
+                    onClick={onCompleteHuman}
+                    size='sm'
+                    type='button'
+                  >
+                    <UserCheck className='size-3.5' />
+                    处理人工任务
+                  </Button>
+                </div>
+              )}
             {log.input !== null && log.input !== undefined && (
               <CollapsibleSection copyData={log.input} title='输入'>
                 <pre className='bg-muted/50 overflow-auto rounded-lg border p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap'>
@@ -358,6 +391,14 @@ export function WorkflowRuns({
   )
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [humanDialog, setHumanDialog] = useState<{
+    runId: string
+    taskId: string
+    nodeName: string
+  } | null>(null)
+  const [humanOutput, setHumanOutput] = useState('{}')
+  const [humanError, setHumanError] = useState<string | null>(null)
+  const [submittingHuman, setSubmittingHuman] = useState(false)
   const autoExpandedExecutionRef = useRef<string | null>(null)
 
   const loadExecutions = useCallback(
@@ -463,6 +504,58 @@ export function WorkflowRuns({
     onSelectRun?.(rawRuns.find((run) => run.runId === runId) ?? null)
   }
 
+  const openHumanDialog = (
+    executionId: string,
+    log: ExecutionLog
+  ) => {
+    if (!log.taskId) return
+    setHumanDialog({
+      runId: executionId,
+      taskId: log.taskId,
+      nodeName: log.nodeName,
+    })
+    setHumanOutput('{}')
+    setHumanError(null)
+  }
+
+  const submitHumanTask = async () => {
+    if (!humanDialog) return
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(humanOutput)
+      if (
+        parsed === null ||
+        typeof parsed !== 'object' ||
+        Array.isArray(parsed)
+      ) {
+        throw new Error('输出必须为 JSON 对象')
+      }
+    } catch (err) {
+      setHumanError(
+        `JSON 解析失败：${err instanceof Error ? err.message : String(err)}`
+      )
+      return
+    }
+    setSubmittingHuman(true)
+    setHumanError(null)
+    try {
+      await completeHumanTask(
+        humanDialog.runId,
+        humanDialog.taskId,
+        parsed as Record<string, unknown>
+      )
+      toast.success('人工任务已提交，流程继续执行')
+      setHumanDialog(null)
+      await loadExecutions(false)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      setHumanError(message)
+      toast.error(`提交人工任务失败：${message}`)
+    } finally {
+      setSubmittingHuman(false)
+    }
+  }
+
   const getStatusIcon = (status: string) => {
     switch (status) {
       case 'success':
@@ -523,6 +616,7 @@ export function WorkflowRuns({
   }
 
   return (
+    <>
     <div className='space-y-3'>
       {error && <p className='text-destructive text-xs'>刷新失败：{error}</p>}
       {executions.map((execution, index) => {
@@ -631,6 +725,14 @@ export function WorkflowRuns({
                           isLast={logIndex === execution.tasks.length - 1}
                           key={log.id}
                           log={log}
+                          onCompleteHuman={
+                            (execution.status === 'running' ||
+                              execution.status === 'pending') &&
+                            log.nodeType === 'HUMAN' &&
+                            log.taskId
+                              ? () => openHumanDialog(execution.id, log)
+                              : undefined
+                          }
                           onToggle={() => toggleLog(log.id)}
                         />
                       ))}
@@ -646,5 +748,54 @@ export function WorkflowRuns({
         )
       })}
     </div>
+    <Dialog
+      onOpenChange={(open) => {
+        if (!open && !submittingHuman) setHumanDialog(null)
+      }}
+      open={humanDialog !== null}
+    >
+      <DialogContent className='sm:max-w-md'>
+        <DialogHeader>
+          <DialogTitle>处理人工任务</DialogTitle>
+          <DialogDescription>
+            节点「{humanDialog?.nodeName}」等待人工处理。提交输出后，Conductor
+            将推进后续流程；请按节点输出约定填写 JSON 对象。
+          </DialogDescription>
+        </DialogHeader>
+        <div className='space-y-2'>
+          <Textarea
+            className='min-h-28 font-mono text-xs'
+            data-testid='human-task-output'
+            onChange={(event) => setHumanOutput(event.target.value)}
+            placeholder='{"approved": true}'
+            value={humanOutput}
+          />
+          {humanError && (
+            <p className='text-destructive text-xs'>{humanError}</p>
+          )}
+        </div>
+        <DialogFooter>
+          <Button
+            disabled={submittingHuman}
+            onClick={() => setHumanDialog(null)}
+            type='button'
+            variant='outline'
+          >
+            取消
+          </Button>
+          <Button
+            disabled={submittingHuman}
+            onClick={() => void submitHumanTask()}
+            type='button'
+          >
+            {submittingHuman ? (
+              <Loader2 className='size-4 animate-spin' />
+            ) : null}
+            提交并推进流程
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+    </>
   )
 }

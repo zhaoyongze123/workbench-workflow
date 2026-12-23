@@ -30,4 +30,14 @@ export class ExecutionsController {
   getRun(@Param('runId') runId: string) {
     return this.executions.getRun(runId);
   }
+
+  @Post('runs/:runId/human-tasks/:taskId/complete')
+  @ApiOperation({ summary: '提交人工任务输出并推进 Conductor HUMAN 任务完成' })
+  completeHumanTask(
+    @Param('runId') runId: string,
+    @Param('taskId') taskId: string,
+    @Body() body: unknown,
+  ) {
+    return this.executions.completeHumanTask(runId, taskId, body);
+  }
 }

@@ -9,6 +9,7 @@ import { ConfigService } from '@nestjs/config';
 import { z } from 'zod';
 import {
   WORKBENCH_AGENT_TASK_NAME,
+  WORKBENCH_SUPERVISOR_TASK_NAME,
   jsonValueSchema,
   schemaFieldSchema,
   validateValueAgainstSchema,
@@ -26,15 +27,17 @@ import {
 } from '../integrations/workbench/workbench.port.js';
 
 /**
- * Conductor Worker：轮询 workbench_agent 任务，调用 WORKBENCH_PORT 执行真实 Agent，
- * 校验输出约定后回写任务结果。任何失败都如实回写 FAILED 与原因，不伪造成功。
+ * Conductor Worker：
+ * - workbench_agent：调用真实 Agent 并校验输出约定；
+ * - workbench_supervisor：按 allowedAgents/maxSteps 受控调度真实 Agent，聚合最终输出。
+ * 任何失败都如实回写 FAILED 与原因，不伪造成功。
  */
 @Injectable()
 export class WorkersService implements OnApplicationBootstrap, OnApplicationShutdown {
   private readonly logger = new Logger(WorkersService.name);
   private readonly workerId = `workbench-worker-${process.pid}`;
   private running = false;
-  private loopPromise?: Promise<void>;
+  private loopPromises: Promise<void>[] = [];
 
   constructor(
     private readonly conductor: ConductorAdapter,
@@ -49,36 +52,47 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
       return;
     }
     this.running = true;
-    this.loopPromise = this.pollLoop();
+    const taskTypes = [WORKBENCH_AGENT_TASK_NAME, WORKBENCH_SUPERVISOR_TASK_NAME];
+    this.loopPromises = taskTypes.map((taskType) => this.pollLoop(taskType));
     this.logger.log(
-      `Conductor Worker 已启动 workerId=${this.workerId} taskType=${WORKBENCH_AGENT_TASK_NAME}`,
+      `Conductor Worker 已启动 workerId=${this.workerId} taskTypes=${taskTypes.join(',')}`,
     );
   }
 
   async onApplicationShutdown(): Promise<void> {
     this.running = false;
-    await this.loopPromise;
+    await Promise.allSettled(this.loopPromises);
   }
 
-  private async pollLoop(): Promise<void> {
+  private async pollLoop(taskType: string): Promise<void> {
     while (this.running) {
       try {
-        const task = await this.conductor.pollTask(WORKBENCH_AGENT_TASK_NAME, this.workerId);
+        const task = await this.conductor.pollTask(taskType, this.workerId);
         if (!task) {
           await sleep(300);
           continue;
         }
-        await this.handleTask(task);
+        await this.handleTask(task, taskType);
       } catch (error) {
         this.logger.error(
-          `Worker 轮询或处理异常: ${error instanceof Error ? error.message : String(error)}`,
+          `Worker[${taskType}] 轮询或处理异常: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
         );
         await sleep(1000);
       }
     }
   }
 
-  private async handleTask(task: ConductorPendingTask): Promise<void> {
+  private async handleTask(task: ConductorPendingTask, taskType: string): Promise<void> {
+    if (taskType === WORKBENCH_SUPERVISOR_TASK_NAME) {
+      await this.handleSupervisorTask(task);
+      return;
+    }
+    await this.handleAgentTask(task);
+  }
+
+  private async handleAgentTask(task: ConductorPendingTask): Promise<void> {
     try {
       const inputData = task.inputData ?? {};
       const agentCode = typeof inputData.agentCode === 'string' ? inputData.agentCode : '';
@@ -88,22 +102,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         await this.failTask(task, '任务缺少 agentCode 或 instruction，无法调用 Agent');
         return;
       }
-
-      let outputSchema: SchemaField[] | undefined;
-      if (inputData.outputSchema !== undefined && inputData.outputSchema !== null) {
-        const parsedSchema = z.array(schemaFieldSchema).safeParse(inputData.outputSchema);
-        if (!parsedSchema.success) {
-          await this.failTask(
-            task,
-            `任务 outputSchema 不合法: ${parsedSchema.error.issues
-              .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
-              .join('; ')}`,
-          );
-          return;
-        }
-        outputSchema = parsedSchema.data;
-      }
-
+      const outputSchema = this.parseSchema(inputData.outputSchema);
       const inputs =
         inputData.inputs !== null &&
         typeof inputData.inputs === 'object' &&
@@ -114,40 +113,130 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
       this.logger.log(
         `开始执行任务 ref=${task.referenceTaskName ?? '-'} taskId=${task.taskId} agentCode=${agentCode}`,
       );
-      const handle = await this.workbench.executeAgent({
-        agentId: agentCode,
+      const outputData = await this.executeAgentOnce({
+        agentCode,
         instruction,
-        input: inputs,
+        inputs,
         outputSchema,
       });
-      const result = await this.waitForExecution(handle.executionId);
-      if (result.status !== 'succeeded') {
+      await this.conductor.updateTask({
+        workflowInstanceId: task.workflowInstanceId,
+        taskId: task.taskId,
+        status: 'COMPLETED',
+        outputData,
+        workerId: this.workerId,
+      });
+      this.logger.log(`任务完成 ref=${task.referenceTaskName ?? '-'} taskId=${task.taskId}`);
+    } catch (error) {
+      await this.failTask(
+        task,
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+
+  /**
+   * Supervisor 受控调度：无 Conductor 原生对应，由 Worker 按 allowedAgents 顺序
+   * 在 maxSteps 内真实调用 Agent；最后一步按 outputSchema 约束输出。
+   * 输出包含最后一步字段以及 supervisor 元数据（步数、各步结果）。
+   */
+  private async handleSupervisorTask(task: ConductorPendingTask): Promise<void> {
+    try {
+      const inputData = task.inputData ?? {};
+      const goal = typeof inputData.goal === 'string' ? inputData.goal.trim() : '';
+      const allowedAgents = Array.isArray(inputData.allowedAgents)
+        ? inputData.allowedAgents.filter(
+            (item): item is string => typeof item === 'string' && item.trim().length > 0,
+          )
+        : [];
+      const rawMaxSteps =
+        typeof inputData.maxSteps === 'number'
+          ? inputData.maxSteps
+          : Number(inputData.maxSteps);
+      const maxSteps =
+        Number.isInteger(rawMaxSteps) && rawMaxSteps >= 1
+          ? Math.min(rawMaxSteps, 100)
+          : 0;
+      if (!goal || allowedAgents.length === 0 || maxSteps < 1) {
         await this.failTask(
           task,
-          result.error ?? `Agent 执行未成功，状态=${result.status}`,
+          'Supervisor 任务缺少合法的 goal / allowedAgents / maxSteps',
         );
         return;
       }
+      const outputSchema = this.parseSchema(inputData.outputSchema);
 
-      const rawOutput = result.output;
-      const outputData: Record<string, JsonValue> =
-        rawOutput !== null && typeof rawOutput === 'object' && !Array.isArray(rawOutput)
-          ? (JSON.parse(JSON.stringify(rawOutput)) as Record<string, JsonValue>)
-          : { data: toJsonValue(rawOutput ?? null) };
+      const history: Array<{
+        step: number;
+        agentCode: string;
+        output: Record<string, JsonValue>;
+      }> = [];
+      let lastOutput: Record<string, JsonValue> | null = null;
+      for (let step = 1; step <= maxSteps; step += 1) {
+        const agentCode = allowedAgents[(step - 1) % allowedAgents.length];
+        const previous =
+          history.length === 0
+            ? '（无前序步骤）'
+            : history
+                .map(
+                  (item) =>
+                    `第 ${item.step} 步 ${item.agentCode}: ${JSON.stringify(item.output)}`,
+                )
+                .join('\n');
+        const isLast = step === maxSteps;
+        const instruction = [
+          '你是 Supervisor 受控调度中的执行 Agent。',
+          `总体目标：${goal}`,
+          `当前步骤：第 ${step}/${maxSteps} 步（执行 Agent：${agentCode}）`,
+          '前序步骤结果：',
+          previous,
+          isLast
+            ? '这是最后一步，请综合前序结果完成目标并按要求输出。'
+            : '请完成本步骤；如目标已达成，请在输出 JSON 中包含 "done": true。',
+        ].join('\n');
 
+        this.logger.log(
+          `Supervisor step=${step}/${maxSteps} ref=${task.referenceTaskName ?? '-'} taskId=${task.taskId} agentCode=${agentCode}`,
+        );
+        const stepOutput = await this.executeAgentOnce({
+          agentCode,
+          instruction,
+          inputs: {
+            goal,
+            step,
+            maxSteps,
+            previousResults: history.map((item) => item.output),
+          },
+          // 仅最后一步强制 outputSchema；若提前 done 则下方兜底校验
+          outputSchema: isLast ? outputSchema : undefined,
+        });
+        history.push({ step, agentCode, output: stepOutput });
+        lastOutput = stepOutput;
+        if (stepOutput.done === true) break;
+      }
+
+      const finalOutput: Record<string, JsonValue> = lastOutput ?? {};
       if (outputSchema && outputSchema.length > 0) {
-        const issues = validateValueAgainstSchema(outputData, outputSchema);
+        const issues = validateValueAgainstSchema(finalOutput, outputSchema);
         if (issues.length > 0) {
-          await this.failTask(
-            task,
-            `Agent 输出不满足输出约定: ${issues
+          throw new Error(
+            `Supervisor 输出不满足输出约定: ${issues
               .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
               .join('; ')}`,
           );
-          return;
         }
       }
-
+      const outputData: Record<string, JsonValue> = {
+        ...finalOutput,
+        supervisor: {
+          steps: history.length,
+          results: history.map((item) => ({
+            step: item.step,
+            agentCode: item.agentCode,
+            output: item.output,
+          })),
+        },
+      };
       await this.conductor.updateTask({
         workflowInstanceId: task.workflowInstanceId,
         taskId: task.taskId,
@@ -156,14 +245,62 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         workerId: this.workerId,
       });
       this.logger.log(
-        `任务完成 ref=${task.referenceTaskName ?? '-'} taskId=${task.taskId} executionId=${handle.executionId}`,
+        `Supervisor 任务完成 ref=${task.referenceTaskName ?? '-'} taskId=${task.taskId} steps=${history.length}`,
       );
     } catch (error) {
       await this.failTask(
         task,
-        `Worker 执行异常: ${error instanceof Error ? error.message : String(error)}`,
+        error instanceof Error ? error.message : String(error),
       );
     }
+  }
+
+  private parseSchema(raw: unknown): SchemaField[] | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    const parsed = z.array(schemaFieldSchema).safeParse(raw);
+    if (!parsed.success) {
+      throw new Error(
+        `任务 outputSchema 不合法: ${parsed.error.issues
+          .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+          .join('; ')}`,
+      );
+    }
+    return parsed.data;
+  }
+
+  private async executeAgentOnce(params: {
+    agentCode: string;
+    instruction: string;
+    inputs?: Record<string, unknown>;
+    outputSchema?: SchemaField[];
+  }): Promise<Record<string, JsonValue>> {
+    const handle = await this.workbench.executeAgent({
+      agentId: params.agentCode,
+      instruction: params.instruction,
+      input: params.inputs,
+      outputSchema: params.outputSchema,
+    });
+    const result = await this.waitForExecution(handle.executionId);
+    if (result.status !== 'succeeded') {
+      throw new Error(result.error ?? `Agent 执行未成功，状态=${result.status}`);
+    }
+    const rawOutput = result.output;
+    const outputData: Record<string, JsonValue> =
+      rawOutput !== null && typeof rawOutput === 'object' && !Array.isArray(rawOutput)
+        ? (JSON.parse(JSON.stringify(rawOutput)) as Record<string, JsonValue>)
+        : { data: toJsonValue(rawOutput ?? null) };
+
+    if (params.outputSchema && params.outputSchema.length > 0) {
+      const issues = validateValueAgainstSchema(outputData, params.outputSchema);
+      if (issues.length > 0) {
+        throw new Error(
+          `Agent 输出不满足输出约定: ${issues
+            .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+            .join('; ')}`,
+        );
+      }
+    }
+    return outputData;
   }
 
   private async waitForExecution(executionId: string): Promise<AgentExecutionResult> {

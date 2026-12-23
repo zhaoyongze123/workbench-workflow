@@ -507,8 +507,8 @@ export function ConditionBranchesEditor({
       combinator: 'all',
       conditions: [
         {
-          left: { kind: 'workflowInput', path: [] },
-          operator: 'isNotEmpty',
+          left: { kind: 'literal', value: '' },
+          operator: 'isEmpty',
         },
       ],
     }

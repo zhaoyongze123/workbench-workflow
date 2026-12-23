@@ -214,19 +214,31 @@ export function WorkflowEditorWorkspace({
         const statuses: Record<string, NodeRunStatus> = {}
         for (const task of run.tasks) {
           if (!task.referenceTaskName) continue
+          // Conductor 循环轮次任务命名为 `<ref>__<iteration>`，回显时归一到画布节点 id
+          const nodeId = task.referenceTaskName.replace(/(__\d+)+$/, '')
+          const current = statuses[nodeId]
+          let nextStatus: NodeRunStatus = 'pending'
           if (task.status === 'COMPLETED') {
-            statuses[task.referenceTaskName] = 'success'
+            nextStatus = 'success'
           } else if (
             task.status === 'FAILED' ||
             task.status === 'FAILED_WITH_TERMINAL_ERROR' ||
             task.status === 'TIMED_OUT' ||
             task.status === 'TERMINATED'
           ) {
-            statuses[task.referenceTaskName] = 'error'
+            nextStatus = 'error'
           } else if (task.status === 'IN_PROGRESS') {
-            statuses[task.referenceTaskName] = 'running'
-          } else {
-            statuses[task.referenceTaskName] = 'pending'
+            nextStatus = 'running'
+          }
+          // 同一节点多轮次时，错误优先于运行中，运行中优先于成功
+          const priority: Record<NodeRunStatus, number> = {
+            pending: 0,
+            success: 1,
+            running: 2,
+            error: 3,
+          }
+          if (!current || priority[nextStatus] >= priority[current]) {
+            statuses[nodeId] = nextStatus
           }
         }
         setNodeRunStatuses(statuses)

@@ -11,17 +11,25 @@ import {
   UserCheck,
   Workflow,
   XCircle,
+  type LucideIcon,
 } from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
 import type { WorkflowNodeKind } from '@workbench-workflow/contracts'
 import { BaseNode } from '@/components/base-node'
 import { cn } from '@/lib/utils'
 import type { NodeRunStatus } from '../store/workflow-editor-store'
 
+export type WorkflowSourceHandle = {
+  id: string
+  label: string
+  isDefault?: boolean
+}
+
 export type WorkflowFlowNodeData = {
   label: string
   kind: WorkflowNodeKind
   status?: NodeRunStatus
+  /** 控制节点多出口：Condition 分支 / Loop 循环体与退出；为空时使用默认 source 端口 */
+  sourceHandles?: WorkflowSourceHandle[]
 }
 
 export type WorkflowFlowNode = Node<WorkflowFlowNodeData, 'workflow'>
@@ -82,6 +90,7 @@ export const WorkflowNodeCard = memo(
       <BaseNode
         className={cn(
           'w-56 px-3 py-2 shadow-sm',
+          data.sourceHandles && data.sourceHandles.length > 1 && 'min-h-16',
           selected && 'border-primary ring-primary/20 ring-2'
         )}
       >
@@ -105,14 +114,39 @@ export const WorkflowNodeCard = memo(
             </div>
           </div>
         </div>
-        {data.kind !== 'end' && (
-          <Handle
-            className='!bg-muted-foreground/50 size-2.5'
-            id='source'
-            position={Position.Right}
-            type='source'
-          />
-        )}
+        {data.kind !== 'end' &&
+          (data.sourceHandles && data.sourceHandles.length > 0 ? (
+            <>
+              {data.sourceHandles.map((handle, index) => {
+                const top = `${((index + 1) / (data.sourceHandles!.length + 1)) * 100}%`
+                return (
+                  <div key={handle.id}>
+                    <Handle
+                      className='!bg-muted-foreground/60 size-2.5'
+                      id={handle.id}
+                      position={Position.Right}
+                      style={{ top }}
+                      type='source'
+                    />
+                    <span
+                      className='text-muted-foreground pointer-events-none absolute right-3 max-w-16 truncate text-[9px] leading-none'
+                      style={{ top: `calc(${top} - 5px)` }}
+                      title={handle.isDefault ? `${handle.label}（默认分支）` : handle.label}
+                    >
+                      {handle.label}
+                    </span>
+                  </div>
+                )
+              })}
+            </>
+          ) : (
+            <Handle
+              className='!bg-muted-foreground/50 size-2.5'
+              id='source'
+              position={Position.Right}
+              type='source'
+            />
+          ))}
       </BaseNode>
     )
   }

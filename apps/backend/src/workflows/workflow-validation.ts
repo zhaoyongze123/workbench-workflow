@@ -26,15 +26,6 @@ export interface WorkflowValidationResult {
   issues: WorkflowValidationIssue[];
 }
 
-const UNSUPPORTED_KINDS = new Set([
-  'condition',
-  'parallel',
-  'join',
-  'loop',
-  'supervisor',
-  'human',
-]);
-
 /**
  * 草稿发布前校验：在真正编译/发布前收集所有可定位问题。
  * 阻断项（error）与风险提示（warning）分开，保证前端问题面板可点击定位节点；
@@ -181,7 +172,6 @@ export function validateWorkflowDraft(input: {
   }
 
   // 逐节点配置校验
-  const unsupportedNodes: EditorCanvasDocument['nodes'] = [];
   for (const node of canvas.nodes) {
     const config = business.nodes[node.id];
     if (!node.label.trim()) {
@@ -303,70 +293,162 @@ export function validateWorkflowDraft(input: {
       }
     }
 
-    if (UNSUPPORTED_KINDS.has(node.kind)) {
-      unsupportedNodes.push(node);
-      issues.push({
-        severity: 'error',
-        code: 'UNSUPPORTED_COMPILE_FEATURE',
-        message: `节点 ${node.label}（${node.kind}）的 Conductor 编译尚未实现，属于开发线 B 范围`,
-        nodeId: node.id,
-      });
-    }
-  }
-
-  // 线性主路径拓扑检查（存在未实现控制节点时跳过，避免重复噪声）
-  if (unsupportedNodes.length === 0 && startNodes.length === 1 && endNodes.length === 1) {
-    const visited = new Set<string>();
-    let current: EditorCanvasDocument['nodes'][number] | undefined = startNodes[0];
-    while (current) {
-      if (visited.has(current.id)) {
-        issues.push({
-          severity: 'error',
-          code: 'UNSUPPORTED_CYCLE',
-          message: `节点 ${current.id} 存在回路，最小闭环请使用显式 Loop 节点`,
-          nodeId: current.id,
-        });
-        break;
-      }
-      visited.add(current.id);
-      const targets = outgoing.get(current.id) ?? [];
-      if (current.kind === 'end') {
-        if (targets.length > 0) {
+    if (config.kind === 'condition') {
+      const allowedTokens = (visibility[node.id] ?? []).map(
+        (variable) => variable.token,
+      );
+      const branchIds = new Set<string>();
+      for (const branch of config.branches) {
+        if (branchIds.has(branch.id)) {
           issues.push({
             severity: 'error',
-            code: 'END_HAS_OUTGOING',
-            message: 'End 节点不能有出边',
-            nodeId: current.id,
+            code: 'DUPLICATE_BRANCH_ID',
+            message: `条件分支 id 重复: ${branch.id}`,
+            nodeId: node.id,
           });
         }
-        break;
+        branchIds.add(branch.id);
+        const invalidReferences = findInvalidReferences(
+          branch.rule,
+          allowedTokens,
+        );
+        for (const token of invalidReferences) {
+          issues.push({
+            severity: 'error',
+            code: 'INVALID_VARIABLE_REFERENCE',
+            message: `条件分支「${branch.label}」引用了不可见变量: ${token}`,
+            nodeId: node.id,
+          });
+        }
       }
-      if (targets.length === 0) {
+      if (config.defaultBranchId && !branchIds.has(config.defaultBranchId)) {
         issues.push({
           severity: 'error',
-          code: 'DEAD_END_NODE',
-          message: `节点 ${current.id} 没有后续连线`,
-          nodeId: current.id,
+          code: 'INVALID_DEFAULT_BRANCH',
+          message: `默认分支 ${config.defaultBranchId} 不存在`,
+          nodeId: node.id,
         });
-        break;
       }
-      if (targets.length > 1) {
-        issues.push({
-          severity: 'error',
-          code: 'UNSUPPORTED_BRANCHING',
-          message: `节点 ${current.id} 存在多条出边，当前仅支持线性路径`,
-          nodeId: current.id,
-        });
-        break;
-      }
-      current = nodeById.get(targets[0]);
     }
-    for (const node of canvas.nodes) {
-      if (!visited.has(node.id)) {
+
+    if (config.kind === 'loop') {
+      if (config.mode === 'collection' && !config.collection?.trim()) {
         issues.push({
           severity: 'error',
-          code: 'UNREACHABLE_NODE',
-          message: `节点 ${node.label}（${node.id}）未被主执行路径覆盖`,
+          code: 'MISSING_LOOP_COLLECTION',
+          message: '集合遍历模式缺少集合输入',
+          nodeId: node.id,
+        });
+      }
+      if (config.mode === 'condition' && !config.condition?.trim()) {
+        issues.push({
+          severity: 'error',
+          code: 'MISSING_LOOP_CONDITION',
+          message: '条件循环模式缺少循环继续条件',
+          nodeId: node.id,
+        });
+      }
+      if (config.mode === 'collection' && config.collection) {
+        const allowedTokens = (visibility[node.id] ?? []).map(
+          (variable) => variable.token,
+        );
+        for (const token of findInvalidReferences(
+          config.collection,
+          allowedTokens,
+        )) {
+          issues.push({
+            severity: 'error',
+            code: 'INVALID_VARIABLE_REFERENCE',
+            message: `循环集合输入引用了不可见变量: ${token}`,
+            nodeId: node.id,
+          });
+        }
+      }
+      for (const issue of validateSchemaDefinition(config.outputSchema ?? [])) {
+        issues.push({
+          severity: 'error',
+          code: 'INVALID_OUTPUT_SCHEMA',
+          message: `Loop 输出约定不合法：${issue.path.join('.')}: ${issue.message}`,
+          nodeId: node.id,
+        });
+      }
+    }
+
+    if (config.kind === 'join') {
+      if (config.waitFor === 'any') {
+        issues.push({
+          severity: 'error',
+          code: 'UNSUPPORTED_JOIN_ANY',
+          message:
+            'Join waitFor=any 暂不支持：Conductor 原生 JOIN 仅支持等待全部分支完成',
+          nodeId: node.id,
+        });
+      }
+      for (const issue of validateSchemaDefinition(config.outputSchema ?? [])) {
+        issues.push({
+          severity: 'error',
+          code: 'INVALID_OUTPUT_SCHEMA',
+          message: `Join 输出约定不合法：${issue.path.join('.')}: ${issue.message}`,
+          nodeId: node.id,
+        });
+      }
+    }
+
+    if (config.kind === 'human') {
+      if (!config.title.trim()) {
+        issues.push({
+          severity: 'error',
+          code: 'MISSING_HUMAN_TITLE',
+          message: '人工任务缺少标题',
+          nodeId: node.id,
+        });
+      }
+      if (
+        config.assigneeRoles.length === 0 ||
+        config.assigneeRoles.some((role) => !role.trim())
+      ) {
+        issues.push({
+          severity: 'error',
+          code: 'MISSING_HUMAN_ASSIGNEE',
+          message: '人工任务缺少处理角色',
+          nodeId: node.id,
+        });
+      }
+      for (const issue of validateSchemaDefinition(config.outputSchema ?? [])) {
+        issues.push({
+          severity: 'error',
+          code: 'INVALID_OUTPUT_SCHEMA',
+          message: `Human 输出约定不合法：${issue.path.join('.')}: ${issue.message}`,
+          nodeId: node.id,
+        });
+      }
+    }
+
+    if (config.kind === 'supervisor') {
+      if (!config.goal.trim()) {
+        issues.push({
+          severity: 'error',
+          code: 'MISSING_SUPERVISOR_GOAL',
+          message: 'Supervisor 缺少编排目标',
+          nodeId: node.id,
+        });
+      }
+      if (
+        config.allowedAgents.length === 0 ||
+        config.allowedAgents.some((agent) => !agent.trim())
+      ) {
+        issues.push({
+          severity: 'error',
+          code: 'MISSING_SUPERVISOR_AGENTS',
+          message: 'Supervisor 缺少允许调用的 Agent',
+          nodeId: node.id,
+        });
+      }
+      for (const issue of validateSchemaDefinition(config.outputSchema ?? [])) {
+        issues.push({
+          severity: 'error',
+          code: 'INVALID_OUTPUT_SCHEMA',
+          message: `Supervisor 输出约定不合法：${issue.path.join('.')}: ${issue.message}`,
           nodeId: node.id,
         });
       }
@@ -388,6 +470,7 @@ export function validateWorkflowDraft(input: {
           severity: 'error',
           code: error.code,
           message: error.message,
+          ...(error.nodeId ? { nodeId: error.nodeId } : {}),
         });
       } else if (error instanceof UnsupportedCompileFeatureError) {
         issues.push({
