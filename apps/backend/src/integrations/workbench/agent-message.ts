@@ -1,0 +1,73 @@
+import type { AgentExecutionRequest } from './workbench.port.js';
+
+export const AGENT_SYSTEM_PROMPT =
+  '你是 Workbench Workflow 中某个 Agent 节点的执行体。请严格完成节点指令，并只输出一个 json 对象，不要输出 Markdown 代码块或额外解释。';
+
+/** 构造与具体平台无关的节点消息：指令 + 显式输入 + 输出约定 */
+export function buildAgentUserMessage(request: AgentExecutionRequest): string {
+  const sections: string[] = ['[节点任务指令]', request.instruction.trim() || '请完成当前节点任务。'];
+
+  if (request.input && Object.keys(request.input).length > 0) {
+    sections.push('', '[输入参数]', JSON.stringify(request.input, null, 2));
+  }
+
+  if (request.outputSchema && request.outputSchema.length > 0) {
+    sections.push(
+      '',
+      '[输出约定]',
+      JSON.stringify(request.outputSchema, null, 2),
+      '必须返回满足上述输出约定的 json 对象，字段名与类型严格一致。',
+    );
+  } else {
+    sections.push('', '请返回一个包含实际结果的 json 对象。');
+  }
+
+  return sections.join('\n');
+}
+
+/** 解析 Agent 真实返回文本：优先解析 JSON 对象，无法解析时保留原始内容，不编造字段 */
+export function parseAgentOutputText(content: string): Record<string, unknown> {
+  const trimmed = content.trim();
+  if (trimmed.length === 0) {
+    return { data: '' };
+  }
+  const withoutFence = stripCodeFence(trimmed);
+  const parsed = tryParseJson(withoutFence);
+  if (parsed !== undefined) {
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return { data: parsed };
+  }
+  const extracted = extractFirstJsonObject(withoutFence);
+  if (extracted !== undefined) {
+    return extracted;
+  }
+  return { data: trimmed };
+}
+
+function stripCodeFence(text: string): string {
+  const match = text.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i);
+  return match ? match[1].trim() : text;
+}
+
+function tryParseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function extractFirstJsonObject(text: string): Record<string, unknown> | undefined {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start === -1 || end === -1 || end <= start) {
+    return undefined;
+  }
+  const candidate = tryParseJson(text.slice(start, end + 1));
+  if (candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate)) {
+    return candidate as Record<string, unknown>;
+  }
+  return undefined;
+}

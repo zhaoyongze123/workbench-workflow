@@ -1,15 +1,41 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createConductorClient } from '@io-orkes/conductor-javascript';
+import {
+  conductorTaskResultStatusSchema,
+  type ConductorTaskDef,
+  type ConductorTaskResult,
+  type ConductorWorkflowDef,
+  type JsonValue,
+} from '@workbench-workflow/contracts';
 
 export type ConductorClientInstance = Awaited<
   ReturnType<typeof createConductorClient>
 >;
 
+export interface ConductorPendingTask {
+  taskId: string;
+  workflowInstanceId: string;
+  taskType: string;
+  referenceTaskName?: string;
+  inputData?: Record<string, unknown>;
+  attempt?: number;
+}
+
+export class ConductorRequestError extends Error {
+  constructor(
+    readonly status: number,
+    readonly path: string,
+    readonly body: string,
+  ) {
+    super(`Conductor 请求失败 (${status}) ${path}: ${body.slice(0, 500)}`);
+    this.name = 'ConductorRequestError';
+  }
+}
+
 /**
  * Conductor 引擎适配口。
- * 流程定义的启动、状态查询、调度与取消应集中在此层，业务模块不直接拼装引擎请求。
- * 客户端按需创建，避免应用启动阶段依赖 Conductor 可用性。
+ * 流程定义的注册、启动、状态查询、任务轮询与回写集中在此层，业务模块不直接拼装引擎请求。
  */
 @Injectable()
 export class ConductorAdapter {
@@ -40,5 +66,122 @@ export class ConductorAdapter {
     } catch {
       return false;
     }
+  }
+
+  private async request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    allowEmpty = false,
+  ): Promise<T> {
+    const response = await fetch(`${this.serverUrl}${path}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      throw new ConductorRequestError(response.status, path, text);
+    }
+    if (text.length === 0) {
+      if (!allowEmpty && response.status !== 204) {
+        return undefined as T;
+      }
+      return undefined as T;
+    }
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      return text as T;
+    }
+  }
+
+  /** 任务定义不存在则创建，已存在则更新，保证 Worker 与发布流程使用同一份定义 */
+  async ensureTaskDef(taskDef: ConductorTaskDef): Promise<void> {
+    const path = `/api/metadata/taskdefs/${encodeURIComponent(taskDef.name)}`;
+    const response = await fetch(`${this.serverUrl}${path}`);
+    await response.text();
+    if (response.ok) {
+      // Conductor 更新任务定义接口接收单个 TaskDef 对象（创建接口才接收数组）
+      await this.request<unknown>('PUT', '/api/metadata/taskdefs', taskDef, true);
+      return;
+    }
+    if (response.status === 404 || response.status === 500) {
+      // Conductor 在任务定义不存在时可能返回 404 或空结果，统一走创建
+      await this.request<unknown>('POST', '/api/metadata/taskdefs', [taskDef], true);
+      return;
+    }
+    throw new ConductorRequestError(response.status, path, 'check task def failed');
+  }
+
+  async registerWorkflow(workflowDef: ConductorWorkflowDef): Promise<void> {
+    await this.request<unknown>('POST', '/api/metadata/workflow', workflowDef, true);
+  }
+
+  async getWorkflowDefinition(name: string, version?: number): Promise<unknown> {
+    const query = version ? `?version=${version}` : '';
+    return this.request<unknown>(
+      'GET',
+      `/api/metadata/workflow/${encodeURIComponent(name)}${query}`,
+    );
+  }
+
+  async startWorkflow(
+    name: string,
+    version: number,
+    input: Record<string, JsonValue>,
+  ): Promise<string> {
+    const workflowId = await this.request<string>(
+      'POST',
+      `/api/workflow/${encodeURIComponent(name)}?version=${version}`,
+      input,
+    );
+    if (typeof workflowId !== 'string' || workflowId.length === 0) {
+      throw new Error(`Conductor 未返回有效的 workflowId: ${JSON.stringify(workflowId)}`);
+    }
+    return workflowId;
+  }
+
+  async getWorkflowExecution(workflowId: string): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      'GET',
+      `/api/workflow/${encodeURIComponent(workflowId)}?includeTasks=true`,
+    );
+  }
+
+  async pollTask(taskType: string, workerId: string): Promise<ConductorPendingTask | null> {
+    const response = await fetch(
+      `${this.serverUrl}/api/tasks/poll/${encodeURIComponent(taskType)}?workerid=${encodeURIComponent(workerId)}`,
+      { headers: { Accept: 'application/json' } },
+    );
+    if (response.status === 204 || response.status === 404) {
+      await response.text();
+      return null;
+    }
+    const text = await response.text();
+    if (!response.ok) {
+      throw new ConductorRequestError(
+        response.status,
+        `/api/tasks/poll/${taskType}`,
+        text,
+      );
+    }
+    if (text.trim().length === 0) {
+      return null;
+    }
+    return JSON.parse(text) as ConductorPendingTask;
+  }
+
+  async updateTask(
+    result: Omit<ConductorTaskResult, 'status'> & { status?: string },
+  ): Promise<void> {
+    const payload = {
+      ...result,
+      status: conductorTaskResultStatusSchema.parse(result.status ?? 'COMPLETED'),
+    };
+    await this.request<unknown>('POST', '/api/tasks', payload, true);
   }
 }
