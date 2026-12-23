@@ -5,12 +5,17 @@ import type {
   JsonValue,
   WorkbenchBusinessConfig,
 } from '@workbench-workflow/contracts'
+import { ApiError, apiRequest } from '@/lib/api-client'
+
+export { ApiError }
 
 export interface WorkflowSummary {
   id: string
   name: string
   draftRevision: number
   publishedVersion: number | null
+  enabled: boolean
+  concurrencyPolicy: 'allow' | 'reject'
   updatedAt: string
 }
 
@@ -22,6 +27,8 @@ export interface WorkflowDraftResponse {
   draftRevision: number
   publishedVersion: number | null
   publishedDefinition: ConductorWorkflowDef | null
+  enabled: boolean
+  concurrencyPolicy: 'allow' | 'reject'
   updatedAt: string
 }
 
@@ -75,14 +82,22 @@ export interface RunTaskView {
   iteration: number | null
   startTime: number | null
   endTime: number | null
+  scheduledTime: number | null
+  pollCount: number | null
+  retryCount: number | null
+  workerId: string | null
+  workflowInstanceId: string | null
 }
 
 export interface RunView {
   runId: string
   workflowId: string
+  workflowName: string | null
   workflowVersion: number
   kind: 'production' | 'test'
   testNodeId: string | null
+  source: string
+  triggerId: string | null
   conductorWorkflowId: string
   status: string
   input: Record<string, JsonValue>
@@ -94,50 +109,7 @@ export interface RunView {
   tasks: RunTaskView[]
 }
 
-export class ApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-    readonly issues: string[] = []
-  ) {
-    super(message)
-    this.name = 'ApiError'
-  }
-}
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-  })
-  const text = await response.text()
-  let payload: unknown = undefined
-  if (text.length > 0) {
-    try {
-      payload = JSON.parse(text)
-    } catch {
-      payload = text
-    }
-  }
-  if (!response.ok) {
-    const record =
-      payload !== null && typeof payload === 'object'
-        ? (payload as Record<string, unknown>)
-        : {}
-    const baseMessage =
-      typeof record.message === 'string'
-        ? record.message
-        : `请求失败 (HTTP ${response.status})`
-    const rawIssues = Array.isArray(record.issues)
-      ? record.issues.filter((item): item is string => typeof item === 'string')
-      : []
-    throw new ApiError(baseMessage, response.status, rawIssues)
-  }
-  return payload as T
-}
+const request = apiRequest
 
 export function listWorkflows(): Promise<WorkflowSummary[]> {
   return request<WorkflowSummary[]>('/api/workflows')
@@ -188,6 +160,16 @@ export function validateWorkflow(
 export function publishWorkflow(id: string): Promise<PublishResponse> {
   return request<PublishResponse>(`/api/workflows/${id}/publish`, {
     method: 'POST',
+  })
+}
+
+export function updateWorkflowSettings(
+  id: string,
+  payload: { enabled?: boolean; concurrencyPolicy?: 'allow' | 'reject' }
+): Promise<WorkflowDraftResponse> {
+  return request<WorkflowDraftResponse>(`/api/workflows/${id}/settings`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
   })
 }
 

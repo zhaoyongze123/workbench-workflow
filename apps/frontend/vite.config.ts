@@ -30,6 +30,8 @@ export default defineConfig({
     },
   },
   test: {
+    // 仅收集 src 下的单元测试，避免把 e2e 目录的 Playwright 用例当作浏览器单测执行
+    include: ['src/**/*.{test,spec}.{ts,tsx}'],
     silent: 'passed-only',
     unstubEnvs: true,
     browser: {
