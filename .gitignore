@@ -3,3 +3,8 @@
 .env
 .env.*
 node_modules/
+dist/
+
+# skill 安装器生成的编辑器软链，跨平台无效，只保留 .agents 与 lock
+.claude/
+.trae/
