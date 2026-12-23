@@ -15,6 +15,7 @@ import {
 } from '../store/workflow-editor-store'
 import type { EditorNode } from '../types'
 import { TemplateAutocomplete } from './template-autocomplete'
+import { VariablePicker } from './variable-picker'
 
 export interface TemplateBadgeTextareaProps {
   value?: string
@@ -378,8 +379,8 @@ export function TemplateBadgeTextarea({
         if (contentRef.current) {
           const rect = contentRef.current.getBoundingClientRect()
           setAutocompletePosition({
-            top: rect.bottom + window.scrollY + 4,
-            left: rect.left + window.scrollX,
+            top: rect.bottom + 4,
+            left: rect.left,
           })
         }
         setShowAutocomplete(true)
@@ -428,6 +429,25 @@ export function TemplateBadgeTextarea({
     setInternalValue(newValue)
     onChange?.(newValue)
     showAutocompleteAt(newValue)
+  }
+
+  const insertToken = (token: string) => {
+    const current = internalValue || ''
+    let insertOffset = current.length
+    if (isFocused) {
+      const cursor = saveCursorPosition()
+      if (cursor) insertOffset = Math.min(cursor.offset, current.length)
+    }
+    const nextValue =
+      current.slice(0, insertOffset) + token + current.slice(insertOffset)
+
+    setInternalValue(nextValue)
+    onChange?.(nextValue)
+    shouldUpdateDisplay.current = true
+    pendingCursorPosition.current = insertOffset + token.length
+    setShowAutocomplete(false)
+    setIsFocused(true)
+    contentRef.current?.focus()
   }
 
   const handleAutocompleteSelect = (template: string) => {
@@ -497,26 +517,33 @@ export function TemplateBadgeTextarea({
 
   return (
     <>
-      <div
-        className={cn(
-          'border-input focus-within:ring-ring flex w-full rounded-md border bg-transparent px-3 py-2 text-sm shadow-sm transition-colors focus-within:ring-1 focus-within:outline-none',
-          disabled && 'cursor-not-allowed opacity-50',
-          className
-        )}
-        style={{ minHeight }}
-      >
+      <div className='relative'>
         <div
-          className='w-full break-words whitespace-pre-wrap outline-none'
-          contentEditable={!disabled}
-          id={id}
-          onBlur={handleBlur}
-          onFocus={handleFocus}
-          onInput={handleInput}
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-          ref={contentRef}
-          role='textbox'
-          suppressContentEditableWarning
+          className={cn(
+            'border-input focus-within:ring-ring flex w-full rounded-md border bg-transparent px-3 py-2 pr-9 text-sm shadow-sm transition-colors focus-within:ring-1 focus-within:outline-none',
+            disabled && 'cursor-not-allowed opacity-50',
+            className
+          )}
+          style={{ minHeight }}
+        >
+          <div
+            className='w-full break-words whitespace-pre-wrap outline-none'
+            contentEditable={!disabled}
+            id={id}
+            onBlur={handleBlur}
+            onFocus={handleFocus}
+            onInput={handleInput}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            ref={contentRef}
+            role='textbox'
+            suppressContentEditableWarning
+          />
+        </div>
+        <VariablePicker
+          className='absolute top-1 right-1'
+          disabled={disabled}
+          onSelect={insertToken}
         />
       </div>
 

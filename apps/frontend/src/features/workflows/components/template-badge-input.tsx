@@ -16,6 +16,7 @@ import {
 } from '../store/workflow-editor-store'
 import type { EditorNode } from '../types'
 import { TemplateAutocomplete } from './template-autocomplete'
+import { VariablePicker } from './variable-picker'
 
 export interface TemplateBadgeInputProps {
   value?: string
@@ -107,6 +108,7 @@ export function TemplateBadgeInput({
 
   useEffect(() => {
     if (value !== internalValue && !isFocused) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setInternalValue(value)
       shouldUpdateDisplay.current = true
     }
@@ -370,8 +372,8 @@ export function TemplateBadgeInput({
           if (contentRef.current) {
             const inputRect = contentRef.current.getBoundingClientRect()
             const position = {
-              top: inputRect.bottom + window.scrollY + 4,
-              left: inputRect.left + window.scrollX,
+              top: inputRect.bottom + 4,
+              left: inputRect.left,
             }
             setAutocompletePosition(position)
           }
@@ -409,8 +411,8 @@ export function TemplateBadgeInput({
         if (contentRef.current) {
           const inputRect = contentRef.current.getBoundingClientRect()
           const position = {
-            top: inputRect.bottom + window.scrollY + 4,
-            left: inputRect.left + window.scrollX,
+            top: inputRect.bottom + 4,
+            left: inputRect.left,
           }
           setAutocompletePosition(position)
         }
@@ -421,6 +423,25 @@ export function TemplateBadgeInput({
     } else {
       setShowAutocomplete(false)
     }
+  }
+
+  const insertToken = (token: string) => {
+    const current = internalValue || ''
+    let insertOffset = current.length
+    if (isFocused) {
+      const cursor = saveCursorPosition()
+      if (cursor) insertOffset = Math.min(cursor.offset, current.length)
+    }
+    const nextValue =
+      current.slice(0, insertOffset) + token + current.slice(insertOffset)
+
+    setInternalValue(nextValue)
+    onChange?.(nextValue)
+    shouldUpdateDisplay.current = true
+    pendingCursorPosition.current = insertOffset + token.length
+    setShowAutocomplete(false)
+    setIsFocused(true)
+    contentRef.current?.focus()
   }
 
   const handleAutocompleteSelect = (template: string) => {
@@ -478,24 +499,31 @@ export function TemplateBadgeInput({
 
   return (
     <>
-      <div
-        className={cn(
-          'border-input focus-within:ring-ring flex min-h-9 w-full rounded-md border bg-transparent px-3 py-2 text-sm shadow-sm transition-colors focus-within:ring-1 focus-within:outline-none',
-          disabled && 'cursor-not-allowed opacity-50',
-          className
-        )}
-      >
+      <div className='relative'>
         <div
-          className='w-full outline-none'
-          contentEditable={!disabled}
-          id={id}
-          onBlur={handleBlur}
-          onFocus={handleFocus}
-          onInput={handleInput}
-          onPaste={handlePaste}
-          ref={contentRef}
-          role='textbox'
-          suppressContentEditableWarning
+          className={cn(
+            'border-input focus-within:ring-ring flex min-h-9 w-full rounded-md border bg-transparent px-3 py-2 pr-9 text-sm shadow-sm transition-colors focus-within:ring-1 focus-within:outline-none',
+            disabled && 'cursor-not-allowed opacity-50',
+            className
+          )}
+        >
+          <div
+            className='w-full outline-none'
+            contentEditable={!disabled}
+            id={id}
+            onBlur={handleBlur}
+            onFocus={handleFocus}
+            onInput={handleInput}
+            onPaste={handlePaste}
+            ref={contentRef}
+            role='textbox'
+            suppressContentEditableWarning
+          />
+        </div>
+        <VariablePicker
+          className='absolute top-1 right-1'
+          disabled={disabled}
+          onSelect={insertToken}
         />
       </div>
 

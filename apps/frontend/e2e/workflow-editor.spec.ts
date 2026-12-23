@@ -171,6 +171,69 @@ test('选择 Agent 节点显示模板 badge 与可见变量', async ({ page }) =
   await expect(page.locator('[data-template]').first()).toBeVisible()
 })
 
+test('变量选择器可搜索并插入变量，可见变量列表显示中文标签', async ({
+  page,
+}) => {
+  await openEditor(page)
+  await page.locator('.react-flow__node').filter({ hasText: 'Agent A' }).click()
+
+  const visiblePanel = page.getByTestId('visible-variables')
+  await expect(visiblePanel).toContainText('工作流输入.topic')
+  await expect(visiblePanel).not.toContainText('${')
+
+  await expect(page.locator('[data-template]')).toHaveCount(1)
+  await page.getByTestId('insert-variable-button').first().click()
+  await expect(page.getByTestId('variable-picker-panel')).toBeVisible()
+
+  await page.getByRole('textbox', { name: '搜索变量' }).fill('topic')
+  await page
+    .getByTestId('variable-picker-option')
+    .filter({ hasText: '工作流输入.topic' })
+    .click()
+
+  await expect(page.locator('[data-template]')).toHaveCount(2)
+})
+
+test('条件节点默认使用可视化规则编辑，高级 JSON 可展开折叠', async ({
+  page,
+}) => {
+  await openEditor(page)
+
+  await page.getByRole('button', { name: '添加节点' }).click()
+  await page.getByRole('menuitem', { name: '条件分支' }).click()
+
+  const visualEditor = page.getByTestId('visual-condition-editor')
+  await expect(visualEditor).toBeVisible()
+  await expect(page.locator('.monaco-editor')).toHaveCount(0)
+
+  await visualEditor
+    .getByRole('button', { name: '条件', exact: true })
+    .click()
+  await expect(visualEditor.getByText('条件 2')).toBeVisible()
+
+  await page.getByRole('button', { name: '高级 JSON' }).click()
+  await expect(page.locator('.monaco-editor').first()).toBeVisible()
+
+  await page.getByRole('button', { name: '高级 JSON' }).click()
+  await expect(visualEditor).toBeVisible()
+  await expect(page.locator('.monaco-editor')).toHaveCount(0)
+})
+
+test('开始节点展示中文化 SchemaBuilder 与必填/默认值配置', async ({
+  page,
+}) => {
+  await openEditor(page)
+  await page.locator('.react-flow__node').filter({ hasText: '开始' }).click()
+
+  await expect(page.getByText('属性名').first()).toBeVisible()
+  await expect(page.getByText('默认值（可选）').first()).toBeVisible()
+  await expect(page.getByText('添加字段')).toBeVisible()
+  const required = page
+    .locator('[id^="field-required-"]')
+    .first()
+  await expect(required).toBeChecked()
+})
+
 test('添加节点后可通过撤销恢复', async ({ page }) => {
   await openEditor(page)
   const before = await page.locator('.react-flow__node').count()
