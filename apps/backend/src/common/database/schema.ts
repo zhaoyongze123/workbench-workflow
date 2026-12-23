@@ -1,4 +1,5 @@
 import {
+  boolean,
   integer,
   jsonb,
   pgTable,
@@ -22,9 +23,12 @@ export type PublishedWorkflowSnapshot = {
   taskDef: ConductorTaskDef;
 };
 
+export type WorkflowConcurrencyPolicy = 'allow' | 'reject';
+
 /**
  * 工作流草稿与发布快照。
  * 草稿与正式版本严格分离：正式运行只读取 publishedSnapshot 与 publishedVersion。
+ * enabled 为独立启停状态，与发布版本解耦；concurrencyPolicy 控制正式运行并发策略。
  */
 export const workflows = pgTable('workflows', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -35,6 +39,11 @@ export const workflows = pgTable('workflows', {
   publishedVersion: integer('published_version'),
   publishedDefinition: jsonb('published_definition').$type<ConductorWorkflowDef>(),
   publishedSnapshot: jsonb('published_snapshot').$type<PublishedWorkflowSnapshot>(),
+  enabled: boolean('enabled').notNull().default(true),
+  concurrencyPolicy: varchar('concurrency_policy', { length: 16 })
+    .$type<WorkflowConcurrencyPolicy>()
+    .notNull()
+    .default('allow'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -64,6 +73,59 @@ export const workflowVersions = pgTable(
 );
 
 export type WorkflowRunKind = 'production' | 'test';
+export type WorkflowRunSource =
+  | 'manual'
+  | 'trigger'
+  | 'webhook'
+  | 'schedule'
+  | 'rerun'
+  | 'capability';
+
+export type TriggerType = 'manual' | 'schedule' | 'webhook';
+
+export type TriggerInputMapping = Record<
+  string,
+  { source: 'payload'; path: string } | { source: 'literal'; value: JsonValue }
+>;
+
+/**
+ * 工作流触发器：手动、定时、Webhook。
+ * config 保存各类型专属配置（inputMapping/staticInput/cronExpression/zoneId/secret 等）。
+ */
+export const workflowTriggers = pgTable('workflow_triggers', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  workflowId: uuid('workflow_id')
+    .notNull()
+    .references(() => workflows.id),
+  name: varchar('name', { length: 200 }).notNull(),
+  type: varchar('type', { length: 16 }).$type<TriggerType>().notNull(),
+  config: jsonb('config').$type<Record<string, JsonValue>>().notNull().default({}),
+  enabled: boolean('enabled').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * 触发记录：记录手动/触发器/定时/重跑/能力调用的受理与拒绝原因，
+ * runId 关联 workflow_runs，拒绝记录不产生 Run。
+ */
+export const triggerRecords = pgTable('trigger_records', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  workflowId: uuid('workflow_id')
+    .notNull()
+    .references(() => workflows.id),
+  triggerId: uuid('trigger_id').references(() => workflowTriggers.id, {
+    onDelete: 'set null',
+  }),
+  runId: uuid('run_id'),
+  source: varchar('source', { length: 24 }).$type<WorkflowRunSource>().notNull(),
+  status: varchar('status', { length: 16 })
+    .$type<'accepted' | 'rejected'>()
+    .notNull(),
+  reason: varchar('reason', { length: 1000 }),
+  input: jsonb('input').$type<Record<string, JsonValue>>(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
 
 /**
  * 运行元数据投影：只保存业务关联与 Conductor workflowId，
@@ -81,7 +143,65 @@ export const workflowRuns = pgTable('workflow_runs', {
     .notNull()
     .default('production'),
   testNodeId: varchar('test_node_id', { length: 120 }),
+  source: varchar('source', { length: 24 })
+    .$type<WorkflowRunSource>()
+    .notNull()
+    .default('manual'),
+  triggerId: uuid('trigger_id').references(() => workflowTriggers.id, {
+    onDelete: 'set null',
+  }),
   conductorWorkflowId: varchar('conductor_workflow_id', { length: 120 }).notNull(),
   input: jsonb('input').$type<Record<string, JsonValue>>().notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * 分享快照：固定某个发布版本的画布、业务配置定义，以及导入时需重建的触发器配置。
+ * 分享记录本身不可变，导入生成独立的新工作流草稿。
+ */
+export const workflowShares = pgTable('workflow_shares', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  workflowId: uuid('workflow_id')
+    .notNull()
+    .references(() => workflows.id),
+  name: varchar('name', { length: 200 }).notNull(),
+  version: integer('version').notNull(),
+  token: varchar('token', { length: 64 }).notNull().unique(),
+  snapshot: jsonb('snapshot').$type<PublishedWorkflowSnapshot>().notNull(),
+  triggerSnapshot: jsonb('trigger_snapshot')
+    .$type<
+      Array<{
+        name: string;
+        type: TriggerType;
+        config: Record<string, JsonValue>;
+      }>
+    >()
+    .notNull()
+    .default([]),
+  enabled: boolean('enabled').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type CapabilityManifest = {
+  inputSchema: Array<{ name: string; type: string; required?: boolean }>;
+  outputs: Array<{ name: string }>;
+};
+
+/**
+ * 能力开放：以稳定的 capabilityKey 对外暴露某个固定发布版本。
+ * manifest 记录开放时的输入/输出契约，用于版本升级时做兼容检查。
+ */
+export const workflowCapabilities = pgTable('workflow_capabilities', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  workflowId: uuid('workflow_id')
+    .notNull()
+    .references(() => workflows.id),
+  key: varchar('key', { length: 120 }).notNull().unique(),
+  name: varchar('name', { length: 200 }).notNull(),
+  version: integer('version').notNull(),
+  enabled: boolean('enabled').notNull().default(true),
+  snapshot: jsonb('snapshot').$type<PublishedWorkflowSnapshot>().notNull(),
+  manifest: jsonb('manifest').$type<CapabilityManifest>().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

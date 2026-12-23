@@ -31,6 +31,12 @@ export class WorkflowsController {
     return this.workflows.saveDraft(id, body);
   }
 
+  @Put(':id/settings')
+  @ApiOperation({ summary: '更新工作流启停状态与并发策略' })
+  updateSettings(@Param('id') id: string, @Body() body: unknown) {
+    return this.workflows.updateSettings(id, body);
+  }
+
   @Post(':id/validate')
   @ApiOperation({ summary: '发布前校验草稿（可传当前编辑态画布与业务配置）' })
   validate(@Param('id') id: string, @Body() body: unknown) {

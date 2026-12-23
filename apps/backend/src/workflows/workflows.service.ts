@@ -21,10 +21,15 @@ import {
 } from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
-  workflows,
+  triggerRecords,
+  workflowCapabilities,
   workflowRuns,
+  workflowShares,
+  workflowTriggers,
   workflowVersions,
+  workflows,
   type PublishedWorkflowSnapshot,
+  type WorkflowConcurrencyPolicy,
 } from '../common/database/schema.js';
 import {
   ConductorAdapter,
@@ -61,8 +66,22 @@ export interface WorkflowDraftView {
   draftRevision: number;
   publishedVersion: number | null;
   publishedDefinition: ConductorWorkflowDef | null;
+  enabled: boolean;
+  concurrencyPolicy: WorkflowConcurrencyPolicy;
   updatedAt: Date;
 }
+
+const updateSettingsSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    concurrencyPolicy: z.enum(['allow', 'reject']).optional(),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      value.enabled !== undefined || value.concurrencyPolicy !== undefined,
+    { message: '至少提供 enabled 或 concurrencyPolicy' },
+  );
 
 export interface PublishResult {
   version: number;
@@ -97,6 +116,8 @@ export class WorkflowsService {
       name: string;
       draftRevision: number;
       publishedVersion: number | null;
+      enabled: boolean;
+      concurrencyPolicy: WorkflowConcurrencyPolicy;
       updatedAt: Date;
     }>
   > {
@@ -106,6 +127,8 @@ export class WorkflowsService {
         name: workflows.name,
         draftRevision: workflows.draftRevision,
         publishedVersion: workflows.publishedVersion,
+        enabled: workflows.enabled,
+        concurrencyPolicy: workflows.concurrencyPolicy,
         updatedAt: workflows.updatedAt,
       })
       .from(workflows)
@@ -436,12 +459,63 @@ export class WorkflowsService {
     }
 
     await this.db.transaction(async (tx) => {
+      // 先清理依赖工作流的外键关联，再删除运行投影、分享、能力与草稿行
+      await tx
+        .delete(triggerRecords)
+        .where(eq(triggerRecords.workflowId, row.id));
+      await tx.delete(workflowRuns).where(eq(workflowRuns.workflowId, row.id));
+      await tx
+        .delete(workflowShares)
+        .where(eq(workflowShares.workflowId, row.id));
+      await tx
+        .delete(workflowCapabilities)
+        .where(eq(workflowCapabilities.workflowId, row.id));
+      await tx
+        .delete(workflowTriggers)
+        .where(eq(workflowTriggers.workflowId, row.id));
       await tx
         .delete(workflowVersions)
         .where(eq(workflowVersions.workflowId, row.id));
-      await tx.delete(workflowRuns).where(eq(workflowRuns.workflowId, row.id));
       await tx.delete(workflows).where(eq(workflows.id, row.id));
     });
+  }
+
+  /**
+   * 更新工作流启停与并发策略：启停是独立于发布版本的状态，
+   * 停用后禁止手动运行、触发器、Webhook 与能力调用，但历史运行与版本仍可查询。
+   */
+  async updateSettings(
+    workflowId: string,
+    body: unknown,
+  ): Promise<WorkflowDraftView> {
+    const id = this.parseId(workflowId);
+    const parsed = updateSettingsSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException({
+        code: 'INVALID_WORKFLOW_SETTINGS',
+        message: '工作流设置不合法',
+        issues: parsed.error.issues.map(
+          (issue) => `${issue.path.join('.')}: ${issue.message}`,
+        ),
+      });
+    }
+    const [row] = await this.db
+      .update(workflows)
+      .set({
+        ...(parsed.data.enabled !== undefined
+          ? { enabled: parsed.data.enabled }
+          : {}),
+        ...(parsed.data.concurrencyPolicy !== undefined
+          ? { concurrencyPolicy: parsed.data.concurrencyPolicy }
+          : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(workflows.id, id))
+      .returning();
+    if (!row) {
+      throw new NotFoundException(`工作流不存在: ${workflowId}`);
+    }
+    return this.toView(row);
   }
 
   async requireRow(workflowId: string) {
@@ -470,6 +544,8 @@ export class WorkflowsService {
       draftRevision: row.draftRevision,
       publishedVersion: row.publishedVersion,
       publishedDefinition: row.publishedDefinition,
+      enabled: row.enabled,
+      concurrencyPolicy: row.concurrencyPolicy,
       updatedAt: row.updatedAt,
     };
   }

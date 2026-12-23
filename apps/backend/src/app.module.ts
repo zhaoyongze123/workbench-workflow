@@ -4,6 +4,7 @@ import { LoggerModule } from 'nestjs-pino';
 import { CommonModule } from './common/common.module.js';
 import { DatabaseModule } from './common/database/database.module.js';
 import { AgentsModule } from './agents/agents.module.js';
+import { CapabilitiesModule } from './capabilities/capabilities.module.js';
 import { DashboardModule } from './dashboard/dashboard.module.js';
 import { ExecutionsModule } from './executions/executions.module.js';
 import { IntegrationsModule } from './integrations/integrations.module.js';
@@ -33,6 +34,7 @@ import { WorkflowsModule } from './workflows/workflows.module.js';
     AgentsModule,
     ExecutionsModule,
     TriggersModule,
+    CapabilitiesModule,
     DashboardModule,
     WorkersModule,
   ],

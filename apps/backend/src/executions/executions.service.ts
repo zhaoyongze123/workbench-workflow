@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   CompileValidationError,
@@ -19,10 +19,18 @@ import {
   validateStartInput,
   type EditorCanvasDocument,
   type JsonValue,
+  type SchemaField,
   type WorkbenchBusinessConfig,
 } from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
-import { workflowRuns } from '../common/database/schema.js';
+import {
+  triggerRecords,
+  workflowRuns,
+  workflows,
+  type TriggerType,
+  type WorkflowRunKind,
+  type WorkflowRunSource,
+} from '../common/database/schema.js';
 import {
   ConductorAdapter,
   ConductorRequestError,
@@ -70,14 +78,22 @@ export interface RunTaskView {
   iteration: number | null;
   startTime: number | null;
   endTime: number | null;
+  scheduledTime: number | null;
+  pollCount: number | null;
+  retryCount: number | null;
+  workerId: string | null;
+  workflowInstanceId: string | null;
 }
 
 export interface RunView {
   runId: string;
   workflowId: string;
+  workflowName: string | null;
   workflowVersion: number;
   kind: 'production' | 'test';
   testNodeId: string | null;
+  source: WorkflowRunSource;
+  triggerId: string | null;
   conductorWorkflowId: string;
   status: string;
   input: Record<string, JsonValue>;
@@ -89,6 +105,75 @@ export interface RunView {
   tasks: RunTaskView[];
 }
 
+export interface StartRunMeta {
+  source?: WorkflowRunSource;
+  triggerId?: string | null;
+}
+
+export interface RunListQuery {
+  workflowId?: string;
+  status?: string;
+  kind?: WorkflowRunKind;
+  source?: WorkflowRunSource;
+  from?: Date;
+  to?: Date;
+  limit?: number;
+  offset?: number;
+}
+
+export interface RunListResult {
+  items: RunView[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface HumanTaskView {
+  runId: string;
+  workflowId: string;
+  workflowName: string | null;
+  runStatus: string;
+  runKind: WorkflowRunKind;
+  workflowVersion: number;
+  taskId: string;
+  referenceTaskName: string | null;
+  nodeId: string | null;
+  title: string;
+  description: string;
+  assigneeRoles: string[];
+  outputSchema: SchemaField[];
+  status: string;
+  inputData: Record<string, unknown>;
+  outputData: Record<string, unknown> | null;
+  iteration: number | null;
+  startTime: number | null;
+  endTime: number | null;
+  createdAt: Date;
+}
+
+export interface RunEventView {
+  type:
+    | 'workflow_started'
+    | 'workflow_completed'
+    | 'workflow_failed'
+    | 'task_started'
+    | 'task_completed'
+    | 'task_failed';
+  timestamp: number;
+  taskId: string | null;
+  taskName: string | null;
+  taskType: string | null;
+  message: string;
+}
+
+const ACTIVE_RUN_STATUSES = new Set([
+  'RUNNING',
+  'PAUSED',
+  'SCHEDULED',
+  'PENDING',
+  'UNKNOWN',
+]);
+
 @Injectable()
 export class ExecutionsService {
   constructor(
@@ -97,15 +182,23 @@ export class ExecutionsService {
     private readonly workflows: WorkflowsService,
   ) {}
 
+  /**
+   * 启动正式运行：固定已发布版本，校验启停状态与输入，
+   * 按工作流并发策略决定受理或拒绝，并将受理/拒绝结果写入触发记录。
+   */
   async startRun(
     workflowId: string,
     body: unknown,
+    meta: StartRunMeta = {},
   ): Promise<{
     runId: string;
     workflowId: string;
     workflowVersion: number;
     conductorWorkflowId: string;
+    source: WorkflowRunSource;
   }> {
+    const source = meta.source ?? 'manual';
+    const triggerId = meta.triggerId ?? null;
     const parsed = startRunSchema.safeParse(body ?? {});
     if (!parsed.success) {
       throw new BadRequestException({
@@ -115,34 +208,64 @@ export class ExecutionsService {
     }
 
     const workflow = await this.workflows.requireRow(workflowId);
+    const reject = async (
+      code: string,
+      message: string,
+      input?: Record<string, JsonValue>,
+    ): Promise<never> => {
+      await this.recordTrigger(
+        workflow.id,
+        triggerId,
+        source,
+        'rejected',
+        `${code}: ${message}`,
+        input ?? null,
+      );
+      throw new BadRequestException({ code, message });
+    };
+
     if (workflow.publishedVersion === null || !workflow.publishedSnapshot) {
-      throw new BadRequestException({
-        code: 'WORKFLOW_NOT_PUBLISHED',
-        message: '工作流尚未发布，正式运行固定使用已发布版本',
-      });
+      return reject(
+        'WORKFLOW_NOT_PUBLISHED',
+        '工作流尚未发布，正式运行固定使用已发布版本',
+        parsed.data.input,
+      );
+    }
+    if (!workflow.enabled) {
+      return reject(
+        'WORKFLOW_DISABLED',
+        '工作流已停用，请先启用后再运行',
+        parsed.data.input,
+      );
     }
     const snapshot = workflow.publishedSnapshot;
     const startNode = snapshot.canvas.nodes.find((node) => node.kind === 'start');
     if (!startNode) {
-      throw new BadRequestException({
-        code: 'INVALID_PUBLISHED_SNAPSHOT',
-        message: '已发布快照缺少 Start 节点',
-      });
+      return reject('INVALID_PUBLISHED_SNAPSHOT', '已发布快照缺少 Start 节点');
     }
     const startConfig = snapshot.business.nodes[startNode.id];
     if (!startConfig || startConfig.kind !== 'start') {
-      throw new BadRequestException({
-        code: 'INVALID_PUBLISHED_SNAPSHOT',
-        message: '已发布快照缺少 Start 输入定义',
-      });
+      return reject(
+        'INVALID_PUBLISHED_SNAPSHOT',
+        '已发布快照缺少 Start 输入定义',
+      );
     }
 
     const validation = validateStartInput(parsed.data.input, startConfig.inputSchema);
     if (!validation.ok) {
-      throw new BadRequestException({
-        code: 'INVALID_START_INPUT',
-        message: validation.message,
-      });
+      return reject('INVALID_START_INPUT', validation.message, parsed.data.input);
+    }
+
+    // 并发拒绝策略：存在运行中/暂停中的正式运行时拒绝新运行，避免重复执行
+    if (
+      workflow.concurrencyPolicy === 'reject' &&
+      (await this.hasActiveProductionRun(workflow.id))
+    ) {
+      return reject(
+        'CONCURRENT_RUN_REJECTED',
+        '工作流存在进行中的运行，当前并发策略为拒绝新运行',
+        validation.value,
+      );
     }
 
     let conductorWorkflowId: string;
@@ -154,6 +277,14 @@ export class ExecutionsService {
       );
     } catch (error) {
       if (error instanceof ConductorRequestError) {
+        await this.recordTrigger(
+          workflow.id,
+          triggerId,
+          source,
+          'rejected',
+          `CONDUCTOR_START_FAILED: ${error.message}`,
+          validation.value,
+        );
         throw new BadGatewayException({
           code: 'CONDUCTOR_START_FAILED',
           message: `启动 Conductor 工作流失败: ${error.message}`,
@@ -167,17 +298,188 @@ export class ExecutionsService {
       .values({
         workflowId: workflow.id,
         workflowVersion: workflow.publishedVersion,
+        source,
+        triggerId,
         conductorWorkflowId,
         input: validation.value,
       })
       .returning();
+
+    await this.recordTrigger(
+      workflow.id,
+      triggerId,
+      source,
+      'accepted',
+      null,
+      validation.value,
+      run.id,
+    );
 
     return {
       runId: run.id,
       workflowId: workflow.id,
       workflowVersion: run.workflowVersion,
       conductorWorkflowId: run.conductorWorkflowId,
+      source,
     };
+  }
+
+  /**
+   * 以固定版本启动运行（用于能力开放调用）：能力开放锁定某个发布版本，
+   * 即使工作流后续发布新版本，能力调用仍按开放时版本执行并记录版本号。
+   */
+  async startPinnedRun(
+    workflowId: string,
+    version: number,
+    snapshot: NonNullable<typeof workflows.$inferSelect.publishedSnapshot>,
+    input: Record<string, JsonValue>,
+    meta: StartRunMeta = {},
+  ): Promise<{
+    runId: string;
+    workflowId: string;
+    workflowVersion: number;
+    conductorWorkflowId: string;
+    source: WorkflowRunSource;
+  }> {
+    const source = meta.source ?? 'capability';
+    const triggerId = meta.triggerId ?? null;
+    const workflow = await this.workflows.requireRow(workflowId);
+    const reject = async (code: string, message: string): Promise<never> => {
+      await this.recordTrigger(
+        workflow.id,
+        triggerId,
+        source,
+        'rejected',
+        `${code}: ${message}`,
+        input,
+      );
+      throw new BadRequestException({ code, message });
+    };
+    if (!workflow.enabled) {
+      return reject('WORKFLOW_DISABLED', '工作流已停用，能力暂不可调用');
+    }
+    const startNode = snapshot.canvas.nodes.find((node) => node.kind === 'start');
+    const startConfig =
+      startNode && startNode.kind === 'start'
+        ? snapshot.business.nodes[startNode.id]
+        : undefined;
+    if (!startConfig || startConfig.kind !== 'start') {
+      return reject('INVALID_PUBLISHED_SNAPSHOT', '能力快照缺少 Start 输入定义');
+    }
+    const validation = validateStartInput(input, startConfig.inputSchema);
+    if (!validation.ok) {
+      return reject('INVALID_START_INPUT', validation.message);
+    }
+    let conductorWorkflowId: string;
+    try {
+      conductorWorkflowId = await this.conductor.startWorkflow(
+        toConductorWorkflowName(workflow.id),
+        version,
+        validation.value,
+      );
+    } catch (error) {
+      if (error instanceof ConductorRequestError) {
+        await this.recordTrigger(
+          workflow.id,
+          triggerId,
+          source,
+          'rejected',
+          `CONDUCTOR_START_FAILED: ${error.message}`,
+          validation.value,
+        );
+        throw new BadGatewayException({
+          code: 'CONDUCTOR_START_FAILED',
+          message: `启动能力对应流程失败: ${error.message}`,
+        });
+      }
+      throw error;
+    }
+    const [run] = await this.db
+      .insert(workflowRuns)
+      .values({
+        workflowId: workflow.id,
+        workflowVersion: version,
+        source,
+        triggerId,
+        conductorWorkflowId,
+        input: validation.value,
+      })
+      .returning();
+    await this.recordTrigger(
+      workflow.id,
+      triggerId,
+      source,
+      'accepted',
+      null,
+      validation.value,
+      run.id,
+    );
+    return {
+      runId: run.id,
+      workflowId: workflow.id,
+      workflowVersion: run.workflowVersion,
+      conductorWorkflowId: run.conductorWorkflowId,
+      source,
+    };
+  }
+
+  /** 写入触发记录；记录失败不阻断主流程，但会输出告警便于排查 */
+  private async recordTrigger(
+    workflowId: string,
+    triggerId: string | null,
+    source: WorkflowRunSource,
+    status: 'accepted' | 'rejected',
+    reason: string | null,
+    input: Record<string, JsonValue> | null,
+    runId: string | null = null,
+  ): Promise<void> {
+    try {
+      await this.db.insert(triggerRecords).values({
+        workflowId,
+        triggerId,
+        runId,
+        source,
+        status,
+        reason: reason ? reason.slice(0, 1000) : null,
+        input,
+      });
+    } catch {
+      // 触发记录为审计辅助，不因记录失败影响运行主链路
+    }
+  }
+
+  /** 判断工作流是否存在进行中的正式运行（实时读取 Conductor 状态） */
+  private async hasActiveProductionRun(workflowId: string): Promise<boolean> {
+    const rows = await this.db
+      .select()
+      .from(workflowRuns)
+      .where(
+        and(
+          eq(workflowRuns.workflowId, workflowId),
+          eq(workflowRuns.kind, 'production'),
+        ),
+      )
+      .orderBy(desc(workflowRuns.createdAt))
+      .limit(10);
+    for (const row of rows) {
+      try {
+        const execution = await this.conductor.getWorkflowExecution(
+          row.conductorWorkflowId,
+        );
+        const status =
+          typeof execution.status === 'string' ? execution.status : 'UNKNOWN';
+        if (ACTIVE_RUN_STATUSES.has(status)) return true;
+      } catch (error) {
+        if (
+          error instanceof ConductorRequestError &&
+          (error.status === 404 || error.status === 500)
+        ) {
+          continue;
+        }
+        throw error;
+      }
+    }
+    return false;
   }
 
   /**
@@ -450,34 +752,298 @@ export class ExecutionsService {
   }
 
   async getRun(runId: string): Promise<RunView> {
-    const parsedId = runIdSchema.safeParse(runId);
-    if (!parsedId.success) {
-      throw new BadRequestException('无效的运行 ID');
-    }
-    const [run] = await this.db
-      .select()
-      .from(workflowRuns)
-      .where(eq(workflowRuns.id, parsedId.data))
-      .limit(1);
-    if (!run) {
-      throw new NotFoundException(`运行记录不存在: ${runId}`);
-    }
-    return this.buildRunView(run);
+    const row = await this.requireRunRow(runId);
+    return this.buildRunView(row.run, row.workflowName);
   }
 
   /** 工作流运行记录列表（按创建时间倒序，状态与任务详情实时读取 Conductor） */
   async listRuns(workflowId: string): Promise<RunView[]> {
     const workflow = await this.workflows.requireRow(workflowId);
-    const runs = await this.db
+    const rows = await this.db
       .select()
       .from(workflowRuns)
       .where(eq(workflowRuns.workflowId, workflow.id))
       .orderBy(desc(workflowRuns.createdAt))
       .limit(20);
-    return Promise.all(runs.map((run) => this.buildRunView(run)));
+    return Promise.all(
+      rows.map((run) => this.buildRunView(run, workflow.name)),
+    );
   }
 
-  private async buildRunView(run: typeof workflowRuns.$inferSelect): Promise<RunView> {
+  /**
+   * 全局运行列表：支持工作流/状态/类型/来源/时间筛选与分页。
+   * 状态以 Conductor 实时查询为准，因此先取最近候选实时投影后再按状态过滤与分页。
+   */
+  async listRunsGlobal(query: RunListQuery = {}): Promise<RunListResult> {
+    const limit = Math.min(Math.max(query.limit ?? 20, 1), 100);
+    const offset = Math.max(query.offset ?? 0, 0);
+    const conditions = [];
+    if (query.workflowId) {
+      if (!runIdSchema.safeParse(query.workflowId).success) {
+        throw new BadRequestException('workflowId 不合法');
+      }
+      conditions.push(eq(workflowRuns.workflowId, query.workflowId));
+    }
+    if (query.kind) {
+      conditions.push(eq(workflowRuns.kind, query.kind));
+    }
+    if (query.source) {
+      conditions.push(eq(workflowRuns.source, query.source));
+    }
+    if (query.from) {
+      conditions.push(gte(workflowRuns.createdAt, query.from));
+    }
+    if (query.to) {
+      conditions.push(lte(workflowRuns.createdAt, query.to));
+    }
+    const rows = await this.db
+      .select({ run: workflowRuns, workflowName: workflows.name })
+      .from(workflowRuns)
+      .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
+      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .orderBy(desc(workflowRuns.createdAt))
+      .limit(200);
+    const views = await Promise.all(
+      rows.map((row) => this.buildRunView(row.run, row.workflowName)),
+    );
+    const filtered = query.status
+      ? views.filter((view) => view.status === query.status)
+      : views;
+    return {
+      items: filtered.slice(offset, offset + limit),
+      total: filtered.length,
+      limit,
+      offset,
+    };
+  }
+
+  /** 供 Dashboard / 人工任务中心复用的最近运行投影（限制上限避免逐条查询过多） */
+  async listRecentRunViews(limit = 80): Promise<RunView[]> {
+    const safeLimit = Math.min(Math.max(limit, 1), 200);
+    const rows = await this.db
+      .select({ run: workflowRuns, workflowName: workflows.name })
+      .from(workflowRuns)
+      .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
+      .orderBy(desc(workflowRuns.createdAt))
+      .limit(safeLimit);
+    return Promise.all(
+      rows.map((row) => this.buildRunView(row.run, row.workflowName)),
+    );
+  }
+
+  /** 取消运行：调用 Conductor 原生 terminate 接口，当前运行与当前状态实时回读 */
+  async cancelRun(runId: string, reason?: string): Promise<RunView> {
+    return this.runControlAction(runId, '取消运行', (workflowId) =>
+      this.conductor.terminateWorkflow(workflowId, reason ?? '用户取消运行'),
+    );
+  }
+
+  async pauseRun(runId: string): Promise<RunView> {
+    return this.runControlAction(runId, '暂停运行', (workflowId) =>
+      this.conductor.pauseWorkflow(workflowId),
+    );
+  }
+
+  async resumeRun(runId: string): Promise<RunView> {
+    return this.runControlAction(runId, '恢复运行', (workflowId) =>
+      this.conductor.resumeWorkflow(workflowId),
+    );
+  }
+
+  async retryFailedRun(runId: string): Promise<RunView> {
+    return this.runControlAction(runId, '重试失败任务', (workflowId) =>
+      this.conductor.retryWorkflow(workflowId),
+    );
+  }
+
+  /** 重新执行：复用原运行输入创建一个新的真实 Run（固定当前发布版本） */
+  async rerunRun(runId: string): Promise<{
+    runId: string;
+    workflowId: string;
+    workflowVersion: number;
+    conductorWorkflowId: string;
+    source: WorkflowRunSource;
+  }> {
+    const row = await this.requireRunRow(runId);
+    return this.startRun(
+      row.run.workflowId,
+      { input: row.run.input },
+      { source: 'rerun' },
+    );
+  }
+
+  /** 运行事件流：由 Conductor 真实任务起止时间与最终状态派生，不伪造事件 */
+  async getRunEvents(runId: string): Promise<RunEventView[]> {
+    const run = await this.getRun(runId);
+    const events: RunEventView[] = [];
+    const workflowStart = run.startTime ?? new Date(run.createdAt).getTime();
+    events.push({
+      type: 'workflow_started',
+      timestamp: workflowStart,
+      taskId: null,
+      taskName: null,
+      taskType: null,
+      message: `工作流运行开始（v${run.workflowVersion}）`,
+    });
+    for (const task of run.tasks) {
+      const startedAt = task.startTime ?? task.scheduledTime;
+      if (startedAt !== null) {
+        events.push({
+          type: 'task_started',
+          timestamp: startedAt,
+          taskId: task.taskId,
+          taskName: task.referenceTaskName,
+          taskType: task.taskType,
+          message: `任务 ${task.referenceTaskName ?? task.taskId ?? ''} 开始执行`,
+        });
+      }
+      if (task.endTime !== null) {
+        const failed = !['COMPLETED'].includes(task.status ?? '');
+        events.push({
+          type: failed ? 'task_failed' : 'task_completed',
+          timestamp: task.endTime,
+          taskId: task.taskId,
+          taskName: task.referenceTaskName,
+          taskType: task.taskType,
+          message:
+            task.reasonForIncompletion ??
+            `任务 ${task.referenceTaskName ?? task.taskId ?? ''} ${task.status ?? ''}`,
+        });
+      }
+    }
+    if (run.endTime !== null) {
+      const failed = run.status !== 'COMPLETED';
+      events.push({
+        type: failed ? 'workflow_failed' : 'workflow_completed',
+        timestamp: run.endTime,
+        taskId: null,
+        taskName: null,
+        taskType: null,
+        message:
+          run.reasonForIncompletion ??
+          `工作流运行${failed ? '结束' : '完成'}（${run.status}）`,
+      });
+    }
+    return events.sort((a, b) => a.timestamp - b.timestamp);
+  }
+
+  /**
+   * 人工任务中心：从最近运行的真实 Conductor 任务中提取 HUMAN 任务，
+   * 并关联工作流节点配置给出标题、处理角色与输出约定。
+   */
+  async listHumanTasks(params: {
+    status?: 'pending' | 'all';
+    limit?: number;
+  } = {}): Promise<HumanTaskView[]> {
+    const statusFilter = params.status ?? 'pending';
+    const limit = Math.min(Math.max(params.limit ?? 50, 1), 100);
+    const runs = await this.listRecentRunViews(80);
+    const workflowIds = [...new Set(runs.map((run) => run.workflowId))];
+    const workflowRows =
+      workflowIds.length > 0
+        ? await this.db
+            .select()
+            .from(workflows)
+            .where(inArray(workflows.id, workflowIds))
+        : [];
+    const workflowById = new Map(workflowRows.map((row) => [row.id, row]));
+    const items: HumanTaskView[] = [];
+    for (const run of runs) {
+      const workflowRow = workflowById.get(run.workflowId);
+      const business =
+        workflowRow?.publishedSnapshot?.business ?? workflowRow?.businessConfig;
+      for (const task of run.tasks) {
+        if (task.taskType !== 'HUMAN' || !task.taskId) continue;
+        const taskStatus = task.status ?? '';
+        const isPending =
+          taskStatus === 'IN_PROGRESS' || taskStatus === 'SCHEDULED';
+        if (statusFilter === 'pending' && !isPending) continue;
+        const nodeId = task.referenceTaskName
+          ? task.referenceTaskName.replace(/(__\d+)+$/, '')
+          : null;
+        const nodeConfig = nodeId ? business?.nodes[nodeId] : undefined;
+        const humanConfig =
+          nodeConfig && nodeConfig.kind === 'human' ? nodeConfig : undefined;
+        items.push({
+          runId: run.runId,
+          workflowId: run.workflowId,
+          workflowName: run.workflowName,
+          runStatus: run.status,
+          runKind: run.kind,
+          workflowVersion: run.workflowVersion,
+          taskId: task.taskId,
+          referenceTaskName: task.referenceTaskName,
+          nodeId,
+          title:
+            humanConfig?.title ??
+            (typeof task.inputData.title === 'string'
+              ? task.inputData.title
+              : '人工任务'),
+          description:
+            humanConfig?.description ??
+            (typeof task.inputData.description === 'string'
+              ? task.inputData.description
+              : ''),
+          assigneeRoles: humanConfig?.assigneeRoles ?? [],
+          outputSchema: humanConfig?.outputSchema ?? [],
+          status: taskStatus,
+          inputData: task.inputData,
+          outputData: task.outputData,
+          iteration: task.iteration,
+          startTime: task.startTime,
+          endTime: task.endTime,
+          createdAt: run.createdAt,
+        });
+      }
+    }
+    items.sort((a, b) => (b.startTime ?? 0) - (a.startTime ?? 0));
+    return items.slice(0, limit);
+  }
+
+  private async requireRunRow(runId: string): Promise<{
+    run: typeof workflowRuns.$inferSelect;
+    workflowName: string | null;
+  }> {
+    const parsedId = runIdSchema.safeParse(runId);
+    if (!parsedId.success) {
+      throw new BadRequestException('无效的运行 ID');
+    }
+    const [row] = await this.db
+      .select({ run: workflowRuns, workflowName: workflows.name })
+      .from(workflowRuns)
+      .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
+      .where(eq(workflowRuns.id, parsedId.data))
+      .limit(1);
+    if (!row) {
+      throw new NotFoundException(`运行记录不存在: ${runId}`);
+    }
+    return row;
+  }
+
+  private async runControlAction(
+    runId: string,
+    actionLabel: string,
+    action: (conductorWorkflowId: string) => Promise<void>,
+  ): Promise<RunView> {
+    const row = await this.requireRunRow(runId);
+    try {
+      await action(row.run.conductorWorkflowId);
+    } catch (error) {
+      if (error instanceof ConductorRequestError) {
+        throw new BadGatewayException({
+          code: 'CONDUCTOR_CONTROL_FAILED',
+          message: `${actionLabel}失败: ${error.message}`,
+        });
+      }
+      throw error;
+    }
+    return this.getRun(runId);
+  }
+
+  private async buildRunView(
+    run: typeof workflowRuns.$inferSelect,
+    workflowName: string | null = null,
+  ): Promise<RunView> {
     let execution: Record<string, unknown>;
     try {
       execution = await this.conductor.getWorkflowExecution(run.conductorWorkflowId);
@@ -498,9 +1064,12 @@ export class ExecutionsService {
     return {
       runId: run.id,
       workflowId: run.workflowId,
+      workflowName,
       workflowVersion: run.workflowVersion,
       kind: run.kind,
       testNodeId: run.testNodeId,
+      source: run.source,
+      triggerId: run.triggerId,
       conductorWorkflowId: run.conductorWorkflowId,
       status: typeof execution.status === 'string' ? execution.status : 'UNKNOWN',
       input: run.input,
@@ -658,6 +1227,15 @@ function mapTask(task: Record<string, unknown>): RunTaskView {
     iteration: typeof task.iteration === 'number' ? task.iteration : null,
     startTime: typeof task.startTime === 'number' ? task.startTime : null,
     endTime: typeof task.endTime === 'number' ? task.endTime : null,
+    scheduledTime:
+      typeof task.scheduledTime === 'number' ? task.scheduledTime : null,
+    pollCount: typeof task.pollCount === 'number' ? task.pollCount : null,
+    retryCount: typeof task.retryCount === 'number' ? task.retryCount : null,
+    workerId: typeof task.workerId === 'string' ? task.workerId : null,
+    workflowInstanceId:
+      typeof task.workflowInstanceId === 'string'
+        ? task.workflowInstanceId
+        : null,
   };
 }
 

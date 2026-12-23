@@ -185,6 +185,47 @@ export class ConductorAdapter {
     );
   }
 
+  /** 终止运行（Conductor 原生 terminate 接口，用于用户取消） */
+  async terminateWorkflow(workflowId: string, reason?: string): Promise<void> {
+    const query = reason ? `?reason=${encodeURIComponent(reason)}` : '';
+    await this.request<unknown>(
+      'DELETE',
+      `/api/workflow/${encodeURIComponent(workflowId)}${query}`,
+      undefined,
+      true,
+    );
+  }
+
+  /** 暂停运行：引擎侧挂起后续任务调度，便于人工介入 */
+  async pauseWorkflow(workflowId: string): Promise<void> {
+    await this.request<unknown>(
+      'PUT',
+      `/api/workflow/${encodeURIComponent(workflowId)}/pause`,
+      undefined,
+      true,
+    );
+  }
+
+  /** 恢复已暂停的运行 */
+  async resumeWorkflow(workflowId: string): Promise<void> {
+    await this.request<unknown>(
+      'PUT',
+      `/api/workflow/${encodeURIComponent(workflowId)}/resume`,
+      undefined,
+      true,
+    );
+  }
+
+  /** 重试最近失败的任务（Conductor 原生 retry 接口） */
+  async retryWorkflow(workflowId: string): Promise<void> {
+    await this.request<unknown>(
+      'POST',
+      `/api/workflow/${encodeURIComponent(workflowId)}/retry`,
+      undefined,
+      true,
+    );
+  }
+
   async pollTask(taskType: string, workerId: string): Promise<ConductorPendingTask | null> {
     const response = await fetch(
       `${this.serverUrl}/api/tasks/poll/${encodeURIComponent(taskType)}?workerid=${encodeURIComponent(workerId)}`,

@@ -1,5 +1,9 @@
-import { Body, Controller, Get, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import type {
+  WorkflowRunKind,
+  WorkflowRunSource,
+} from '../common/database/schema.js';
 import { ExecutionsService } from './executions.service.js';
 
 @ApiTags('executions')
@@ -10,7 +14,88 @@ export class ExecutionsController {
   @Post('workflows/:workflowId/runs')
   @ApiOperation({ summary: '按已发布版本启动真实运行' })
   startRun(@Param('workflowId') workflowId: string, @Body() body: unknown) {
-    return this.executions.startRun(workflowId, body);
+    return this.executions.startRun(workflowId, body, { source: 'manual' });
+  }
+
+  @Get('runs')
+  @ApiOperation({ summary: '全局运行列表（筛选、分页，状态实时读取 Conductor）' })
+  listRunsGlobal(
+    @Query('workflowId') workflowId?: string,
+    @Query('status') status?: string,
+    @Query('kind') kind?: WorkflowRunKind,
+    @Query('source') source?: WorkflowRunSource,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    const parseDate = (value?: string): Date | undefined => {
+      if (!value) return undefined;
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? undefined : date;
+    };
+    return this.executions.listRunsGlobal({
+      workflowId: workflowId || undefined,
+      status: status || undefined,
+      kind: kind || undefined,
+      source: source || undefined,
+      from: parseDate(from),
+      to: parseDate(to),
+      limit: limit ? Number(limit) : undefined,
+      offset: offset ? Number(offset) : undefined,
+    });
+  }
+
+  @Get('human-tasks')
+  @ApiOperation({ summary: '人工任务中心：列出等待处理或历史人工任务' })
+  listHumanTasks(
+    @Query('status') status?: 'pending' | 'all',
+    @Query('limit') limit?: string,
+  ) {
+    return this.executions.listHumanTasks({
+      status: status === 'all' ? 'all' : 'pending',
+      limit: limit ? Number(limit) : undefined,
+    });
+  }
+
+  @Post('runs/:runId/cancel')
+  @ApiOperation({ summary: '取消运行（Conductor 原生 terminate）' })
+  cancelRun(@Param('runId') runId: string, @Body() body: unknown) {
+    const reason =
+      body && typeof body === 'object' && typeof (body as { reason?: unknown }).reason === 'string'
+        ? (body as { reason: string }).reason
+        : undefined;
+    return this.executions.cancelRun(runId, reason);
+  }
+
+  @Post('runs/:runId/pause')
+  @ApiOperation({ summary: '暂停运行' })
+  pauseRun(@Param('runId') runId: string) {
+    return this.executions.pauseRun(runId);
+  }
+
+  @Post('runs/:runId/resume')
+  @ApiOperation({ summary: '恢复已暂停的运行' })
+  resumeRun(@Param('runId') runId: string) {
+    return this.executions.resumeRun(runId);
+  }
+
+  @Post('runs/:runId/retry')
+  @ApiOperation({ summary: '重试最近失败的任务' })
+  retryFailedRun(@Param('runId') runId: string) {
+    return this.executions.retryFailedRun(runId);
+  }
+
+  @Post('runs/:runId/rerun')
+  @ApiOperation({ summary: '复用输入重新执行（创建新 Run）' })
+  rerunRun(@Param('runId') runId: string) {
+    return this.executions.rerunRun(runId);
+  }
+
+  @Get('runs/:runId/events')
+  @ApiOperation({ summary: '运行事件流（由真实任务时间线派生）' })
+  getRunEvents(@Param('runId') runId: string) {
+    return this.executions.getRunEvents(runId);
   }
 
   @Post('workflows/:workflowId/test-runs')
