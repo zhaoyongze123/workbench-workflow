@@ -8,7 +8,6 @@ services:
       conductor.app.ownerEmailMandatory: "false"
     ports:
       - "8080:8080"
-      - "5050:5000"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
