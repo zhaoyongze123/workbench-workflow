@@ -1,9 +1,8 @@
 {
-  "name": "shadcn-admin",
-  "private": false,
-  "version": "2.2.1",
+  "name": "@workbench-workflow/frontend",
+  "private": true,
+  "version": "0.0.0",
   "type": "module",
-  "packageManager": "pnpm@12.23.0",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",

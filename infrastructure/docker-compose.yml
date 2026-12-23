@@ -1,3 +1,5 @@
+name: workbench-workflow
+
 services:
   conductor:
     image: conductoross/conductor:3.34.12

@@ -1,0 +1,12 @@
+{
+  "name": "workbench-workflow",
+  "private": true,
+  "version": "0.0.0",
+  "packageManager": "pnpm@12.23.0",
+  "scripts": {
+    "dev:frontend": "pnpm --filter @workbench-workflow/frontend dev",
+    "dev:backend": "pnpm --filter @workbench-workflow/backend start:dev",
+    "build": "pnpm -r build",
+    "test": "pnpm --filter @workbench-workflow/backend test"
+  }
+}
