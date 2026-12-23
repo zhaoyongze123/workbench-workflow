@@ -8,10 +8,18 @@ import {
 import { desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import {
+  CompileValidationError,
+  UnsupportedCompileFeatureError,
+  businessConfigSchema,
+  compileWorkflowDraft,
+  conductorWorkflowDefSchema,
+  editorCanvasDocumentSchema,
   jsonValueSchema,
   toConductorWorkflowName,
   validateStartInput,
+  type EditorCanvasDocument,
   type JsonValue,
+  type WorkbenchBusinessConfig,
 } from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import { workflowRuns } from '../common/database/schema.js';
@@ -28,6 +36,21 @@ const startRunSchema = z
     input: z.record(z.string(), jsonValueSchema).default({}),
   })
   .strict();
+
+const testRunSchema = z
+  .object({
+    input: z.record(z.string(), jsonValueSchema).default({}),
+    /** 指定后仅测试该节点及其上游依赖；不传则测试整个草稿 */
+    nodeId: z.string().min(1).optional(),
+    canvas: editorCanvasDocumentSchema.optional(),
+    business: businessConfigSchema.optional(),
+  })
+  .strict();
+
+/** 草稿测试使用独立的 Conductor 定义名，绝不覆盖正式发布版本 */
+function toTestWorkflowName(workflowId: string): string {
+  return `ww_test_${workflowId}`;
+}
 
 export interface RunTaskView {
   taskId: string | null;
@@ -47,6 +70,8 @@ export interface RunView {
   runId: string;
   workflowId: string;
   workflowVersion: number;
+  kind: 'production' | 'test';
+  testNodeId: string | null;
   conductorWorkflowId: string;
   status: string;
   input: Record<string, JsonValue>;
@@ -149,6 +174,169 @@ export class ExecutionsService {
     };
   }
 
+  /**
+   * 草稿测试运行：使用当前草稿（或传入的未保存编辑态）编译独立测试快照，
+   * 注册到独立的 Conductor 测试定义名下执行，不改动正式发布版本；
+   * 传入 nodeId 时仅截取该节点及其上游依赖并追加测试 End。
+   */
+  async startDraftTestRun(
+    workflowId: string,
+    body: unknown,
+  ): Promise<{
+    runId: string;
+    workflowId: string;
+    workflowVersion: number;
+    kind: 'test';
+    testNodeId: string | null;
+    conductorWorkflowId: string;
+  }> {
+    const parsed = testRunSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException({
+        code: 'INVALID_TEST_REQUEST',
+        message: '测试运行请求不合法',
+        issues: parsed.error.issues.map(
+          (issue) => `${issue.path.join('.')}: ${issue.message}`,
+        ),
+      });
+    }
+    if (
+      (parsed.data.canvas && !parsed.data.business) ||
+      (!parsed.data.canvas && parsed.data.business)
+    ) {
+      throw new BadRequestException({
+        code: 'INVALID_TEST_REQUEST',
+        message: '传入草稿测试时 canvas 与 business 必须同时提供',
+      });
+    }
+
+    const workflow = await this.workflows.requireRow(workflowId);
+    let canvas = parsed.data.canvas ?? workflow.canvas;
+    let business = parsed.data.business ?? workflow.businessConfig;
+    const testNodeId = parsed.data.nodeId ?? null;
+
+    if (testNodeId) {
+      const clipped = buildNodeTestDraft(canvas, business, testNodeId);
+      canvas = clipped.canvas;
+      business = clipped.business;
+    }
+
+    const startNode = canvas.nodes.find((node) => node.kind === 'start');
+    if (!startNode) {
+      throw new BadRequestException({
+        code: 'INVALID_TEST_DRAFT',
+        message: '测试草稿缺少 Start 节点',
+      });
+    }
+    const startConfig = business.nodes[startNode.id];
+    if (!startConfig || startConfig.kind !== 'start') {
+      throw new BadRequestException({
+        code: 'INVALID_TEST_DRAFT',
+        message: '测试草稿缺少 Start 输入定义',
+      });
+    }
+    const validation = validateStartInput(parsed.data.input, startConfig.inputSchema);
+    if (!validation.ok) {
+      throw new BadRequestException({
+        code: 'INVALID_START_INPUT',
+        message: validation.message,
+      });
+    }
+
+    const testName = toTestWorkflowName(workflow.id);
+    let testVersion = 1;
+    try {
+      const latestVersion =
+        await this.conductor.getWorkflowDefinitionVersion(testName);
+      testVersion = (latestVersion ?? 0) + 1;
+    } catch (error) {
+      if (error instanceof ConductorRequestError) {
+        throw new BadGatewayException({
+          code: 'CONDUCTOR_QUERY_FAILED',
+          message: `查询测试定义版本失败: ${error.message}`,
+        });
+      }
+      throw error;
+    }
+
+    let workflowDef;
+    try {
+      const compiled = compileWorkflowDraft({
+        workflowId: workflow.id,
+        version: testVersion,
+        canvas,
+        business,
+      });
+      workflowDef = conductorWorkflowDefSchema.parse({
+        ...compiled.workflowDef,
+        name: testName,
+      });
+      await this.conductor.ensureTaskDef(compiled.taskDef);
+      await this.conductor.registerWorkflow(workflowDef);
+    } catch (error) {
+      if (error instanceof CompileValidationError) {
+        throw new BadRequestException({
+          code: error.code,
+          message: error.message,
+          issues: error.issues,
+        });
+      }
+      if (error instanceof UnsupportedCompileFeatureError) {
+        throw new BadRequestException({
+          code: error.code,
+          message: error.message,
+          nodeId: error.nodeId,
+          nodeKind: error.nodeKind,
+        });
+      }
+      if (error instanceof ConductorRequestError) {
+        throw new BadGatewayException({
+          code: 'CONDUCTOR_REGISTER_FAILED',
+          message: `注册测试定义失败: ${error.message}`,
+        });
+      }
+      throw error;
+    }
+
+    let conductorWorkflowId: string;
+    try {
+      conductorWorkflowId = await this.conductor.startWorkflow(
+        testName,
+        testVersion,
+        validation.value,
+      );
+    } catch (error) {
+      if (error instanceof ConductorRequestError) {
+        throw new BadGatewayException({
+          code: 'CONDUCTOR_START_FAILED',
+          message: `启动测试工作流失败: ${error.message}`,
+        });
+      }
+      throw error;
+    }
+
+    const [run] = await this.db
+      .insert(workflowRuns)
+      .values({
+        workflowId: workflow.id,
+        workflowVersion: testVersion,
+        kind: 'test',
+        testNodeId,
+        conductorWorkflowId,
+        input: validation.value,
+      })
+      .returning();
+
+    return {
+      runId: run.id,
+      workflowId: workflow.id,
+      workflowVersion: run.workflowVersion,
+      kind: 'test',
+      testNodeId: run.testNodeId,
+      conductorWorkflowId: run.conductorWorkflowId,
+    };
+  }
+
   async getRun(runId: string): Promise<RunView> {
     const parsedId = runIdSchema.safeParse(runId);
     if (!parsedId.success) {
@@ -199,6 +387,8 @@ export class ExecutionsService {
       runId: run.id,
       workflowId: run.workflowId,
       workflowVersion: run.workflowVersion,
+      kind: run.kind,
+      testNodeId: run.testNodeId,
       conductorWorkflowId: run.conductorWorkflowId,
       status: typeof execution.status === 'string' ? execution.status : 'UNKNOWN',
       input: run.input,
@@ -215,6 +405,93 @@ export class ExecutionsService {
       tasks: rawTasks.map(mapTask),
     };
   }
+}
+
+/**
+ * 截取目标节点及其全部上游依赖，生成可编译的测试草稿。
+ * 若目标不是 End，自动追加一个无输出的测试 End 节点作为终点。
+ */
+function buildNodeTestDraft(
+  canvas: EditorCanvasDocument,
+  business: WorkbenchBusinessConfig,
+  targetNodeId: string,
+): { canvas: EditorCanvasDocument; business: WorkbenchBusinessConfig } {
+  const target = canvas.nodes.find((node) => node.id === targetNodeId);
+  if (!target) {
+    throw new BadRequestException({
+      code: 'TEST_NODE_NOT_FOUND',
+      message: `测试节点不存在: ${targetNodeId}`,
+    });
+  }
+  if (target.kind === 'start') {
+    throw new BadRequestException({
+      code: 'START_NODE_NOT_TESTABLE',
+      message: 'Start 节点无需单独测试，请测试后续节点或整个草稿',
+    });
+  }
+
+  const included = new Set<string>([targetNodeId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const edge of canvas.edges) {
+      if (included.has(edge.target) && !included.has(edge.source)) {
+        included.add(edge.source);
+        changed = true;
+      }
+    }
+  }
+
+  const start = canvas.nodes.find((node) => node.kind === 'start');
+  if (!start || !included.has(start.id)) {
+    throw new BadRequestException({
+      code: 'TEST_NODE_NOT_CONNECTED',
+      message: `节点 ${target.label}（${target.id}）未连接到 Start 节点，无法单独测试`,
+    });
+  }
+
+  const nodes = canvas.nodes.filter((node) => included.has(node.id));
+  const edges = canvas.edges.filter(
+    (edge) => included.has(edge.source) && included.has(edge.target),
+  );
+  const businessNodes: WorkbenchBusinessConfig['nodes'] = {};
+  for (const [nodeId, config] of Object.entries(business.nodes)) {
+    if (included.has(nodeId)) businessNodes[nodeId] = config;
+  }
+
+  if (target.kind !== 'end') {
+    // 合成节点 id 必须满足契约：字母开头、仅包含字母数字下划线
+    let endId = 'test_end';
+    let endSuffix = 2;
+    while (included.has(endId) || business.nodes[endId]) {
+      endId = `test_end_${endSuffix}`;
+      endSuffix += 1;
+    }
+    const edgeIds = new Set(edges.map((edge) => edge.id));
+    let edgeId = `e_${target.id}_${endId}`;
+    let suffix = 2;
+    while (edgeIds.has(edgeId)) {
+      edgeId = `e_${target.id}_${endId}_${suffix}`;
+      suffix += 1;
+    }
+    nodes.push({
+      id: endId,
+      kind: 'end',
+      label: '测试结束',
+      position: { x: target.position.x + 260, y: target.position.y },
+    });
+    edges.push({
+      id: edgeId,
+      source: target.id,
+      target: endId,
+    });
+    businessNodes[endId] = { kind: 'end', outputs: [] };
+  }
+
+  return {
+    canvas: { ...canvas, nodes, edges },
+    business: { nodes: businessNodes },
+  };
 }
 
 function mapTask(task: Record<string, unknown>): RunTaskView {

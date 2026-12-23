@@ -10,7 +10,7 @@
  *   SchemaBuilder / Condition / End 输出等沿用已验证实现；
  * - 定义页签使用迁移后的 Monaco CodeEditor 展示真实 Conductor 定义与草稿契约。
  */
-import { RefreshCw, Trash2 } from 'lucide-react'
+import { Copy, RefreshCw, Trash2 } from 'lucide-react'
 import { useEffect, useState, type MutableRefObject } from 'react'
 import { toast } from 'sonner'
 import type { EditorProps } from '@monaco-editor/react'
@@ -48,8 +48,13 @@ import {
   type NodeRunStatus,
 } from './store/workflow-editor-store'
 import { WorkflowRuns } from './workflow-runs'
+import { WorkflowVersionsPanel } from './workflow-versions'
 
-export type NodeConfigPanelTab = 'properties' | 'runs' | 'definition'
+export type NodeConfigPanelTab =
+  | 'properties'
+  | 'runs'
+  | 'versions'
+  | 'definition'
 
 // 只读 JSON 展示：关闭 minimap 与折叠，保持固定高度内滚动
 const READONLY_EDITOR_OPTIONS: EditorProps['options'] = {
@@ -73,6 +78,7 @@ interface NodeConfigPanelProps {
   activeTab: NodeConfigPanelTab
   onActiveTabChange: (tab: NodeConfigPanelTab) => void
   onRenameWorkflow: (name: string) => Promise<void>
+  onRollbackVersion: (version: number) => Promise<void>
   runsRefreshRef?: MutableRefObject<(() => Promise<void>) | null>
   selectedRunId?: string | null
   onSelectRun?: (run: RunView | null) => void
@@ -411,6 +417,7 @@ export function NodeConfigPanel({
   activeTab,
   onActiveTabChange,
   onRenameWorkflow,
+  onRollbackVersion,
   runsRefreshRef,
   selectedRunId,
   onSelectRun,
@@ -427,6 +434,7 @@ export function NodeConfigPanel({
     deleteSelected,
     deleteNode,
     deleteEdge,
+    duplicateSelected,
     updateNodeLabel,
     updateNodeConfig,
     updateStartInputSchema,
@@ -447,6 +455,7 @@ export function NodeConfigPanel({
   const [nameInput, setNameInput] = useState(workflowName)
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setNameInput(workflowName)
   }, [workflowName])
 
@@ -736,6 +745,18 @@ export function NodeConfigPanel({
 
           <div className='flex items-center gap-2 pt-4'>
             <Button
+              disabled={
+                selectedNode.kind === 'start' || selectedNode.kind === 'end'
+              }
+              onClick={duplicateSelected}
+              size='sm'
+              title='复制节点（⌘D）'
+              variant='ghost'
+            >
+              <Copy className='mr-2 size-4' />
+              复制节点
+            </Button>
+            <Button
               className='text-muted-foreground'
               onClick={() => setShowDeleteNodeAlert(true)}
               size='sm'
@@ -786,6 +807,7 @@ export function NodeConfigPanel({
         <TabsList className='h-13 w-full shrink-0 justify-start gap-1 rounded-none border-b bg-transparent px-4 py-2'>
           <TabsTrigger value='properties'>属性</TabsTrigger>
           <TabsTrigger value='runs'>运行记录</TabsTrigger>
+          <TabsTrigger value='versions'>版本</TabsTrigger>
           <TabsTrigger value='definition'>定义</TabsTrigger>
         </TabsList>
 
@@ -825,6 +847,18 @@ export function NodeConfigPanel({
             onSelectRun={onSelectRun}
             refreshRef={runsRefreshRef}
             selectedRunId={selectedRunId}
+            workflowId={workflowId}
+          />
+        </TabsContent>
+
+        <TabsContent
+          className='mt-0 min-h-0 flex-1 overflow-y-auto'
+          value='versions'
+        >
+          <WorkflowVersionsPanel
+            currentVersion={publishedVersion}
+            onRollbackVersion={onRollbackVersion}
+            refreshKey={publishedVersion}
             workflowId={workflowId}
           />
         </TabsContent>

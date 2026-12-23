@@ -50,6 +50,8 @@ type WorkflowExecution = {
   id: string
   conductorWorkflowId: string
   version: number
+  kind: 'production' | 'test'
+  testNodeId: string | null
   status: RunStatus
   startedAtMs: number
   durationMs: number | null
@@ -129,6 +131,8 @@ function mapRunToExecution(run: RunView): WorkflowExecution {
     id: run.runId,
     conductorWorkflowId: run.conductorWorkflowId,
     version: run.workflowVersion,
+    kind: run.kind,
+    testNodeId: run.testNodeId,
     status: mapRunStatus(run.status),
     startedAtMs: run.startTime ?? new Date(run.createdAt).getTime(),
     durationMs:
@@ -378,11 +382,13 @@ export function WorkflowRuns({
   )
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadExecutions()
   }, [loadExecutions])
 
   useEffect(() => {
     if (isActive) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       void loadExecutions(false)
     }
   }, [isActive, loadExecutions])
@@ -429,6 +435,7 @@ export function WorkflowRuns({
 
   useEffect(() => {
     if (controlledSelectedRunId !== undefined) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setSelectedExecutionId(controlledSelectedRunId)
     }
   }, [controlledSelectedRunId])
@@ -552,11 +559,25 @@ export function WorkflowRuns({
                 onClick={() => selectRun(execution.id)}
                 type='button'
               >
-                <div className='mb-1 flex items-center gap-2'>
+                <div className='mb-1 flex flex-wrap items-center gap-2'>
                   <span className='text-sm font-semibold'>
                     Run #{executions.length - index}
                   </span>
-                  <Badge variant='outline'>v{execution.version}</Badge>
+                  <Badge variant='outline'>
+                    {execution.kind === 'test'
+                      ? `测试 v${execution.version}`
+                      : `v${execution.version}`}
+                  </Badge>
+                  {execution.kind === 'test' && (
+                    <Badge
+                      data-testid='test-run-badge'
+                      variant='secondary'
+                    >
+                      {execution.testNodeId
+                        ? `单节点测试 · ${execution.testNodeId}`
+                        : '草稿测试'}
+                    </Badge>
+                  )}
                 </div>
                 <div className='text-muted-foreground flex flex-wrap items-center gap-2 font-mono text-xs'>
                   <span>{getRelativeTime(execution.startedAtMs)}</span>

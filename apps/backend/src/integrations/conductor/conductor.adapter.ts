@@ -129,6 +129,29 @@ export class ConductorAdapter {
     );
   }
 
+  /** 查询定义最新版本号；定义不存在时返回 null（兼容 Conductor 不同状态码） */
+  async getWorkflowDefinitionVersion(name: string): Promise<number | null> {
+    try {
+      const definition = await this.getWorkflowDefinition(name);
+      if (
+        definition !== null &&
+        typeof definition === 'object' &&
+        typeof (definition as { version?: unknown }).version === 'number'
+      ) {
+        return (definition as { version: number }).version;
+      }
+      return null;
+    } catch (error) {
+      if (
+        error instanceof ConductorRequestError &&
+        (error.status === 404 || error.status === 500)
+      ) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
   /** 删除 Conductor 上的工作流定义版本，避免删除业务工作流后引擎侧残留 */
   async deleteWorkflowDefinition(name: string, version: number): Promise<void> {
     await this.request<unknown>(

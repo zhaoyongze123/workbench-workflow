@@ -10,6 +10,7 @@ import {
   useWorkflowEditorStore,
   type NodeRunStatus,
 } from './store/workflow-editor-store'
+import { ValidationIssuesDialog } from './validation-issues-dialog'
 import { WorkflowToolbar } from './workflow-toolbar'
 
 function formatError(error: unknown): string {
@@ -27,8 +28,8 @@ interface WorkflowEditorWorkspaceProps {
 }
 
 /**
- * 正式工作流编辑器工作区：画布 + 工具栏 + 属性面板（属性/运行记录/定义）。
- * 草稿保存、发布、真实运行与结果回显全部走后端 API；不伪造执行或定义。
+ * 正式工作流编辑器工作区：画布 + 工具栏 + 属性面板（属性/运行记录/版本/定义）。
+ * 草稿保存、发布、真实运行、草稿测试与版本回滚全部走后端 API；不伪造执行或定义。
  */
 export function WorkflowEditorWorkspace({
   initialWorkflow,
@@ -41,11 +42,22 @@ export function WorkflowEditorWorkspace({
   const [publishing, setPublishing] = useState(false)
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
   const [activeRunId, setActiveRunId] = useState<string | null>(null)
+  const [validationResult, setValidationResult] =
+    useState<api.WorkflowValidationResponse | null>(null)
+  const [validationOpen, setValidationOpen] = useState(false)
+  const [validating, setValidating] = useState(false)
   const runsRefreshRef = useRef<(() => Promise<void>) | null>(null)
-  const { canvas, business, markSaved, setNodeRunStatuses } =
+  const { canvas, business, dirty, markSaved, setNodeRunStatuses } =
     useWorkflowEditorStore()
 
-  const handleSave = async () => {
+  // 草稿变化后上一次校验结果失效，避免展示过期问题
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setValidationResult(null)
+    setValidationOpen(false)
+  }, [canvas, business])
+
+  const handleSave = async (): Promise<boolean> => {
     setSaving(true)
     try {
       const saved = await api.saveWorkflowDraft(workflow.id, {
@@ -59,27 +71,73 @@ export function WorkflowEditorWorkspace({
       }))
       markSaved()
       toast.success(`草稿已保存（revision ${saved.draftRevision}）`)
+      return true
     } catch (error) {
       toast.error(`保存失败：${formatError(error)}`)
+      return false
     } finally {
       setSaving(false)
+    }
+  }
+
+  const runValidation = async (openDialog = true) => {
+    setValidating(true)
+    if (openDialog) setValidationOpen(true)
+    try {
+      const result = await api.validateWorkflow(workflow.id, {
+        canvas,
+        business,
+      })
+      setValidationResult(result)
+      return result
+    } catch (error) {
+      toast.error(`校验失败：${formatError(error)}`)
+      return null
+    } finally {
+      setValidating(false)
     }
   }
 
   const handlePublish = async () => {
     setPublishing(true)
     try {
+      // 发布固定使用已保存草稿，未保存修改先落库，避免校验与发布内容不一致
+      if (dirty) {
+        const saved = await handleSave()
+        if (!saved) return
+      }
+
+      const validation = await runValidation(false)
+      if (!validation) return
+      if (!validation.valid) {
+        const errors = validation.issues.filter(
+          (issue) => issue.severity === 'error'
+        ).length
+        setValidationOpen(true)
+        toast.error(`发布前校验存在 ${errors} 个阻断问题，请先修复`)
+        return
+      }
+
       const result = await api.publishWorkflow(workflow.id)
       setWorkflow((prev) => ({
         ...prev,
         publishedVersion: result.version,
         publishedDefinition: result.workflowDef,
       }))
+      setValidationOpen(false)
       toast.success(
         `已发布到 Conductor：v${result.version}（正式运行固定使用该发布版本）`
       )
     } catch (error) {
       toast.error(`发布失败：${formatError(error)}`)
+      // 发布失败时刷新校验面板，展示可定位的问题
+      const validation = await api
+        .validateWorkflow(workflow.id, { canvas, business })
+        .catch(() => null)
+      if (validation) {
+        setValidationResult(validation)
+        setValidationOpen(true)
+      }
     } finally {
       setPublishing(false)
     }
@@ -105,6 +163,43 @@ export function WorkflowEditorWorkspace({
     setSelectedRunId(started.runId)
     setActiveRunId(started.runId)
     setActiveTab('runs')
+  }
+
+  const handleTestRun = async (
+    input: Record<string, JsonValue>,
+    options?: { nodeId?: string }
+  ) => {
+    const started = await api.startDraftTestRun(workflow.id, {
+      input,
+      ...(options?.nodeId ? { nodeId: options.nodeId } : {}),
+      canvas,
+      business,
+    })
+    setSelectedRunId(started.runId)
+    setActiveRunId(started.runId)
+    setActiveTab('runs')
+    toast.success(
+      options?.nodeId
+        ? `已启动节点「${options.nodeId}」单节点测试（使用当前草稿快照）`
+        : '已启动草稿流程测试（使用当前草稿快照）'
+    )
+  }
+
+  const handleRollbackVersion = async (version: number) => {
+    try {
+      const result = await api.rollbackWorkflowVersion(workflow.id, version)
+      setWorkflow((prev) => ({
+        ...prev,
+        publishedVersion: result.version,
+        publishedDefinition: result.workflowDef,
+      }))
+      toast.success(
+        `已切换到发布版本 v${result.version}；当前草稿未被修改`
+      )
+    } catch (error) {
+      toast.error(`回滚失败：${formatError(error)}`)
+      throw error
+    }
   }
 
   // 轮询当前运行的真实 Conductor 状态，同步到画布节点状态徽标
@@ -137,11 +232,12 @@ export function WorkflowEditorWorkspace({
         setNodeRunStatuses(statuses)
         if (['COMPLETED', 'FAILED', 'TERMINATED'].includes(run.status)) {
           setActiveRunId(null)
+          const prefix = run.kind === 'test' ? '草稿测试' : '工作流运行'
           if (run.status === 'COMPLETED') {
-            toast.success('工作流运行完成')
+            toast.success(`${prefix}完成`)
           } else {
             toast.error(
-              `工作流运行失败：${run.reasonForIncompletion ?? run.status}`
+              `${prefix}失败：${run.reasonForIncompletion ?? run.status}`
             )
           }
           void runsRefreshRef.current?.()
@@ -183,7 +279,21 @@ export function WorkflowEditorWorkspace({
                 params: { workflowId: nextId },
               })
             }
+            onTestRun={handleTestRun}
+            onValidate={() => void runValidation(true)}
             publishedVersion={workflow.publishedVersion}
+            validationSummary={
+              validationResult
+                ? {
+                    errors: validationResult.issues.filter(
+                      (issue) => issue.severity === 'error'
+                    ).length,
+                    warnings: validationResult.issues.filter(
+                      (issue) => issue.severity === 'warning'
+                    ).length,
+                  }
+                : null
+            }
             workflowId={workflow.id}
             workflowName={workflow.name}
             workflows={workflows}
@@ -196,6 +306,7 @@ export function WorkflowEditorWorkspace({
           draftRevision={workflow.draftRevision}
           onActiveTabChange={setActiveTab}
           onRenameWorkflow={handleRenameWorkflow}
+          onRollbackVersion={handleRollbackVersion}
           onSelectRun={(run) => setSelectedRunId(run?.runId ?? null)}
           publishedDefinition={workflow.publishedDefinition}
           publishedVersion={workflow.publishedVersion}
@@ -205,6 +316,14 @@ export function WorkflowEditorWorkspace({
           workflowName={workflow.name}
         />
       </aside>
+
+      <ValidationIssuesDialog
+        loading={validating}
+        onOpenChange={setValidationOpen}
+        onRevalidate={() => void runValidation(true)}
+        open={validationOpen}
+        result={validationResult}
+      />
     </div>
   )
 }

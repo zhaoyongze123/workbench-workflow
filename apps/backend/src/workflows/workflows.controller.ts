@@ -31,10 +31,28 @@ export class WorkflowsController {
     return this.workflows.saveDraft(id, body);
   }
 
+  @Post(':id/validate')
+  @ApiOperation({ summary: '发布前校验草稿（可传当前编辑态画布与业务配置）' })
+  validate(@Param('id') id: string, @Body() body: unknown) {
+    return this.workflows.validateDraft(id, body);
+  }
+
   @Post(':id/publish')
   @ApiOperation({ summary: '编译并发布到 Conductor（版本自增）' })
   publish(@Param('id') id: string) {
     return this.workflows.publish(id);
+  }
+
+  @Get(':id/versions')
+  @ApiOperation({ summary: '列出历史发布版本' })
+  listVersions(@Param('id') id: string) {
+    return this.workflows.listVersions(id);
+  }
+
+  @Post(':id/versions/:version/rollback')
+  @ApiOperation({ summary: '重新校验并切换到历史发布版本' })
+  rollback(@Param('id') id: string, @Param('version') version: string) {
+    return this.workflows.rollback(id, version);
   }
 
   @Delete(':id')

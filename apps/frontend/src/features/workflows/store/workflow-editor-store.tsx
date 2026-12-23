@@ -2,7 +2,9 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
@@ -33,6 +35,11 @@ interface WorkflowDraftData {
   business: WorkbenchBusinessConfig
 }
 
+export interface FocusNodeRequest {
+  nodeId: string
+  nonce: number
+}
+
 interface EditorState {
   draft: WorkflowDraftData
   past: WorkflowDraftData[]
@@ -41,6 +48,16 @@ interface EditorState {
   selectedNodeIds: string[]
   selectedEdgeIds: string[]
   nodeRunStatuses: Record<string, NodeRunStatus>
+  /** 画布定位请求（问题面板/节点菜单触发），由画布响应并居中 */
+  focusRequest: FocusNodeRequest | null
+  /** 自动布局后请求画布适应视图 */
+  fitViewNonce: number
+}
+
+interface NodeClipboard {
+  nodes: EditorCanvasDocument['nodes']
+  edges: EditorCanvasDocument['edges']
+  businessNodes: Record<string, BusinessNodeConfig>
 }
 
 const HISTORY_LIMIT = 50
@@ -61,10 +78,15 @@ interface WorkflowEditorStoreValue {
   dirty: boolean
   canUndo: boolean
   canRedo: boolean
+  focusRequest: FocusNodeRequest | null
+  fitViewNonce: number
   selectNode: (nodeId: string | null) => void
   selectEdge: (edgeId: string | null) => void
   clearSelection: () => void
+  selectAll: () => void
   setSelectionFromFlow: (nodeIds: string[], edgeIds: string[]) => void
+  focusNode: (nodeId: string) => void
+  requestFitView: () => void
   moveNode: (nodeId: string, position: { x: number; y: number }) => void
   addNode: (
     kind: WorkflowNodeKind,
@@ -74,6 +96,10 @@ interface WorkflowEditorStoreValue {
   deleteEdge: (edgeId: string) => void
   deleteSelected: () => void
   connectNodes: (source: string, target: string) => void
+  copySelected: () => void
+  pasteClipboard: () => void
+  duplicateSelected: () => void
+  autoLayout: () => void
   updateNodeLabel: (nodeId: string, label: string) => void
   updateNodeConfig: (nodeId: string, config: BusinessNodeConfig) => void
   updateStartInputSchema: (nodeId: string, schema: SchemaField[]) => void
@@ -207,6 +233,158 @@ function sanitizeSelection(
   }
 }
 
+/** 复制所选节点及内部连线；Start/End 具有唯一性，不参与复制 */
+function buildNodeClipboard(
+  draft: WorkflowDraftData,
+  selectedNodeIds: string[]
+): NodeClipboard | null {
+  const selectedIds = new Set(selectedNodeIds)
+  const nodes = draft.canvas.nodes.filter(
+    (node) =>
+      selectedIds.has(node.id) &&
+      node.kind !== 'start' &&
+      node.kind !== 'end'
+  )
+  if (nodes.length === 0) return null
+  const copyIds = new Set(nodes.map((node) => node.id))
+  const edges = draft.canvas.edges.filter(
+    (edge) => copyIds.has(edge.source) && copyIds.has(edge.target)
+  )
+  const businessNodes: Record<string, BusinessNodeConfig> = {}
+  for (const id of copyIds) {
+    const config = draft.business.nodes[id]
+    if (config) businessNodes[id] = structuredClone(config)
+  }
+  return {
+    nodes: structuredClone(nodes),
+    edges: structuredClone(edges),
+    businessNodes,
+  }
+}
+
+/** 将剪贴板节点/连线克隆进草稿并保持内部连线与配置引用正确 */
+function insertClipboardNodes(
+  prev: EditorState,
+  clipboard: NodeClipboard,
+  offset: number
+): EditorState | null {
+  if (clipboard.nodes.length === 0) return null
+  const draft = prev.draft
+  const existingNodeIds = new Set(draft.canvas.nodes.map((node) => node.id))
+  const idMap = new Map<string, string>()
+  const newNodes = clipboard.nodes.map((node) => {
+    const id = generateNodeId(node.kind, existingNodeIds)
+    existingNodeIds.add(id)
+    idMap.set(node.id, id)
+    return {
+      ...structuredClone(node),
+      id,
+      label: `${node.label} 副本`,
+      position: { x: node.position.x + offset, y: node.position.y + offset },
+    }
+  })
+  for (const node of newNodes) {
+    if (node.parentId && idMap.has(node.parentId)) {
+      node.parentId = idMap.get(node.parentId)
+    }
+  }
+  const existingEdgeIds = new Set(draft.canvas.edges.map((edge) => edge.id))
+  const newEdges = clipboard.edges.flatMap((edge) => {
+    const source = idMap.get(edge.source)
+    const target = idMap.get(edge.target)
+    if (!source || !target) return []
+    const id = generateEdgeId(source, target, existingEdgeIds)
+    existingEdgeIds.add(id)
+    return [{ ...edge, id, source, target }]
+  })
+  const nextBusinessNodes = { ...draft.business.nodes }
+  for (const [oldId, newId] of idMap) {
+    const config = clipboard.businessNodes[oldId]
+    if (config) nextBusinessNodes[newId] = structuredClone(config)
+  }
+  const nextDraft: WorkflowDraftData = {
+    canvas: {
+      ...draft.canvas,
+      nodes: [...draft.canvas.nodes, ...newNodes],
+      edges: [...draft.canvas.edges, ...newEdges],
+    },
+    business: { nodes: nextBusinessNodes },
+  }
+  return {
+    ...prev,
+    draft: nextDraft,
+    past: [...prev.past.slice(-(HISTORY_LIMIT - 1)), prev.draft],
+    future: [],
+    dirty: true,
+    selectedNodeIds: newNodes.map((node) => node.id),
+    selectedEdgeIds: [],
+  }
+}
+
+/** 按无环层级从左到右布局；环路或无法拓扑排序的节点放到最后一层 */
+function computeAutoLayoutPositions(
+  canvas: EditorCanvasDocument
+): Map<string, { x: number; y: number }> {
+  const ids = new Set(canvas.nodes.map((node) => node.id))
+  const adjacency = new Map<string, string[]>()
+  const indegree = new Map<string, number>()
+  for (const node of canvas.nodes) {
+    adjacency.set(node.id, [])
+    indegree.set(node.id, 0)
+  }
+  for (const edge of canvas.edges) {
+    if (!ids.has(edge.source) || !ids.has(edge.target)) continue
+    adjacency.get(edge.source)?.push(edge.target)
+    indegree.set(edge.target, (indegree.get(edge.target) ?? 0) + 1)
+  }
+  const startId = canvas.nodes.find((node) => node.kind === 'start')?.id
+  const queue = canvas.nodes
+    .filter((node) => (indegree.get(node.id) ?? 0) === 0)
+    .map((node) => node.id)
+    .sort((a, b) => {
+      if (a === startId) return -1
+      if (b === startId) return 1
+      return 0
+    })
+  const level = new Map<string, number>()
+  const visited = new Set<string>()
+  let head = 0
+  while (head < queue.length) {
+    const current = queue[head]
+    head += 1
+    if (visited.has(current)) continue
+    visited.add(current)
+    const currentLevel = level.get(current) ?? 0
+    for (const next of adjacency.get(current) ?? []) {
+      level.set(next, Math.max(level.get(next) ?? 0, currentLevel + 1))
+      const nextIndegree = (indegree.get(next) ?? 0) - 1
+      indegree.set(next, nextIndegree)
+      if (nextIndegree === 0) queue.push(next)
+    }
+  }
+  const maxLevel = Math.max(0, ...Array.from(level.values()))
+  for (const node of canvas.nodes) {
+    if (!visited.has(node.id)) level.set(node.id, maxLevel + 1)
+  }
+  const grouped = new Map<number, string[]>()
+  for (const node of canvas.nodes) {
+    const nodeLevel = level.get(node.id) ?? 0
+    const list = grouped.get(nodeLevel) ?? []
+    list.push(node.id)
+    grouped.set(nodeLevel, list)
+  }
+  const positions = new Map<string, { x: number; y: number }>()
+  for (const [nodeLevel, nodeIds] of grouped) {
+    nodeIds.forEach((nodeId, index) => {
+      positions.set(nodeId, {
+        x: nodeLevel * 280,
+        y: (index - (nodeIds.length - 1) / 2) * 130 + 200,
+      })
+    })
+  }
+  return positions
+}
+
 /**
  * 工作流编辑器状态：唯一状态源为画布数据 + 业务配置。
  * 可见变量由 contracts 的控制结构数据流分析实时计算；
@@ -225,7 +403,17 @@ export function WorkflowEditorProvider({
     selectedNodeIds: [],
     selectedEdgeIds: [],
     nodeRunStatuses: {},
+    focusRequest: null,
+    fitViewNonce: 0,
   }))
+
+  const clipboardRef = useRef<NodeClipboard | null>(null)
+  const pasteCountRef = useRef(0)
+  // 供同步快捷键（如连续 ⌘C/⌘V）读取最新状态，避免依赖异步 setState 回调
+  const stateRef = useRef(state)
+  useEffect(() => {
+    stateRef.current = state
+  }, [state])
 
   const commit = useCallback(
     (updater: (draft: WorkflowDraftData) => WorkflowDraftData | null) => {
@@ -266,6 +454,32 @@ export function WorkflowEditorProvider({
       selectedNodeIds: [],
       selectedEdgeIds: [],
     }))
+  }, [])
+
+  const selectAll = useCallback(() => {
+    setState((prev) => ({
+      ...prev,
+      selectedNodeIds: prev.draft.canvas.nodes.map((node) => node.id),
+      selectedEdgeIds: [],
+    }))
+  }, [])
+
+  const focusNode = useCallback((nodeId: string) => {
+    setState((prev) => {
+      if (!prev.draft.canvas.nodes.some((node) => node.id === nodeId)) {
+        return prev
+      }
+      return {
+        ...prev,
+        selectedNodeIds: [nodeId],
+        selectedEdgeIds: [],
+        focusRequest: { nodeId, nonce: Date.now() },
+      }
+    })
+  }, [])
+
+  const requestFitView = useCallback(() => {
+    setState((prev) => ({ ...prev, fitViewNonce: prev.fitViewNonce + 1 }))
   }, [])
 
   const setSelectionFromFlow = useCallback(
@@ -555,6 +769,66 @@ export function WorkflowEditorProvider({
     [commit]
   )
 
+  const copySelected = useCallback(() => {
+    const current = stateRef.current
+    const clipboard = buildNodeClipboard(current.draft, current.selectedNodeIds)
+    if (!clipboard) return
+    clipboardRef.current = clipboard
+    pasteCountRef.current = 0
+  }, [])
+
+  const pasteClipboard = useCallback(() => {
+    const clipboard = clipboardRef.current
+    if (!clipboard) return
+    pasteCountRef.current += 1
+    const offset = 32 * pasteCountRef.current
+    setState((prev) => insertClipboardNodes(prev, clipboard, offset) ?? prev)
+  }, [])
+
+  const duplicateSelected = useCallback(() => {
+    setState((prev) => {
+      const clipboard = buildNodeClipboard(prev.draft, prev.selectedNodeIds)
+      if (!clipboard) return prev
+      return insertClipboardNodes(prev, clipboard, 32) ?? prev
+    })
+  }, [])
+
+  const autoLayout = useCallback(() => {
+    setState((prev) => {
+      const positions = computeAutoLayoutPositions(prev.draft.canvas)
+      let changed = false
+      const nodes = prev.draft.canvas.nodes.map((node) => {
+        const position = positions.get(node.id)
+        if (
+          !position ||
+          (node.position.x === position.x && node.position.y === position.y)
+        ) {
+          return node
+        }
+        changed = true
+        return { ...node, position }
+      })
+      const nextDraft: WorkflowDraftData = changed
+        ? {
+            ...prev.draft,
+            canvas: { ...prev.draft.canvas, nodes },
+          }
+        : prev.draft
+      return {
+        ...prev,
+        draft: nextDraft,
+        ...(changed
+          ? {
+              past: [...prev.past.slice(-(HISTORY_LIMIT - 1)), prev.draft],
+              future: [],
+              dirty: true,
+            }
+          : {}),
+        fitViewNonce: prev.fitViewNonce + 1,
+      }
+    })
+  }, [])
+
   const updateNodeLabel = useCallback(
     (nodeId: string, label: string) => {
       commit((draft) => {
@@ -733,6 +1007,8 @@ export function WorkflowEditorProvider({
         selectedNodeIds: [],
         selectedEdgeIds: [],
         nodeRunStatuses: {},
+        focusRequest: null,
+        fitViewNonce: 0,
       })
     },
     []
@@ -789,16 +1065,25 @@ export function WorkflowEditorProvider({
       dirty: state.dirty,
       canUndo: state.past.length > 0,
       canRedo: state.future.length > 0,
+      focusRequest: state.focusRequest,
+      fitViewNonce: state.fitViewNonce,
       selectNode,
       selectEdge,
       clearSelection,
+      selectAll,
       setSelectionFromFlow,
+      focusNode,
+      requestFitView,
       moveNode,
       addNode,
       deleteNode,
       deleteEdge,
       deleteSelected,
       connectNodes,
+      copySelected,
+      pasteClipboard,
+      duplicateSelected,
+      autoLayout,
       updateNodeLabel,
       updateNodeConfig,
       updateStartInputSchema,
@@ -823,16 +1108,25 @@ export function WorkflowEditorProvider({
       state.dirty,
       state.past.length,
       state.future.length,
+      state.focusRequest,
+      state.fitViewNonce,
       selectNode,
       selectEdge,
       clearSelection,
+      selectAll,
       setSelectionFromFlow,
+      focusNode,
+      requestFitView,
       moveNode,
       addNode,
       deleteNode,
       deleteEdge,
       deleteSelected,
       connectNodes,
+      copySelected,
+      pasteClipboard,
+      duplicateSelected,
+      autoLayout,
       updateNodeLabel,
       updateNodeConfig,
       updateStartInputSchema,

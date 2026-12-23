@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, max, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   CompileValidationError,
@@ -23,12 +23,17 @@ import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
   workflows,
   workflowRuns,
+  workflowVersions,
   type PublishedWorkflowSnapshot,
 } from '../common/database/schema.js';
 import {
   ConductorAdapter,
   ConductorRequestError,
 } from '../integrations/conductor/conductor.adapter.js';
+import {
+  validateWorkflowDraft,
+  type WorkflowValidationResult,
+} from './workflow-validation.js';
 
 const workflowIdSchema = z.string().uuid();
 
@@ -64,6 +69,20 @@ export interface PublishResult {
   workflowDef: ConductorWorkflowDef;
   taskDef: ConductorTaskDef;
 }
+
+export interface WorkflowVersionView {
+  version: number;
+  workflowDef: ConductorWorkflowDef;
+  createdAt: Date;
+  isCurrent: boolean;
+}
+
+const validateDraftSchema = z
+  .object({
+    canvas: editorCanvasDocumentSchema,
+    business: businessConfigSchema,
+  })
+  .strict();
 
 @Injectable()
 export class WorkflowsService {
@@ -145,9 +164,48 @@ export class WorkflowsService {
     return this.toView(row);
   }
 
+  async validateDraft(
+    workflowId: string,
+    body: unknown,
+  ): Promise<WorkflowValidationResult> {
+    const row = await this.requireRow(workflowId);
+    let canvas = row.canvas;
+    let business = row.businessConfig;
+    const hasDraftPayload =
+      body !== undefined &&
+      body !== null &&
+      typeof body === 'object' &&
+      Object.keys(body as Record<string, unknown>).length > 0;
+    if (hasDraftPayload) {
+      const parsed = validateDraftSchema.safeParse(body);
+      if (!parsed.success) {
+        throw new BadRequestException({
+          code: 'INVALID_DRAFT',
+          message: '工作流画布或业务配置不合法',
+          issues: parsed.error.issues.map(
+            (issue) => `${issue.path.join('.')}: ${issue.message}`,
+          ),
+        });
+      }
+      canvas = parsed.data.canvas;
+      business = parsed.data.business;
+    }
+    return validateWorkflowDraft({
+      workflowId: row.id,
+      canvas,
+      business,
+    });
+  }
+
   async publish(workflowId: string): Promise<PublishResult> {
     const row = await this.requireRow(workflowId);
-    const version = (row.publishedVersion ?? 0) + 1;
+    // 回滚后 publishedVersion 可能低于历史最大版本，发布版本号必须取历史最大值 +1，避免覆盖 Conductor 已有版本
+    const [maxRow] = await this.db
+      .select({ version: max(workflowVersions.version) })
+      .from(workflowVersions)
+      .where(eq(workflowVersions.workflowId, row.id));
+    const version =
+      Math.max(maxRow?.version ?? 0, row.publishedVersion ?? 0) + 1;
 
     let compiled: ReturnType<typeof compileWorkflowDraft>;
     try {
@@ -195,17 +253,134 @@ export class WorkflowsService {
       workflowDef: compiled.workflowDef,
       taskDef: compiled.taskDef,
     };
+    await this.db.transaction(async (tx) => {
+      await tx
+        .insert(workflowVersions)
+        .values({
+          workflowId: row.id,
+          version,
+          definition: compiled.workflowDef,
+          snapshot,
+        })
+        .onConflictDoUpdate({
+          target: [workflowVersions.workflowId, workflowVersions.version],
+          set: {
+            definition: compiled.workflowDef,
+            snapshot,
+            createdAt: new Date(),
+          },
+        });
+      await tx
+        .update(workflows)
+        .set({
+          publishedVersion: version,
+          publishedDefinition: compiled.workflowDef,
+          publishedSnapshot: snapshot,
+          updatedAt: new Date(),
+        })
+        .where(eq(workflows.id, row.id));
+    });
+
+    return { version, ...compiled };
+  }
+
+  /** 发布版本历史列表（含当前生效版本的标记） */
+  async listVersions(workflowId: string): Promise<WorkflowVersionView[]> {
+    const row = await this.requireRow(workflowId);
+    const rows = await this.db
+      .select()
+      .from(workflowVersions)
+      .where(eq(workflowVersions.workflowId, row.id))
+      .orderBy(desc(workflowVersions.version));
+    const result: WorkflowVersionView[] = rows.map((item) => ({
+      version: item.version,
+      workflowDef: item.definition,
+      createdAt: item.createdAt,
+      isCurrent: item.version === row.publishedVersion,
+    }));
+    // 兼容历史数据：当前已发布版本尚无历史记录时补一条展示
+    if (
+      row.publishedVersion !== null &&
+      row.publishedDefinition &&
+      !result.some((item) => item.version === row.publishedVersion)
+    ) {
+      result.unshift({
+        version: row.publishedVersion,
+        workflowDef: row.publishedDefinition,
+        createdAt: row.updatedAt,
+        isCurrent: true,
+      });
+    }
+    return result;
+  }
+
+  /**
+   * 回滚到历史发布版本：重新校验历史快照并确认引擎侧版本仍存在，
+   * 仅切换当前发布指针，不修改草稿，不重写 Conductor 定义。
+   */
+  async rollback(
+    workflowId: string,
+    versionParam: string,
+  ): Promise<{ version: number; workflowDef: ConductorWorkflowDef }> {
+    const row = await this.requireRow(workflowId);
+    const versionResult = z.coerce.number().int().positive().safeParse(versionParam);
+    if (!versionResult.success) {
+      throw new BadRequestException('无效的发布版本号');
+    }
+    const version = versionResult.data;
+    const [target] = await this.db
+      .select()
+      .from(workflowVersions)
+      .where(
+        sql`${workflowVersions.workflowId} = ${row.id} and ${workflowVersions.version} = ${version}`,
+      )
+      .limit(1);
+    if (!target) {
+      throw new NotFoundException(`发布版本不存在: v${version}`);
+    }
+
+    const validation = validateWorkflowDraft({
+      workflowId: row.id,
+      canvas: target.snapshot.canvas,
+      business: target.snapshot.business,
+    });
+    if (!validation.valid) {
+      throw new BadRequestException({
+        code: 'ROLLBACK_VALIDATION_FAILED',
+        message: `历史版本 v${version} 未通过当前校验，无法切换`,
+        issues: validation.issues
+          .filter((issue) => issue.severity === 'error')
+          .map((issue) => issue.message),
+      });
+    }
+
+    // 确认引擎侧该版本定义仍可用，避免切换后无法启动运行
+    try {
+      await this.conductor.getWorkflowDefinition(
+        toConductorWorkflowName(row.id),
+        version,
+      );
+    } catch (error) {
+      if (error instanceof ConductorRequestError) {
+        throw new BadGatewayException({
+          code: 'CONDUCTOR_VERSION_UNAVAILABLE',
+          message: `Conductor 侧不存在版本 v${version} 或无法访问: ${error.message}`,
+        });
+      }
+      throw error;
+    }
+
     await this.db
       .update(workflows)
       .set({
         publishedVersion: version,
-        publishedDefinition: compiled.workflowDef,
-        publishedSnapshot: snapshot,
+        publishedDefinition: target.definition,
+        publishedSnapshot: target.snapshot,
         updatedAt: new Date(),
       })
       .where(eq(workflows.id, row.id));
 
-    return { version, ...compiled };
+    return { version, workflowDef: target.definition };
   }
 
   /**
@@ -214,25 +389,54 @@ export class WorkflowsService {
    */
   async remove(workflowId: string): Promise<void> {
     const row = await this.requireRow(workflowId);
-
+    const versionRows = await this.db
+      .select({ version: workflowVersions.version })
+      .from(workflowVersions)
+      .where(eq(workflowVersions.workflowId, row.id));
+    const versionsToDelete = new Set<number>(
+      versionRows.map((item) => item.version),
+    );
     if (row.publishedVersion !== null) {
-      try {
-        await this.conductor.deleteWorkflowDefinition(
-          toConductorWorkflowName(row.id),
-          row.publishedVersion,
-        );
-      } catch (error) {
-        if (error instanceof ConductorRequestError) {
-          throw new BadGatewayException({
-            code: 'CONDUCTOR_DELETE_FAILED',
-            message: `删除 Conductor 工作流定义失败: ${error.message}`,
-          });
+      versionsToDelete.add(row.publishedVersion);
+    }
+
+    const testRuns = await this.db
+      .select({ version: workflowRuns.workflowVersion })
+      .from(workflowRuns)
+      .where(
+        and(
+          eq(workflowRuns.workflowId, row.id),
+          eq(workflowRuns.kind, 'test'),
+        ),
+      );
+    const testDefinitionName = `ww_test_${row.id}`;
+    const testVersions = new Set<number>(testRuns.map((item) => item.version));
+
+    for (const [name, versions] of [
+      [toConductorWorkflowName(row.id), versionsToDelete],
+      [testDefinitionName, testVersions],
+    ] as const) {
+      for (const version of versions) {
+        try {
+          await this.conductor.deleteWorkflowDefinition(name, version);
+        } catch (error) {
+          if (error instanceof ConductorRequestError) {
+            // 引擎侧已不存在的版本无需阻断本地清理
+            if (error.status === 404) continue;
+            throw new BadGatewayException({
+              code: 'CONDUCTOR_DELETE_FAILED',
+              message: `删除 Conductor 工作流定义 ${name} v${version} 失败: ${error.message}`,
+            });
+          }
+          throw error;
         }
-        throw error;
       }
     }
 
     await this.db.transaction(async (tx) => {
+      await tx
+        .delete(workflowVersions)
+        .where(eq(workflowVersions.workflowId, row.id));
       await tx.delete(workflowRuns).where(eq(workflowRuns.workflowId, row.id));
       await tx.delete(workflows).where(eq(workflows.id, row.id));
     });

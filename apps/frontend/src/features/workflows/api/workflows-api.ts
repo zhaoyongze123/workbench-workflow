@@ -38,6 +38,31 @@ export interface StartRunResponse {
   conductorWorkflowId: string
 }
 
+export interface StartTestRunResponse extends StartRunResponse {
+  kind: 'test'
+  testNodeId: string | null
+}
+
+export interface WorkflowValidationIssue {
+  severity: 'error' | 'warning'
+  code: string
+  message: string
+  nodeId?: string
+  edgeId?: string
+}
+
+export interface WorkflowValidationResponse {
+  valid: boolean
+  issues: WorkflowValidationIssue[]
+}
+
+export interface WorkflowVersionSummary {
+  version: number
+  workflowDef: ConductorWorkflowDef
+  createdAt: string
+  isCurrent: boolean
+}
+
 export interface RunTaskView {
   taskId: string | null
   referenceTaskName: string | null
@@ -56,6 +81,8 @@ export interface RunView {
   runId: string
   workflowId: string
   workflowVersion: number
+  kind: 'production' | 'test'
+  testNodeId: string | null
   conductorWorkflowId: string
   status: string
   input: Record<string, JsonValue>
@@ -145,10 +172,39 @@ export function saveWorkflowDraft(
   })
 }
 
+export function validateWorkflow(
+  id: string,
+  payload?: {
+    canvas: EditorCanvasDocument
+    business: WorkbenchBusinessConfig
+  }
+): Promise<WorkflowValidationResponse> {
+  return request<WorkflowValidationResponse>(`/api/workflows/${id}/validate`, {
+    method: 'POST',
+    body: JSON.stringify(payload ?? {}),
+  })
+}
+
 export function publishWorkflow(id: string): Promise<PublishResponse> {
   return request<PublishResponse>(`/api/workflows/${id}/publish`, {
     method: 'POST',
   })
+}
+
+export function listWorkflowVersions(
+  id: string
+): Promise<WorkflowVersionSummary[]> {
+  return request<WorkflowVersionSummary[]>(`/api/workflows/${id}/versions`)
+}
+
+export function rollbackWorkflowVersion(
+  id: string,
+  version: number
+): Promise<{ version: number; workflowDef: ConductorWorkflowDef }> {
+  return request<{ version: number; workflowDef: ConductorWorkflowDef }>(
+    `/api/workflows/${id}/versions/${version}/rollback`,
+    { method: 'POST' }
+  )
 }
 
 export function startWorkflowRun(
@@ -159,6 +215,24 @@ export function startWorkflowRun(
     method: 'POST',
     body: JSON.stringify({ input }),
   })
+}
+
+export function startDraftTestRun(
+  workflowId: string,
+  payload: {
+    input: Record<string, JsonValue>
+    nodeId?: string
+    canvas: EditorCanvasDocument
+    business: WorkbenchBusinessConfig
+  }
+): Promise<StartTestRunResponse> {
+  return request<StartTestRunResponse>(
+    `/api/workflows/${workflowId}/test-runs`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  )
 }
 
 export function getWorkflowRun(runId: string): Promise<RunView> {

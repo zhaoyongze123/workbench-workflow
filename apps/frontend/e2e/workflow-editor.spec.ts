@@ -11,6 +11,7 @@ import { expect, test, type Page } from '@playwright/test'
 const API_BASE = process.env.E2E_API_URL ?? 'http://127.0.0.1:3000/api'
 const TEST_WORKFLOW_NAME = '[E2E] 工作流编辑器回归'
 const TEST_NAME_PREFIX = '[E2E]'
+const MOD = process.platform === 'darwin' ? 'Meta' : 'Control'
 
 type WorkflowNode = { id: string; kind: string; label: string }
 
@@ -264,6 +265,12 @@ test('保存草稿后未保存标记消失且 revision 增加', async ({ page, r
   const response = await request.get(`${API_BASE}/workflows/${workflow.id}`)
   const latest = (await response.json()) as WorkflowDraft
   expect(latest.draftRevision).toBeGreaterThan(workflow.draftRevision)
+
+  // 还原线性骨架草稿，避免未连接节点影响后续校验/发布/测试用例
+  const restored = await request.put(`${API_BASE}/workflows/${workflow.id}`, {
+    data: { name: TEST_WORKFLOW_NAME, ...SKELETON },
+  })
+  expect(restored.ok()).toBe(true)
 })
 
 test('定义页签展示草稿契约并提示未发布', async ({ page }) => {
@@ -288,4 +295,123 @@ test('运行记录页签对未运行工作流展示明确空态', async ({ page 
   await expect(
     page.getByText('运行已发布的工作流后，真实执行结果会显示在这里')
   ).toBeVisible()
+})
+
+test('校验问题面板区分阻断与风险，并可点击定位节点', async ({ page }) => {
+  await openEditor(page)
+
+  await page.getByRole('button', { name: '添加节点' }).click()
+  await page.getByRole('menuitem', { name: '条件分支' }).click()
+  await page.getByRole('button', { name: '校验' }).click()
+
+  const dialog = page.getByTestId('validation-dialog')
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByText('阻断问题', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('风险提示', { exact: true })).toBeVisible()
+  const firstError = dialog.getByTestId('validation-issue-error').first()
+  await expect(firstError).toContainText('Conductor 编译尚未实现')
+  await firstError.click()
+
+  await expect(dialog).toBeHidden()
+  await expect(page.getByText('节点属性')).toBeVisible()
+  await expect(page.getByText('condition · condition_1')).toBeVisible()
+})
+
+test('节点复制粘贴与快捷键撤销/重做', async ({ page }) => {
+  await openEditor(page)
+  await expect(page.locator('.react-flow__node')).toHaveCount(3)
+
+  await page.locator('.react-flow__node').filter({ hasText: 'Agent A' }).click()
+  await page.keyboard.press(`${MOD}+d`)
+  await expect(page.locator('.react-flow__node')).toHaveCount(4)
+  await expect(
+    page.locator('.react-flow__node').filter({ hasText: 'Agent A 副本' })
+  ).toHaveCount(1)
+
+  await page.keyboard.press(`${MOD}+z`)
+  await expect(page.locator('.react-flow__node')).toHaveCount(3)
+  await page.keyboard.press(`${MOD}+Shift+z`)
+  await expect(page.locator('.react-flow__node')).toHaveCount(4)
+
+  await page.locator('.react-flow__node').filter({ hasText: 'Agent A' }).first().click()
+  await page.keyboard.press(`${MOD}+c`)
+  await page.keyboard.press(`${MOD}+v`)
+  await expect(page.locator('.react-flow__node')).toHaveCount(5)
+})
+
+test('自动布局与定位节点可用', async ({ page }) => {
+  await openEditor(page)
+  const firstNode = page.locator('.react-flow__node').first()
+  const styleBefore = await firstNode.getAttribute('style')
+
+  await page.getByTitle('自动布局').click()
+  await expect
+    .poll(async () => firstNode.getAttribute('style'), { timeout: 5000 })
+    .not.toBe(styleBefore)
+
+  await page.getByRole('button', { name: '定位节点' }).click()
+  await page
+    .getByRole('menuitem')
+    .filter({ hasText: 'Agent A' })
+    .click()
+  await expect(page.locator('#node-label')).toHaveValue('Agent A')
+})
+
+test('发布版本历史展示列表并支持回滚', async ({ page, request }) => {
+  await openEditor(page)
+
+  await page.getByRole('button', { name: '发布到 Conductor' }).click()
+  await expect(page.getByText(/已发布到 Conductor：v1/)).toBeVisible()
+  await page.getByRole('button', { name: '发布到 Conductor' }).click()
+  await expect(page.getByText(/已发布到 Conductor：v2/)).toBeVisible()
+
+  const before = (await (
+    await request.get(`${API_BASE}/workflows/${workflow?.id}`)
+  ).json()) as WorkflowDraft
+
+  await page.getByRole('tab', { name: '版本' }).click()
+  const versionItems = page.getByTestId('version-item')
+  await expect(versionItems).toHaveCount(2)
+  await expect(
+    versionItems.filter({ hasText: 'v2' }).getByText('当前发布版本')
+  ).toBeVisible()
+
+  await page.getByRole('button', { name: '回滚到 v1' }).click()
+  await page.getByRole('button', { name: '确认回滚到 v1' }).click()
+  await expect(page.getByText(/已切换到发布版本 v1/)).toBeVisible()
+  await expect(page.getByText('已发布 v1', { exact: true })).toBeVisible()
+  await expect(
+    versionItems.filter({ hasText: 'v1' }).getByText('当前发布版本')
+  ).toBeVisible()
+
+  const after = (await (
+    await request.get(`${API_BASE}/workflows/${workflow?.id}`)
+  ).json()) as WorkflowDraft
+  expect(after.draftRevision).toBe(before.draftRevision)
+})
+
+test('草稿测试使用独立快照并在运行记录标记为测试', async ({ page }) => {
+  test.setTimeout(120000)
+  await openEditor(page)
+
+  // 选中节点后测试菜单提供单节点入口；Start 节点不可单独测试
+  await page.locator('.react-flow__node').filter({ hasText: 'Agent A' }).click()
+  await page.getByRole('button', { name: '测试' }).click()
+  await expect(
+    page.getByRole('menuitem', { name: /仅测试选中节点：Agent A/ })
+  ).toBeVisible()
+  await page.getByRole('menuitem', { name: '测试整个草稿' }).click()
+
+  const textarea = page.locator('#run-input-json')
+  await textarea.fill('{"topic":"E2E 草稿测试主题"}')
+  await page.getByRole('button', { name: '启动测试' }).click()
+
+  await expect(page.getByText(/已启动草稿流程测试/)).toBeVisible()
+  await expect(page.getByTestId('test-run-badge').first()).toBeVisible({
+    timeout: 30000,
+  })
+  await expect(page.getByTestId('test-run-badge').first()).toContainText(
+    '草稿测试'
+  )
+  await expect(page.getByText('草稿测试完成')).toBeVisible({ timeout: 90000 })
 })

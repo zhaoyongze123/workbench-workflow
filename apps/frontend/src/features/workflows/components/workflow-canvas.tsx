@@ -1,10 +1,11 @@
 import '@xyflow/react/dist/style.css'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Background,
   Controls,
   MiniMap,
   ReactFlow,
+  useReactFlow,
   type Edge as FlowEdge,
   type Node as FlowNode,
   type NodeChangeset,
@@ -53,12 +54,17 @@ export function WorkflowCanvas() {
     selectedNodeIds,
     selectedEdgeIds,
     nodeRunStatuses,
+    focusRequest,
+    fitViewNonce,
     moveNode,
     connectNodes,
     setSelectionFromFlow,
     deleteNode,
     deleteEdge,
   } = useWorkflowEditorStore()
+  const { fitView, setCenter, getZoom } = useReactFlow()
+  const handledFocusNonce = useRef(0)
+  const handledFitNonce = useRef(0)
 
   const selectedNodeIdsKey = selectedNodeIds.join(',')
   const selectedEdgeIdsKey = selectedEdgeIds.join(',')
@@ -69,6 +75,7 @@ export function WorkflowCanvas() {
   const [flowEdges, setFlowEdges] = useState<FlowEdge[]>(() => [])
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setFlowNodes(toFlowNodes(canvas, selectedNodeIds, nodeRunStatuses))
     // 依赖数组使用稳定 key，避免选择数组每次新引用导致无意义重绘
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -76,6 +83,7 @@ export function WorkflowCanvas() {
 
   useEffect(() => {
     const selected = new Set(selectedEdgeIds)
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setFlowEdges(
       canvas.edges.map((edge) => ({
         id: edge.id,
@@ -160,6 +168,31 @@ export function WorkflowCanvas() {
     },
     [setSelectionFromFlow]
   )
+
+  // 定位节点：将画布平滑移动到目标节点中心
+  useEffect(() => {
+    if (!focusRequest || focusRequest.nonce === handledFocusNonce.current) {
+      return
+    }
+    const node = canvas.nodes.find((item) => item.id === focusRequest.nodeId)
+    if (!node) return
+    handledFocusNonce.current = focusRequest.nonce
+    const zoom = Math.max(getZoom(), 1)
+    void setCenter(node.position.x + 110, node.position.y + 45, {
+      zoom,
+      duration: 300,
+    })
+  }, [focusRequest, canvas.nodes, getZoom, setCenter])
+
+  // 自动布局后等待节点位置同步到 React Flow，再适应视图
+  useEffect(() => {
+    if (fitViewNonce === 0 || fitViewNonce === handledFitNonce.current) return
+    handledFitNonce.current = fitViewNonce
+    const timer = window.setTimeout(() => {
+      void fitView({ padding: 0.25, duration: 300, maxZoom: 1 })
+    }, 60)
+    return () => window.clearTimeout(timer)
+  }, [fitViewNonce, fitView])
 
   const minimapNodeColor = useMemo(
     () => (node: FlowNode) => {

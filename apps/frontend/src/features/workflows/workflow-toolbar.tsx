@@ -12,22 +12,27 @@ import { useReactFlow } from '@xyflow/react'
 import {
   Check,
   ChevronDown,
+  CircleDashed,
+  Copy,
+  Crosshair,
+  FlaskConical,
   GitBranch,
+  LayoutGrid,
   Loader2,
   Play,
   Plus,
   Redo2,
   Rocket,
   Save,
+  ShieldCheck,
   Square,
   Trash2,
   Undo2,
   UserCheck,
   Workflow,
   WorkflowIcon,
-  CircleDashed,
 } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import type { JsonValue, SchemaField } from '@workbench-workflow/contracts'
 import {
   AlertDialog,
@@ -74,9 +79,15 @@ interface WorkflowToolbarProps {
   publishedVersion: number | null
   isSaving: boolean
   isPublishing: boolean
+  validationSummary?: { errors: number; warnings: number } | null
   onSave: () => void | Promise<void>
+  onValidate: () => void | Promise<void>
   onPublish: () => void | Promise<void>
   onRun: (input: Record<string, JsonValue>) => Promise<void>
+  onTestRun: (
+    input: Record<string, JsonValue>,
+    options?: { nodeId?: string }
+  ) => Promise<void>
   onSwitchWorkflow: (workflowId: string) => void
   onBackToList: () => void
 }
@@ -107,11 +118,17 @@ function RunDialog({
   onOpenChange,
   inputSchema,
   onRun,
+  title,
+  description,
+  submitLabel,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   inputSchema: SchemaField[]
   onRun: (input: Record<string, JsonValue>) => Promise<void>
+  title: string
+  description: string
+  submitLabel: string
 }) {
   const [inputText, setInputText] = useState('{}')
   const [error, setError] = useState<string | null>(null)
@@ -148,10 +165,8 @@ function RunDialog({
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent className='sm:max-w-lg'>
         <DialogHeader>
-          <DialogTitle>运行工作流</DialogTitle>
-          <DialogDescription>
-            正式运行固定使用最近一次发布到 Conductor 的版本，输入需满足 Start 输入定义。
-          </DialogDescription>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <form className='space-y-4' onSubmit={(event) => void handleSubmit(event)}>
           {inputSchema.length > 0 && (
@@ -200,7 +215,7 @@ function RunDialog({
               ) : (
                 <>
                   <Play className='size-4' />
-                  启动运行
+                  {submitLabel}
                 </>
               )}
             </Button>
@@ -211,6 +226,8 @@ function RunDialog({
   )
 }
 
+type RunDialogMode = 'formal' | 'test-draft' | 'test-node'
+
 export function WorkflowToolbar({
   workflowId,
   workflowName,
@@ -219,9 +236,12 @@ export function WorkflowToolbar({
   publishedVersion,
   isSaving,
   isPublishing,
+  validationSummary,
   onSave,
+  onValidate,
   onPublish,
   onRun,
+  onTestRun,
   onSwitchWorkflow,
   onBackToList,
 }: WorkflowToolbarProps) {
@@ -237,13 +257,115 @@ export function WorkflowToolbar({
     deleteSelected,
     selectedNodeIds,
     selectedEdgeIds,
+    focusNode,
+    copySelected,
+    pasteClipboard,
+    duplicateSelected,
+    autoLayout,
+    selectAll,
+    clearSelection,
   } = useWorkflowEditorStore()
   const { screenToFlowPosition } = useReactFlow()
   const [showDeleteAlert, setShowDeleteAlert] = useState(false)
-  const [runDialogOpen, setRunDialogOpen] = useState(false)
+  const [runDialog, setRunDialog] = useState<{
+    open: boolean
+    mode: RunDialogMode
+    nodeId?: string
+  }>({ open: false, mode: 'formal' })
 
   const selectionCount = selectedNodeIds.length + selectedEdgeIds.length
   const inputSchema = getStartInputSchema(business)
+  const selectedNode =
+    selectedNodeIds.length === 1
+      ? canvas.nodes.find((node) => node.id === selectedNodeIds[0]) ?? null
+      : null
+  const canDuplicate =
+    selectedNodeIds.length > 0 &&
+    selectedNodeIds.some((id) => {
+      const node = canvas.nodes.find((item) => item.id === id)
+      return node && node.kind !== 'start' && node.kind !== 'end'
+    })
+  const canTestSelectedNode = Boolean(
+    selectedNode && selectedNode.kind !== 'start'
+  )
+
+  // 编辑器快捷键（输入框/编辑器内不拦截，保留原生编辑能力）
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      const isEditable = Boolean(
+        target?.closest(
+          'input, textarea, select, [contenteditable="true"], .monaco-editor'
+        )
+      )
+      const inDialog = Boolean(
+        target?.closest('[role="dialog"], [role="alertdialog"]')
+      )
+      const mod = event.metaKey || event.ctrlKey
+      const key = event.key.toLowerCase()
+
+      if (mod && key === 's') {
+        event.preventDefault()
+        void onSave()
+        return
+      }
+      if (isEditable || inDialog) return
+
+      if (mod && key === 'z') {
+        event.preventDefault()
+        if (event.shiftKey) redo()
+        else undo()
+        return
+      }
+      if (mod && key === 'y') {
+        event.preventDefault()
+        redo()
+        return
+      }
+      if (mod && key === 'c') {
+        event.preventDefault()
+        copySelected()
+        return
+      }
+      if (mod && key === 'v') {
+        event.preventDefault()
+        pasteClipboard()
+        return
+      }
+      if (mod && key === 'd') {
+        event.preventDefault()
+        duplicateSelected()
+        return
+      }
+      if (mod && key === 'a') {
+        event.preventDefault()
+        selectAll()
+        return
+      }
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        if (selectionCount > 0) {
+          event.preventDefault()
+          setShowDeleteAlert(true)
+        }
+        return
+      }
+      if (event.key === 'Escape') {
+        clearSelection()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [
+    onSave,
+    undo,
+    redo,
+    copySelected,
+    pasteClipboard,
+    duplicateSelected,
+    selectAll,
+    selectionCount,
+    clearSelection,
+  ])
 
   const handleAddNode = (kind: (typeof ADD_NODE_OPTIONS)[number]['kind']) => {
     const flowWrapper = document.querySelector('.react-flow')
@@ -383,28 +505,76 @@ export function WorkflowToolbar({
               disabled={!canRedo}
               onClick={redo}
               size='icon'
-              title='重做'
+              title='重做（⌘⇧Z）'
               type='button'
               variant='secondary'
             >
               <Redo2 className='size-4' />
             </Button>
             <Button
+              disabled={!canDuplicate}
+              onClick={duplicateSelected}
+              size='icon'
+              title='复制所选节点（⌘D）'
+              type='button'
+              variant='secondary'
+            >
+              <Copy className='size-4' />
+            </Button>
+            <Button
               disabled={selectionCount === 0}
               onClick={() => setShowDeleteAlert(true)}
               size='icon'
-              title='删除所选'
+              title='删除所选（Delete）'
               type='button'
               variant='secondary'
             >
               <Trash2 className='size-4' />
             </Button>
+            <Button
+              onClick={autoLayout}
+              size='icon'
+              title='自动布局'
+              type='button'
+              variant='secondary'
+            >
+              <LayoutGrid className='size-4' />
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  aria-label='定位节点'
+                  size='icon'
+                  title='定位节点'
+                  type='button'
+                  variant='secondary'
+                >
+                  <Crosshair className='size-4' />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align='end' className='max-h-72 w-56 overflow-y-auto'>
+                <DropdownMenuLabel>定位节点</DropdownMenuLabel>
+                {canvas.nodes.map((node) => (
+                  <DropdownMenuItem
+                    className='flex items-center justify-between gap-2'
+                    key={node.id}
+                    onClick={() => focusNode(node.id)}
+                  >
+                    <span className='truncate'>{node.label}</span>
+                    <span className='text-muted-foreground font-mono text-[10px]'>
+                      {node.id}
+                    </span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </ButtonGroup>
 
           <Button
             disabled={isSaving}
             onClick={() => void onSave()}
             size='sm'
+            title='保存草稿（⌘S）'
             type='button'
             variant='outline'
           >
@@ -415,6 +585,65 @@ export function WorkflowToolbar({
             )}
             保存草稿
           </Button>
+
+          <Button
+            onClick={() => void onValidate()}
+            size='sm'
+            type='button'
+            variant='outline'
+          >
+            <ShieldCheck className='size-4' />
+            校验
+            {validationSummary && validationSummary.errors > 0 && (
+              <Badge
+                className='ml-0.5 px-1.5 py-0 text-[10px]'
+                variant='destructive'
+              >
+                {validationSummary.errors}
+              </Badge>
+            )}
+          </Button>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size='sm' type='button' variant='outline'>
+                <FlaskConical className='size-4' />
+                测试
+                <ChevronDown className='size-3 opacity-60' />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align='end' className='w-60'>
+              <DropdownMenuLabel>草稿测试（不改正式版本）</DropdownMenuLabel>
+              <DropdownMenuItem
+                onClick={() =>
+                  setRunDialog({ open: true, mode: 'test-draft' })
+                }
+              >
+                <FlaskConical className='size-4' />
+                测试整个草稿
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!canTestSelectedNode}
+                onClick={() => {
+                  if (!selectedNode) return
+                  setRunDialog({
+                    open: true,
+                    mode: 'test-node',
+                    nodeId: selectedNode.id,
+                  })
+                }}
+              >
+                <Crosshair className='size-4' />
+                <span className='truncate'>
+                  {selectedNode
+                    ? selectedNode.kind === 'start'
+                      ? 'Start 节点无需单独测试'
+                      : `仅测试选中节点：${selectedNode.label}`
+                    : '仅测试选中节点（请先选择节点）'}
+                </span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <Button
             disabled={isPublishing}
             onClick={() => void onPublish()}
@@ -431,7 +660,9 @@ export function WorkflowToolbar({
           </Button>
           <Button
             disabled={publishedVersion === null}
-            onClick={() => setRunDialogOpen(true)}
+            onClick={() =>
+              setRunDialog({ open: true, mode: 'formal' })
+            }
             size='sm'
             title={
               publishedVersion === null ? '请先发布到 Conductor' : '运行已发布版本'
@@ -468,12 +699,38 @@ export function WorkflowToolbar({
       </AlertDialog>
 
       <RunDialog
+        description={
+          runDialog.mode === 'formal'
+            ? '正式运行固定使用最近一次发布到 Conductor 的版本，输入需满足 Start 输入定义。'
+            : runDialog.mode === 'test-node'
+              ? '仅测试选中节点及其上游依赖：使用当前编辑态草稿生成独立测试快照，不改动正式发布版本。测试会真实调用 Agent，可能产生外部副作用。'
+              : '使用当前编辑态草稿生成独立测试快照，不改动正式发布版本。测试会真实调用 Agent，可能产生外部副作用。'
+        }
         inputSchema={inputSchema}
-        onOpenChange={setRunDialogOpen}
+        onOpenChange={(open) =>
+          setRunDialog((prev) => ({ ...prev, open }))
+        }
         onRun={async (input) => {
-          await onRun(input)
+          if (runDialog.mode === 'formal') {
+            await onRun(input)
+          } else {
+            await onTestRun(
+              input,
+              runDialog.mode === 'test-node' ? { nodeId: runDialog.nodeId } : undefined
+            )
+          }
         }}
-        open={runDialogOpen}
+        open={runDialog.open}
+        submitLabel={
+          runDialog.mode === 'formal' ? '启动运行' : '启动测试'
+        }
+        title={
+          runDialog.mode === 'formal'
+            ? '运行工作流'
+            : runDialog.mode === 'test-node'
+              ? '单节点测试'
+              : '草稿流程测试'
+        }
       />
     </>
   )

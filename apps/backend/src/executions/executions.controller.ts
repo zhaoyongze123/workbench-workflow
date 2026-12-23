@@ -13,6 +13,12 @@ export class ExecutionsController {
     return this.executions.startRun(workflowId, body);
   }
 
+  @Post('workflows/:workflowId/test-runs')
+  @ApiOperation({ summary: '草稿测试运行（独立测试快照，不改变正式发布版本；可指定单节点）' })
+  startTestRun(@Param('workflowId') workflowId: string, @Body() body: unknown) {
+    return this.executions.startDraftTestRun(workflowId, body);
+  }
+
   @Get('workflows/:workflowId/runs')
   @ApiOperation({ summary: '列出工作流运行记录（实时读取 Conductor 状态与任务详情）' })
   listRuns(@Param('workflowId') workflowId: string) {
