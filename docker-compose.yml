@@ -1,22 +1,4 @@
 services:
-  postgresdb:
-    image: postgres:17-alpine
-    container_name: workflow-postgres
-    environment:
-      POSTGRES_DB: postgres
-      POSTGRES_USER: conductor
-      POSTGRES_PASSWORD: conductor
-    ports:
-      - "5433:5432"
-    volumes:
-      - workflow-pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U conductor -d postgres"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-    restart: unless-stopped
-
   conductor:
     image: conductoross/conductor:3.34.12
     container_name: workflow-conductor
@@ -25,13 +7,12 @@ services:
       JAVA_OPTS: -Dpolyglot.engine.WarnInterpreterOnly=false
       conductor.app.ownerEmailMandatory: "false"
     ports:
-      - "8088:8080"
+      - "8080:8080"
       - "5050:5000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./docker/conductor/config-postgres.properties:/app/config/config-postgres.properties:ro
-    depends_on:
-      postgresdb:
-        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
       interval: 10s
@@ -39,6 +20,3 @@ services:
       retries: 30
       start_period: 60s
     restart: unless-stopped
-
-volumes:
-  workflow-pgdata:
