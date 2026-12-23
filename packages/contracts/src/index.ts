@@ -1,2 +1,7 @@
-// 前后端共享契约入口：工作流 DSL、节点配置与变量类型的 Zod schema 将在领域建模后补充
-export {};
+export * from './schema.js';
+export * from './refs.js';
+export * from './canvas.js';
+export * from './business.js';
+export * from './conductor.js';
+export * from './visibility.js';
+export * from './compiler.js';
