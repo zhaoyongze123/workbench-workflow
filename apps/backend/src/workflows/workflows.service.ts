@@ -13,6 +13,7 @@ import {
   businessConfigSchema,
   compileWorkflowDraft,
   editorCanvasDocumentSchema,
+  toConductorWorkflowName,
   type ConductorTaskDef,
   type ConductorWorkflowDef,
   type EditorCanvasDocument,
@@ -21,6 +22,7 @@ import {
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
   workflows,
+  workflowRuns,
   type PublishedWorkflowSnapshot,
 } from '../common/database/schema.js';
 import {
@@ -204,6 +206,36 @@ export class WorkflowsService {
       .where(eq(workflows.id, row.id));
 
     return { version, ...compiled };
+  }
+
+  /**
+   * 删除工作流：先清理 Conductor 上已发布定义，再在事务中删除运行投影与草稿行。
+   * Conductor 删除失败时保留本地数据并返回 502，避免"本地已删、引擎残留"的不一致。
+   */
+  async remove(workflowId: string): Promise<void> {
+    const row = await this.requireRow(workflowId);
+
+    if (row.publishedVersion !== null) {
+      try {
+        await this.conductor.deleteWorkflowDefinition(
+          toConductorWorkflowName(row.id),
+          row.publishedVersion,
+        );
+      } catch (error) {
+        if (error instanceof ConductorRequestError) {
+          throw new BadGatewayException({
+            code: 'CONDUCTOR_DELETE_FAILED',
+            message: `删除 Conductor 工作流定义失败: ${error.message}`,
+          });
+        }
+        throw error;
+      }
+    }
+
+    await this.db.transaction(async (tx) => {
+      await tx.delete(workflowRuns).where(eq(workflowRuns.workflowId, row.id));
+      await tx.delete(workflows).where(eq(workflows.id, row.id));
+    });
   }
 
   async requireRow(workflowId: string) {

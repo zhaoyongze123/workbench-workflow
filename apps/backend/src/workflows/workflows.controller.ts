@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { WorkflowsService } from './workflows.service.js';
 
@@ -35,5 +35,11 @@ export class WorkflowsController {
   @ApiOperation({ summary: '编译并发布到 Conductor（版本自增）' })
   publish(@Param('id') id: string) {
     return this.workflows.publish(id);
+  }
+
+  @Delete(':id')
+  @ApiOperation({ summary: '删除工作流（含 Conductor 已发布定义与运行投影）' })
+  async remove(@Param('id') id: string) {
+    await this.workflows.remove(id);
   }
 }

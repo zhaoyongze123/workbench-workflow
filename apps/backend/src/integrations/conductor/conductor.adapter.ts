@@ -129,6 +129,16 @@ export class ConductorAdapter {
     );
   }
 
+  /** 删除 Conductor 上的工作流定义版本，避免删除业务工作流后引擎侧残留 */
+  async deleteWorkflowDefinition(name: string, version: number): Promise<void> {
+    await this.request<unknown>(
+      'DELETE',
+      `/api/metadata/workflow/${encodeURIComponent(name)}/${version}`,
+      undefined,
+      true,
+    );
+  }
+
   async startWorkflow(
     name: string,
     version: number,
