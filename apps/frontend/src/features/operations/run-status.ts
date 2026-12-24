@@ -128,6 +128,22 @@ export function formatDuration(durationMs: number | null): string {
   return `${(durationMs / 1000).toFixed(2)}s`
 }
 
+/** 运行中记录的 endTime 可能为 0，仅结束时间有效且不早于开始时间时计算耗时 */
+export function durationBetween(
+  startTime: number | null,
+  endTime: number | null
+): number | null {
+  if (
+    startTime === null ||
+    endTime === null ||
+    endTime <= 0 ||
+    endTime < startTime
+  ) {
+    return null
+  }
+  return endTime - startTime
+}
+
 export function formatDateTime(value: string | number | Date): string {
   const date =
     value instanceof Date

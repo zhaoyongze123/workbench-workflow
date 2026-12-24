@@ -27,6 +27,7 @@ import {
 } from '@/components/ui/dialog'
 import {
   Empty,
+  EmptyContent,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
@@ -46,7 +47,7 @@ import {
 } from '@/features/operations/run-status'
 import { completeHumanTask } from '@/features/workflows/api/workflows-api'
 
-/** 人工任务中心：全局待办列表 + 基于 outputSchema 的真实提交表单 */
+/** 人工任务中心：待办列表 + 任务上下文 + 按输出定义生成的提交表单 */
 export function HumanTasksPage() {
   const [status, setStatus] = useState<'pending' | 'all'>('pending')
   const [tasks, setTasks] = useState<opsApi.HumanTaskView[]>([])
@@ -85,13 +86,13 @@ export function HumanTasksPage() {
   const submit = async () => {
     if (!selected) return
     if (!valid) {
-      toast.error('请先修正输出表单中的错误')
+      toast.error('请先修正表单中的错误')
       return
     }
     setSubmitting(true)
     try {
       await completeHumanTask(selected.runId, selected.taskId, output)
-      toast.success('人工任务已提交，流程继续执行')
+      toast.success('已提交，流程继续执行')
       setSelected(null)
       await load(false)
     } catch (err) {
@@ -109,8 +110,7 @@ export function HumanTasksPage() {
         <div className='flex flex-col gap-1'>
           <h1 className='text-2xl font-bold'>人工任务</h1>
           <p className='text-sm text-muted-foreground'>
-            汇总所有运行中的 HUMAN 节点待办，提交真实输出后由 Conductor
-            推进后续流程
+            需要你填写或确认的步骤；提交后，对应的运行会继续执行
           </p>
         </div>
         <div className='flex items-center gap-2'>
@@ -155,8 +155,8 @@ export function HumanTasksPage() {
 
       {loading && tasks.length === 0 ? (
         <div className='grid gap-4 lg:grid-cols-2'>
-          <Skeleton className='h-48 w-full' />
-          <Skeleton className='h-48 w-full' />
+          <Skeleton className='h-52 w-full' />
+          <Skeleton className='h-52 w-full' />
         </div>
       ) : tasks.length === 0 ? (
         <Empty className='border'>
@@ -168,9 +168,19 @@ export function HumanTasksPage() {
               {status === 'pending' ? '暂无待处理人工任务' : '暂无人工任务记录'}
             </EmptyTitle>
             <EmptyDescription>
-              Human 节点运行时会在最近运行记录中出现待办
+              {status === 'pending'
+                ? '当流程运行到需要人工确认的步骤时，待办会出现在这里；你也可以去执行中心查看正在运行的流程。'
+                : '工作流中包含人工节点并运行时，这里会记录每次人工任务的处理结果。'}
             </EmptyDescription>
           </EmptyHeader>
+          <EmptyContent className='flex flex-wrap justify-center gap-2'>
+            <Button size='sm' variant='outline' asChild>
+              <Link to='/executions'>查看运行</Link>
+            </Button>
+            <Button size='sm' variant='outline' asChild>
+              <Link to='/workflows'>打开工作流</Link>
+            </Button>
+          </EmptyContent>
         </Empty>
       ) : (
         <div className='grid gap-4 lg:grid-cols-2'>
@@ -187,7 +197,7 @@ export function HumanTasksPage() {
                         {task.workflowName ?? task.workflowId} · v
                         {task.workflowVersion}
                         {task.referenceTaskName
-                          ? ` · ${task.referenceTaskName}`
+                          ? ` · 步骤 ${task.referenceTaskName}`
                           : ''}
                       </CardDescription>
                     </div>
@@ -208,7 +218,7 @@ export function HumanTasksPage() {
                         </Badge>
                       ))
                     ) : (
-                      <Badge variant='outline'>未配置处理角色</Badge>
+                      <Badge variant='outline'>未限定处理角色</Badge>
                     )}
                     <Badge variant='outline'>
                       运行状态：{runStatusLabel(task.runStatus)}
@@ -223,8 +233,9 @@ export function HumanTasksPage() {
                   <span className='text-xs text-muted-foreground'>
                     创建于 {formatDateTime(task.createdAt)}（
                     {formatRelativeTime(task.createdAt)}）
-                    {task.outputSchema.length > 0 &&
-                      ` · 需要填写 ${task.outputSchema.length} 个输出字段`}
+                    {task.outputSchema.length > 0
+                      ? ` · 需要填写 ${task.outputSchema.length} 个字段`
+                      : ' · 未定义输出字段'}
                   </span>
                   <div className='flex flex-wrap items-center gap-2'>
                     {isPending && (
@@ -242,11 +253,8 @@ export function HumanTasksPage() {
                       </Button>
                     )}
                     <Button size='sm' variant='outline' asChild>
-                      <Link
-                        params={{ workflowId: task.workflowId }}
-                        to='/workflows/$workflowId'
-                      >
-                        打开工作流
+                      <Link search={{ runId: task.runId }} to='/executions'>
+                        查看运行
                       </Link>
                     </Button>
                   </div>
@@ -265,20 +273,25 @@ export function HumanTasksPage() {
       >
         <DialogContent className='max-h-[85vh] overflow-y-auto sm:max-w-lg'>
           <DialogHeader>
-            <DialogTitle>处理人工任务：{selected?.title}</DialogTitle>
+            <DialogTitle>处理人工任务</DialogTitle>
             <DialogDescription>
-              {selected?.workflowName} · v{selected?.workflowVersion} ·{' '}
-              {selected?.referenceTaskName}
+              {selected?.workflowName ?? selected?.workflowId} · v
+              {selected?.workflowVersion} · 步骤「{selected?.title}」
             </DialogDescription>
           </DialogHeader>
           {selected && (
             <div className='flex flex-col gap-3'>
+              {selected.description && (
+                <p className='text-sm text-muted-foreground'>
+                  {selected.description}
+                </p>
+              )}
               {Object.keys(selected.inputData).length > 0 && (
                 <Collapsible>
                   <CollapsibleTrigger asChild>
                     <Button className='w-fit' size='sm' variant='outline'>
                       <ChevronDown data-icon='inline-start' />
-                      查看任务上下文与输入
+                      查看任务上下文
                     </Button>
                   </CollapsibleTrigger>
                   <CollapsibleContent>
@@ -313,7 +326,7 @@ export function HumanTasksPage() {
               onClick={() => void submit()}
             >
               {submitting && <Spinner data-icon='inline-start' />}
-              提交并推进流程
+              提交并继续流程
             </Button>
           </DialogFooter>
         </DialogContent>

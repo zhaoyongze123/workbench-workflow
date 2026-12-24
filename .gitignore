@@ -8,3 +8,6 @@ dist/
 # skill 安装器生成的编辑器软链，跨平台无效，只保留 .agents 与 lock
 .claude/
 .trae/
+
+# 真实浏览器验收证据（本地留存，不提交）
+.screenshots/

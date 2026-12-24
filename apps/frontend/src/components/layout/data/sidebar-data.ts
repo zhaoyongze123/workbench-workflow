@@ -7,7 +7,6 @@ import {
   Settings,
   UserCheck,
   Workflow,
-  Zap,
 } from 'lucide-react'
 import { type SidebarData } from '../types'
 
@@ -47,11 +46,6 @@ export const sidebarData: SidebarData = {
           title: '人工任务',
           url: '/human-tasks',
           icon: UserCheck,
-        },
-        {
-          title: '触发器',
-          url: '/triggers',
-          icon: Zap,
         },
         {
           title: '能力与分享',

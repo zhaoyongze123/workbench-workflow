@@ -59,7 +59,7 @@ export function HumanOutputForm({
                 typeof parsed !== 'object' ||
                 Array.isArray(parsed)
               ) {
-                setRawError('输出必须为 JSON 对象')
+                setRawError('输出内容需要是 JSON 对象，例如 {"approved": true}')
                 onChange(value, false)
                 return
               }
@@ -67,7 +67,7 @@ export function HumanOutputForm({
               onChange(parsed as Record<string, unknown>, true)
             } catch (error) {
               setRawError(
-                `JSON 解析失败：${error instanceof Error ? error.message : String(error)}`
+                `输出内容不是合法的 JSON：${error instanceof Error ? error.message : String(error)}`
               )
               onChange(value, false)
             }
@@ -76,7 +76,7 @@ export function HumanOutputForm({
           value={rawJson}
         />
         <FieldDescription>
-          该人工任务未声明输出字段，请直接填写 JSON 对象。
+          该步骤未定义输出字段，请填写一个 JSON 对象作为结果，例如 {'{"approved": true}'}。
         </FieldDescription>
         {rawError && <FieldError>{rawError}</FieldError>}
       </Field>

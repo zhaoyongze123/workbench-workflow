@@ -35,6 +35,7 @@ import { CodeEditor } from '@/components/ui/code-editor'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { StartTriggerSection } from '@/features/triggers/start-trigger-section'
 import type { RunView } from './api/workflows-api'
 import { ActionConfigRenderer } from './config/action-config-renderer'
 import { AgentInputsEditor } from './config/agent-inputs-editor'
@@ -72,7 +73,7 @@ const READONLY_EDITOR_OPTIONS: EditorProps['options'] = {
 interface NodeConfigPanelProps {
   workflowId: string
   workflowName: string
-  draftRevision: number
+  workflowEnabled: boolean
   publishedVersion: number | null
   publishedDefinition: ConductorWorkflowDef | null
   activeTab: NodeConfigPanelTab
@@ -411,7 +412,7 @@ function CodeBlock({ title, data }: { title: string; data: unknown }) {
 export function NodeConfigPanel({
   workflowId,
   workflowName,
-  draftRevision,
+  workflowEnabled,
   publishedVersion,
   publishedDefinition,
   activeTab,
@@ -435,6 +436,7 @@ export function NodeConfigPanel({
     deleteNode,
     deleteEdge,
     duplicateSelected,
+    selectNode,
     updateNodeLabel,
     updateNodeConfig,
     updateStartInputSchema,
@@ -596,7 +598,6 @@ export function NodeConfigPanel({
             <Input className='font-mono' disabled value={workflowId} />
           </div>
           <div className='flex flex-wrap gap-2'>
-            <Badge variant='outline'>草稿 revision {draftRevision}</Badge>
             {publishedVersion !== null ? (
               <Badge>已发布 v{publishedVersion}</Badge>
             ) : (
@@ -606,9 +607,29 @@ export function NodeConfigPanel({
             <Badge variant='outline'>{canvas.edges.length} 连线</Badge>
           </div>
           <div className='bg-muted/40 text-muted-foreground rounded-md border p-3 text-xs leading-relaxed'>
-            草稿只保存画布与 Workbench 业务配置；点击工具栏“保存草稿”持久化，点击“发布到
-            Conductor”编译为原生 Workflow Definition 并固定版本运行。
+            草稿保存画布与业务配置；点击工具栏“保存草稿”保存修改，点击“发布”生成可正式运行的版本。正式运行和触发器固定使用最近一次发布的版本。
           </div>
+          {canvas.nodes.some((node) => node.kind === 'start') && (
+            <div className='rounded-md border p-3 text-xs leading-relaxed'>
+              <p className='font-medium'>配置触发方式</p>
+              <p className='text-muted-foreground mt-1'>
+                定时、Webhook 与手动触发属于工作流配置，在「开始」节点上设置；触发输入取值也按开始输入字段配置。
+              </p>
+              <Button
+                className='mt-2'
+                onClick={() => {
+                  const startNode = canvas.nodes.find(
+                    (node) => node.kind === 'start'
+                  )
+                  if (startNode) selectNode(startNode.id)
+                }}
+                size='sm'
+                variant='outline'
+              >
+                选择开始节点
+              </Button>
+            </div>
+          )}
         </div>
       )
     }
@@ -653,7 +674,7 @@ export function NodeConfigPanel({
           )}
 
           {selectedConfig?.kind === 'start' && (
-            <div className='space-y-3'>
+            <div className='flex flex-col gap-3'>
               <Label>流程输入定义</Label>
               <SchemaBuilder
                 onChange={(schema) =>
@@ -662,6 +683,13 @@ export function NodeConfigPanel({
                 schema={selectedConfig.inputSchema}
               />
               <VisibleVariablesHint nodeId={selectedNode.id} />
+              <StartTriggerSection
+                publishedVersion={publishedVersion}
+                startSchema={selectedConfig.inputSchema}
+                workflowEnabled={workflowEnabled}
+                workflowId={workflowId}
+                workflowName={workflowName}
+              />
             </div>
           )}
 
@@ -829,7 +857,7 @@ export function NodeConfigPanel({
             <div>
               <h2 className='font-semibold'>运行记录</h2>
               <p className='text-muted-foreground mt-0.5 text-xs'>
-                实时读取 Conductor 执行状态与任务输入输出
+                查看每次运行的状态与步骤输入输出
               </p>
             </div>
             <Button
@@ -871,20 +899,19 @@ export function NodeConfigPanel({
           value='definition'
         >
           <div>
-            <h2 className='font-semibold'>Conductor 定义</h2>
+            <h2 className='font-semibold'>运行定义</h2>
             <p className='text-muted-foreground mt-0.5 text-xs'>
-              展示实际提交/将要提交到引擎的定义，不在前端伪造代码生成结果
+              展示实际发布提交给执行引擎的定义，以及当前草稿数据，便于核对与排查问题
             </p>
           </div>
           {publishedDefinition ? (
             <CodeBlock
               data={publishedDefinition}
-              title={`已发布 WorkflowDef（v${publishedDefinition.version}）`}
+              title={`已发布定义（v${publishedDefinition.version}）`}
             />
           ) : (
             <div className='text-muted-foreground rounded-lg border border-dashed p-4 text-center text-xs'>
-              工作流尚未发布，发布后将在此展示实际提交给 Conductor 的 Workflow
-              Definition。
+              工作流尚未发布，发布后将在此展示实际提交给执行引擎的定义。
             </div>
           )}
           <CodeBlock
@@ -892,7 +919,7 @@ export function NodeConfigPanel({
               canvas,
               business,
             }}
-            title='当前草稿契约数据（Canvas + Business Config）'
+            title='当前草稿数据（画布与业务配置）'
           />
         </TabsContent>
       </Tabs>

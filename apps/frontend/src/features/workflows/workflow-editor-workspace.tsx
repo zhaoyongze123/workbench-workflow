@@ -3,6 +3,13 @@ import { ReactFlowProvider } from '@xyflow/react'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { JsonValue } from '@workbench-workflow/contracts'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet'
 import * as api from './api/workflows-api'
 import { WorkflowCanvas } from './components/workflow-canvas'
 import { NodeConfigPanel, type NodeConfigPanelTab } from './node-config-panel'
@@ -46,7 +53,21 @@ export function WorkflowEditorWorkspace({
     useState<api.WorkflowValidationResponse | null>(null)
   const [validationOpen, setValidationOpen] = useState(false)
   const [validating, setValidating] = useState(false)
+  const [isDesktopPanel, setIsDesktopPanel] = useState(() =>
+    window.matchMedia('(min-width: 768px)').matches
+  )
+  const [mobilePanelOpen, setMobilePanelOpen] = useState(false)
   const runsRefreshRef = useRef<(() => Promise<void>) | null>(null)
+
+  useEffect(() => {
+    const query = window.matchMedia('(min-width: 768px)')
+    const handleChange = () => {
+      setIsDesktopPanel(query.matches)
+      if (query.matches) setMobilePanelOpen(false)
+    }
+    query.addEventListener('change', handleChange)
+    return () => query.removeEventListener('change', handleChange)
+  }, [])
   const { canvas, business, dirty, markSaved, setNodeRunStatuses } =
     useWorkflowEditorStore()
 
@@ -70,7 +91,7 @@ export function WorkflowEditorWorkspace({
         updatedAt: saved.updatedAt,
       }))
       markSaved()
-      toast.success(`草稿已保存（revision ${saved.draftRevision}）`)
+      toast.success('草稿已保存')
       return true
     } catch (error) {
       toast.error(`保存失败：${formatError(error)}`)
@@ -125,9 +146,7 @@ export function WorkflowEditorWorkspace({
         publishedDefinition: result.workflowDef,
       }))
       setValidationOpen(false)
-      toast.success(
-        `已发布到 Conductor：v${result.version}（正式运行固定使用该发布版本）`
-      )
+      toast.success(`已发布 v${result.version}（正式运行固定使用该发布版本）`)
     } catch (error) {
       toast.error(`发布失败：${formatError(error)}`)
       // 发布失败时刷新校验面板，展示可定位的问题
@@ -270,6 +289,23 @@ export function WorkflowEditorWorkspace({
     }
   }, [activeRunId, setNodeRunStatuses])
 
+  const configPanel = (
+    <NodeConfigPanel
+      activeTab={activeTab}
+      onActiveTabChange={setActiveTab}
+      onRenameWorkflow={handleRenameWorkflow}
+      onRollbackVersion={handleRollbackVersion}
+      onSelectRun={(run) => setSelectedRunId(run?.runId ?? null)}
+      publishedDefinition={workflow.publishedDefinition}
+      publishedVersion={workflow.publishedVersion}
+      runsRefreshRef={runsRefreshRef}
+      selectedRunId={selectedRunId}
+      workflowId={workflow.id}
+      workflowEnabled={workflow.enabled}
+      workflowName={workflow.name}
+    />
+  )
+
   return (
     <div className='bg-background flex h-svh w-full overflow-hidden'>
       <div className='relative min-w-0 flex-1'>
@@ -278,10 +314,10 @@ export function WorkflowEditorWorkspace({
             <WorkflowCanvas />
           </div>
           <WorkflowToolbar
-            draftRevision={workflow.draftRevision}
             isPublishing={publishing}
             isSaving={saving}
             onBackToList={() => void navigate({ to: '/workflows' })}
+            onOpenPanel={() => setMobilePanelOpen(true)}
             onPublish={() => void handlePublish()}
             onRun={handleRun}
             onSave={() => void handleSave()}
@@ -312,22 +348,23 @@ export function WorkflowEditorWorkspace({
           />
         </ReactFlowProvider>
       </div>
-      <aside className='bg-background flex w-[380px] shrink-0 flex-col border-l xl:w-[420px]'>
-        <NodeConfigPanel
-          activeTab={activeTab}
-          draftRevision={workflow.draftRevision}
-          onActiveTabChange={setActiveTab}
-          onRenameWorkflow={handleRenameWorkflow}
-          onRollbackVersion={handleRollbackVersion}
-          onSelectRun={(run) => setSelectedRunId(run?.runId ?? null)}
-          publishedDefinition={workflow.publishedDefinition}
-          publishedVersion={workflow.publishedVersion}
-          runsRefreshRef={runsRefreshRef}
-          selectedRunId={selectedRunId}
-          workflowId={workflow.id}
-          workflowName={workflow.name}
-        />
-      </aside>
+      {isDesktopPanel ? (
+        <aside className='bg-background flex w-[380px] shrink-0 flex-col border-l xl:w-[420px]'>
+          {configPanel}
+        </aside>
+      ) : (
+        <Sheet onOpenChange={setMobilePanelOpen} open={mobilePanelOpen}>
+          <SheetContent className='w-full gap-0 p-0 sm:max-w-md' side='right'>
+            <SheetHeader className='sr-only'>
+              <SheetTitle>流程配置</SheetTitle>
+              <SheetDescription>
+                查看并编辑节点属性、运行记录、版本和定义
+              </SheetDescription>
+            </SheetHeader>
+            <div className='min-h-0 flex-1'>{configPanel}</div>
+          </SheetContent>
+        </Sheet>
+      )}
 
       <ValidationIssuesDialog
         loading={validating}

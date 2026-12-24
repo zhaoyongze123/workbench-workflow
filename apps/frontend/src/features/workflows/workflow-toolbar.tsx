@@ -19,6 +19,7 @@ import {
   GitBranch,
   LayoutGrid,
   Loader2,
+  PanelRight,
   Play,
   Plus,
   Redo2,
@@ -66,8 +67,20 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { Label } from '@/components/ui/label'
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+} from '@/components/ui/field'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  initialRawValues,
+  rawToStartInput,
+  StartInputFields,
+  type StartInputRaw,
+} from '@/features/operations/start-input-form'
 import type { WorkflowSummary } from './api/workflows-api'
 import { useWorkflowEditorStore } from './store/workflow-editor-store'
 
@@ -75,7 +88,6 @@ interface WorkflowToolbarProps {
   workflowId: string
   workflowName: string
   workflows: WorkflowSummary[]
-  draftRevision: number
   publishedVersion: number | null
   isSaving: boolean
   isPublishing: boolean
@@ -90,6 +102,7 @@ interface WorkflowToolbarProps {
   ) => Promise<void>
   onSwitchWorkflow: (workflowId: string) => void
   onBackToList: () => void
+  onOpenPanel: () => void
 }
 
 const ADD_NODE_OPTIONS = [
@@ -130,29 +143,49 @@ function RunDialog({
   description: string
   submitLabel: string
 }) {
-  const [inputText, setInputText] = useState('{}')
+  const [raw, setRaw] = useState<StartInputRaw>(() =>
+    initialRawValues(inputSchema)
+  )
+  const [jsonText, setJsonText] = useState('{}')
+  const [showErrors, setShowErrors] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [running, setRunning] = useState(false)
+  const conversion = rawToStartInput(inputSchema, raw)
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
     setError(null)
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(inputText.trim().length > 0 ? inputText : '{}')
-    } catch (err) {
-      setError(
-        `启动输入不是合法 JSON：${err instanceof Error ? err.message : String(err)}`
-      )
-      return
-    }
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      setError('启动输入必须是 JSON 对象')
-      return
+    let input: Record<string, JsonValue>
+    if (inputSchema.length > 0) {
+      if (!conversion.valid) {
+        setShowErrors(true)
+        setError('请填写必填字段并修正格式错误')
+        return
+      }
+      input = conversion.value
+    } else {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(jsonText.trim().length > 0 ? jsonText : '{}')
+      } catch (err) {
+        setError(
+          `启动输入不是合法 JSON：${err instanceof Error ? err.message : String(err)}`
+        )
+        return
+      }
+      if (
+        parsed === null ||
+        typeof parsed !== 'object' ||
+        Array.isArray(parsed)
+      ) {
+        setError('启动输入必须是 JSON 对象')
+        return
+      }
+      input = parsed as Record<string, JsonValue>
     }
     setRunning(true)
     try {
-      await onRun(parsed as Record<string, JsonValue>)
+      await onRun(input)
       onOpenChange(false)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -168,34 +201,41 @@ function RunDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        <form className='space-y-4' onSubmit={(event) => void handleSubmit(event)}>
-          {inputSchema.length > 0 && (
-            <div className='bg-muted/40 space-y-1 rounded-md border p-3 text-xs'>
-              <div className='font-medium'>Start 输入字段</div>
-              {inputSchema.map((field) => (
-                <div className='text-muted-foreground font-mono' key={field.name}>
-                  {field.name}: {field.type}
-                  {field.required ? ' (必填)' : ''}
-                  {field.description ? ` · ${field.description}` : ''}
-                </div>
-              ))}
-            </div>
-          )}
-          <div className='space-y-2'>
-            <Label htmlFor='run-input-json'>启动输入（JSON 对象）</Label>
-            <Textarea
-              className='font-mono text-xs'
-              id='run-input-json'
-              onChange={(event) => setInputText(event.target.value)}
-              placeholder='{"topic": "请输入真实主题"}'
-              rows={5}
-              value={inputText}
+        <form
+          className='flex flex-col gap-4'
+          onSubmit={(event) => void handleSubmit(event)}
+        >
+          {inputSchema.length > 0 ? (
+            <StartInputFields
+              errors={conversion.errors}
+              idPrefix='run-field'
+              onChange={setRaw}
+              raw={raw}
+              schema={inputSchema}
+              showErrors={showErrors}
             />
-          </div>
+          ) : (
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor='run-input-json'>
+                  启动输入（JSON，可选）
+                </FieldLabel>
+                <Textarea
+                  className='font-mono text-xs'
+                  id='run-input-json'
+                  onChange={(event) => setJsonText(event.target.value)}
+                  placeholder='{}'
+                  rows={5}
+                  value={jsonText}
+                />
+                <FieldDescription>
+                  该工作流未定义开始输入字段，通常保持 {'{}'} 即可；如需传入额外数据可填写 JSON 对象。
+                </FieldDescription>
+              </Field>
+            </FieldGroup>
+          )}
           {error && (
-            <p className='text-destructive text-xs' data-testid='run-dialog-error'>
-              {error}
-            </p>
+            <FieldError data-testid='run-dialog-error'>{error}</FieldError>
           )}
           <DialogFooter>
             <Button
@@ -209,12 +249,12 @@ function RunDialog({
             <Button disabled={running} type='submit'>
               {running ? (
                 <>
-                  <Loader2 className='size-4 animate-spin' />
+                  <Loader2 data-icon='inline-start' className='animate-spin' />
                   启动中…
                 </>
               ) : (
                 <>
-                  <Play className='size-4' />
+                  <Play data-icon='inline-start' />
                   {submitLabel}
                 </>
               )}
@@ -232,7 +272,6 @@ export function WorkflowToolbar({
   workflowId,
   workflowName,
   workflows,
-  draftRevision,
   publishedVersion,
   isSaving,
   isPublishing,
@@ -244,6 +283,7 @@ export function WorkflowToolbar({
   onTestRun,
   onSwitchWorkflow,
   onBackToList,
+  onOpenPanel,
 }: WorkflowToolbarProps) {
   const {
     canvas,
@@ -350,7 +390,19 @@ export function WorkflowToolbar({
         return
       }
       if (event.key === 'Escape') {
-        clearSelection()
+        // 下拉菜单/选择器/浮层打开时，Esc 归浮层处理，避免清空节点选择与属性面板
+        const targetEl = event.target as HTMLElement | null
+        const activeEl = document.activeElement as HTMLElement | null
+        const overlaySelector =
+          '[data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-trigger"], [data-slot="select-content"], [data-slot="select-trigger"], [data-slot="popover-content"], [role="menu"], [role="listbox"]'
+        const isOverlayEscape = Boolean(
+          targetEl?.closest(overlaySelector) ||
+            activeEl?.closest(overlaySelector) ||
+            document.querySelector(
+              '[role="menu"], [data-slot="dropdown-menu-content"], [data-slot="select-content"], [data-slot="popover-content"]'
+            )
+        )
+        if (!isOverlayEscape) clearSelection()
       }
     }
     window.addEventListener('keydown', handleKeyDown)
@@ -448,11 +500,10 @@ export function WorkflowToolbar({
                 未保存
               </Badge>
             )}
-            <Badge variant='outline'>草稿 revision {draftRevision}</Badge>
             {publishedVersion !== null ? (
               <Badge>已发布 v{publishedVersion}</Badge>
             ) : (
-              <Badge variant='secondary'>未发布</Badge>
+              <Badge variant='secondary'>未发布草稿</Badge>
             )}
           </div>
         </div>
@@ -571,6 +622,19 @@ export function WorkflowToolbar({
           </ButtonGroup>
 
           <Button
+            aria-label='打开配置面板'
+            className='md:hidden'
+            onClick={onOpenPanel}
+            size='sm'
+            title='打开配置面板'
+            type='button'
+            variant='outline'
+          >
+            <PanelRight />
+            配置
+          </Button>
+
+          <Button
             disabled={isSaving}
             onClick={() => void onSave()}
             size='sm'
@@ -589,11 +653,12 @@ export function WorkflowToolbar({
           <Button
             onClick={() => void onValidate()}
             size='sm'
+            title='检查阻断问题与风险提示'
             type='button'
             variant='outline'
           >
             <ShieldCheck className='size-4' />
-            校验
+            检查
             {validationSummary && validationSummary.errors > 0 && (
               <Badge
                 className='ml-0.5 px-1.5 py-0 text-[10px]'
@@ -648,6 +713,7 @@ export function WorkflowToolbar({
             disabled={isPublishing}
             onClick={() => void onPublish()}
             size='sm'
+            title='发布后可用于正式运行、触发器和对外调用'
             type='button'
             variant='secondary'
           >
@@ -656,7 +722,7 @@ export function WorkflowToolbar({
             ) : (
               <Rocket className='size-4' />
             )}
-            发布到 Conductor
+            发布
           </Button>
           <Button
             disabled={publishedVersion === null}
@@ -664,9 +730,7 @@ export function WorkflowToolbar({
               setRunDialog({ open: true, mode: 'formal' })
             }
             size='sm'
-            title={
-              publishedVersion === null ? '请先发布到 Conductor' : '运行已发布版本'
-            }
+            title={publishedVersion === null ? '请先发布' : '运行已发布版本'}
             type='button'
           >
             <Play className='size-4' />
@@ -701,12 +765,13 @@ export function WorkflowToolbar({
       <RunDialog
         description={
           runDialog.mode === 'formal'
-            ? '正式运行固定使用最近一次发布到 Conductor 的版本，输入需满足 Start 输入定义。'
+            ? '正式运行固定使用最近一次发布的版本；填写开始输入后启动。'
             : runDialog.mode === 'test-node'
-              ? '仅测试选中节点及其上游依赖：使用当前编辑态草稿生成独立测试快照，不改动正式发布版本。测试会真实调用 Agent，可能产生外部副作用。'
-              : '使用当前编辑态草稿生成独立测试快照，不改动正式发布版本。测试会真实调用 Agent，可能产生外部副作用。'
+              ? '仅测试选中节点及其上游步骤：使用当前编辑中的草稿生成独立测试快照，不改动正式发布版本。测试会真实调用 Agent，可能产生外部副作用。'
+              : '使用当前编辑中的草稿生成独立测试快照，不改动正式发布版本。测试会真实调用 Agent，可能产生外部副作用。'
         }
         inputSchema={inputSchema}
+        key={`${runDialog.open}-${runDialog.mode}-${runDialog.nodeId ?? ''}`}
         onOpenChange={(open) =>
           setRunDialog((prev) => ({ ...prev, open }))
         }

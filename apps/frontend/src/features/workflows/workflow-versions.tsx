@@ -109,7 +109,7 @@ export function WorkflowVersionsPanel({
       ) : versions.length === 0 ? (
         <div className='text-muted-foreground flex flex-col items-center gap-2 rounded-lg border border-dashed p-6 text-center text-xs'>
           <History className='size-5' />
-          尚无发布版本，点击“发布到 Conductor”后在此查看历史。
+          尚无发布版本，点击工具栏“发布”后在此查看历史。
         </div>
       ) : (
         <div className='space-y-2'>

@@ -148,7 +148,7 @@ test('编辑器展示工具栏、画布节点与三个页签', async ({ page }) 
   await expect(page.getByRole('button', { name: '添加节点' })).toBeVisible()
   await expect(page.getByRole('button', { name: '保存草稿' })).toBeVisible()
   await expect(
-    page.getByRole('button', { name: '发布到 Conductor' })
+    page.getByRole('button', { name: '发布', exact: true })
   ).toBeVisible()
   await expect(page.getByRole('tab', { name: '属性' })).toBeVisible()
   await expect(page.getByRole('tab', { name: '运行记录' })).toBeVisible()
@@ -277,9 +277,9 @@ test('定义页签展示草稿契约并提示未发布', async ({ page }) => {
   await openEditor(page)
   await page.getByRole('tab', { name: '定义' }).click()
 
-  await expect(page.getByText('Conductor 定义', { exact: true })).toBeVisible()
+  await expect(page.getByText('运行定义', { exact: true })).toBeVisible()
   await expect(
-    page.getByText('当前草稿契约数据（Canvas + Business Config）')
+    page.getByText('当前草稿数据（画布与业务配置）')
   ).toBeVisible()
   await expect(page.getByText(/工作流尚未发布/)).toBeVisible()
   await expect(page.locator('.monaco-editor').first()).toBeVisible()
@@ -302,7 +302,7 @@ test('校验问题面板区分阻断与风险，并可点击定位节点', async
 
   await page.getByRole('button', { name: '添加节点' }).click()
   await page.getByRole('menuitem', { name: '条件分支' }).click()
-  await page.getByRole('button', { name: '校验' }).click()
+  await page.getByRole('button', { name: '检查' }).click()
 
   const dialog = page.getByTestId('validation-dialog')
   await expect(dialog).toBeVisible()
@@ -377,10 +377,14 @@ test('自动布局与定位节点可用', async ({ page }) => {
 test('发布版本历史展示列表并支持回滚', async ({ page, request }) => {
   await openEditor(page)
 
-  await page.getByRole('button', { name: '发布到 Conductor' }).click()
-  await expect(page.getByText(/已发布到 Conductor：v1/)).toBeVisible()
-  await page.getByRole('button', { name: '发布到 Conductor' }).click()
-  await expect(page.getByText(/已发布到 Conductor：v2/)).toBeVisible()
+  await page.getByRole('button', { name: '发布', exact: true }).click()
+  await expect(
+    page.getByText('已发布 v1（正式运行固定使用该发布版本）')
+  ).toBeVisible()
+  await page.getByRole('button', { name: '发布', exact: true }).click()
+  await expect(
+    page.getByText('已发布 v2（正式运行固定使用该发布版本）')
+  ).toBeVisible()
 
   const before = (await (
     await request.get(`${API_BASE}/workflows/${workflow?.id}`)
@@ -396,7 +400,9 @@ test('发布版本历史展示列表并支持回滚', async ({ page, request }) 
   await page.getByRole('button', { name: '回滚到 v1' }).click()
   await page.getByRole('button', { name: '确认回滚到 v1' }).click()
   await expect(page.getByText(/已切换到发布版本 v1/)).toBeVisible()
-  await expect(page.getByText('已发布 v1', { exact: true })).toBeVisible()
+  await expect(
+    page.getByText('已发布 v1', { exact: true }).first()
+  ).toBeVisible()
   await expect(
     versionItems.filter({ hasText: 'v1' }).getByText('当前发布版本')
   ).toBeVisible()
@@ -419,8 +425,7 @@ test('草稿测试使用独立快照并在运行记录标记为测试', async ({
   ).toBeVisible()
   await page.getByRole('menuitem', { name: '测试整个草稿' }).click()
 
-  const textarea = page.locator('#run-input-json')
-  await textarea.fill('{"topic":"E2E 草稿测试主题"}')
+  await page.locator('#run-field-topic').fill('E2E 草稿测试主题')
   await page.getByRole('button', { name: '启动测试' }).click()
 
   await expect(page.getByText(/已启动草稿流程测试/)).toBeVisible()

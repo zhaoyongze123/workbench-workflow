@@ -34,6 +34,7 @@ import {
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
+import { durationBetween } from '@/features/operations/run-status'
 import {
   completeHumanTask,
   listWorkflowRuns,
@@ -120,10 +121,7 @@ function mapTaskStatus(status: string | null): LogStatus {
 
 function mapTaskToLog(task: RunTaskView, index: number): ExecutionLog {
   const startedAtMs = task.startTime ?? 0
-  const durationMs =
-    task.startTime !== null && task.endTime !== null
-      ? Math.max(0, task.endTime - task.startTime)
-      : null
+  const durationMs = durationBetween(task.startTime, task.endTime)
   return {
     id: task.taskId ?? `${task.referenceTaskName ?? 'task'}-${index}`,
     taskId: task.taskId,
@@ -148,10 +146,7 @@ function mapRunToExecution(run: RunView): WorkflowExecution {
     testNodeId: run.testNodeId,
     status: mapRunStatus(run.status),
     startedAtMs: run.startTime ?? new Date(run.createdAt).getTime(),
-    durationMs:
-      run.startTime !== null && run.endTime !== null
-        ? Math.max(0, run.endTime - run.startTime)
-        : null,
+    durationMs: durationBetween(run.startTime, run.endTime),
     error: run.reasonForIncompletion,
     input: run.input,
     output: run.output,
@@ -328,7 +323,7 @@ function ExecutionLogEntry({
               onCompleteHuman && (
                 <div className='flex items-center justify-between gap-2 rounded-md border border-blue-500/20 bg-blue-500/5 p-2.5'>
                   <span className='text-xs text-blue-700 dark:text-blue-400'>
-                    该人工任务正在等待处理，提交后将推进 Conductor 流程
+                    该人工任务正在等待处理，提交后流程继续执行
                   </span>
                   <Button
                     data-testid='complete-human-task'
@@ -739,7 +734,7 @@ export function WorkflowRuns({
                     </div>
                   )}
                   <div className='text-muted-foreground font-mono text-[10px]'>
-                    Conductor Workflow ID: {execution.conductorWorkflowId}
+                    运行标识：{execution.conductorWorkflowId}
                   </div>
                 </div>
               </div>
@@ -758,8 +753,7 @@ export function WorkflowRuns({
         <DialogHeader>
           <DialogTitle>处理人工任务</DialogTitle>
           <DialogDescription>
-            节点「{humanDialog?.nodeName}」等待人工处理。提交输出后，Conductor
-            将推进后续流程；请按节点输出约定填写 JSON 对象。
+            节点「{humanDialog?.nodeName}」等待人工处理。提交输出后，后续节点将继续执行；请按节点输出约定填写 JSON 对象。
           </DialogDescription>
         </DialogHeader>
         <div className='space-y-2'>

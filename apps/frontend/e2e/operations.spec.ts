@@ -175,9 +175,11 @@ async function openPage(page: Page, path: string) {
 test('侧边栏展示业务导航且不包含模板示例项', async ({ page }) => {
   await openPage(page, '/')
   const sidebar = page.locator('[data-slot="sidebar"]')
-  for (const label of ['概览', '工作流', '执行中心', '人工任务', '触发器', '能力与分享']) {
+  for (const label of ['概览', '工作流', '执行中心', '人工任务', '能力与分享']) {
     await expect(sidebar.getByText(label, { exact: true }).first()).toBeVisible()
   }
+  // 触发器属于工作流开始节点配置，不再作为独立导航
+  await expect(sidebar.getByText('触发器', { exact: true })).toHaveCount(0)
   for (const removed of ['应用', '聊天', '任务', '用户', '帮助中心']) {
     await expect(sidebar.getByText(removed, { exact: true })).toHaveCount(0)
   }
@@ -187,13 +189,11 @@ test('Dashboard 展示真实统计、图表与最近运行且无重复快捷入�
   page,
 }) => {
   await openPage(page, '/')
-  await expect(
-    page.getByRole('heading', { name: '工作台概览' })
-  ).toBeVisible()
-  for (const title of ['工作流', '执行总数', '待处理人工任务', '自动化与开放']) {
+  await expect(page.getByRole('heading', { name: '概览' })).toBeVisible()
+  for (const title of ['待处理人工任务', '失败的运行', '工作流', '自动触发与对外提供']) {
     await expect(page.getByText(title, { exact: true }).first()).toBeVisible()
   }
-  await expect(page.getByText('最近 7 天运行创建量')).toBeVisible()
+  await expect(page.getByText('最近 7 天运行次数')).toBeVisible()
   await expect(page.getByText('最近运行', { exact: true })).toBeVisible()
   // 快速导航按钮已收敛到侧边栏，不再在页面底部重复
   await expect(
@@ -240,21 +240,32 @@ test('人工任务中心支持待处理/全部切换', async ({ page }) => {
   await expect(page.getByText('加载人工任务失败')).toHaveCount(0)
 })
 
-test('触发器页支持创建校验、高级配置折叠、更多操作与触发记录', async ({
+test('触发器配置位于开始节点，支持校验、高级配置、更多操作、触发一次与跳转运行', async ({
   page,
 }) => {
-  await openPage(page, '/triggers')
-  await expect(page.getByRole('heading', { name: '触发器' })).toBeVisible()
+  if (!workflowId) throw new Error('workflow fixture 未初始化')
+  // 旧 /triggers 入口收敛重定向到工作流列表
+  await page.goto('/triggers')
+  await expect(page).toHaveURL(/\/workflows$/)
 
-  const row = page
-    .locator('[data-testid="trigger-row"]')
+  await page.goto(`/workflows/${workflowId}`)
+  await expect(page.locator('.react-flow__node').first()).toBeVisible()
+  await page.locator('.react-flow__node').filter({ hasText: '开始' }).click()
+
+  const section = page.getByTestId('workflow-trigger-section')
+  await expect(section).toBeVisible()
+  const row = section
+    .locator('[data-testid="workflow-trigger-item"]')
     .filter({ hasText: TRIGGER_NAME })
   await expect(row).toBeVisible()
+  await expect(row.getByText('已启用')).toBeVisible()
 
-  // 新建触发器：空名称校验 + 高级配置默认折叠
-  await page.getByRole('button', { name: '新建触发器' }).first().click()
+  // 添加触发方式：空名称校验 + 高级配置默认折叠
+  await section.getByRole('button', { name: '添加触发方式' }).click()
   const dialog = page.getByRole('dialog')
-  await expect(dialog.getByText('新建触发器', { exact: true })).toBeVisible()
+  await expect(
+    dialog.getByText('添加触发方式', { exact: true })
+  ).toBeVisible()
   await expect(dialog.locator('#trigger-config')).toBeHidden()
   await dialog.getByRole('button', { name: '创建触发器' }).click()
   await expect(dialog.getByText('请填写触发器名称')).toBeVisible()
@@ -270,26 +281,24 @@ test('触发器页支持创建校验、高级配置折叠、更多操作与触�
   await expect(page.getByRole('menuitem', { name: '删除' })).toBeVisible()
   await page.keyboard.press('Escape')
 
-  // 触发一次：JSON 校验后启动真实运行并写入受理记录
+  // 触发一次：该触发器为固定输入，无需填写请求内容，直接启动真实运行
   await row.getByRole('button', { name: '触发一次' }).click()
   const fireDialog = page.getByRole('dialog')
-  const fireInput = fireDialog.locator('#trigger-fire-input')
-  await fireInput.fill('{bad')
+  await expect(
+    fireDialog.getByText('无需填写请求内容')
+  ).toBeVisible()
   await fireDialog.getByRole('button', { name: '触发运行' }).click()
-  await expect(fireDialog.getByText(/输入 JSON 解析失败/)).toBeVisible()
-  await fireInput.fill('{}')
-  await fireDialog.getByRole('button', { name: '触发运行' }).click()
-  await expect(page.getByText(/已触发运行，Run/)).toBeVisible()
+  await expect(page.getByText('已触发运行')).toBeVisible()
   await expect(fireDialog).toBeHidden()
 
-  await page.getByRole('tab', { name: /触发记录/ }).click()
-  await expect(
-    page
-      .locator('table')
-      .getByText(TRIGGER_NAME)
-      .first()
-  ).toBeVisible()
-  await expect(page.getByText('已受理').first()).toBeVisible()
+  // 触发记录与最新结果归属开始节点，并可直达执行中心运行详情
+  await expect(row.getByText('已受理')).toBeVisible()
+  await row.getByRole('link', { name: '查看运行' }).click()
+  await expect(page).toHaveURL(/\/executions\?.*runId=/)
+  const sheet = page.getByRole('dialog')
+  await expect(sheet.getByText('运行详情', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(sheet).toBeHidden()
 })
 
 test('能力与分享页展示兼容性并收敛操作为菜单', async ({ page }) => {
@@ -302,7 +311,9 @@ test('能力与分享页展示兼容性并收敛操作为菜单', async ({ page 
     .locator('[data-testid="capability-row"]')
     .filter({ hasText: CAPABILITY_KEY })
   await expect(capabilityRow).toBeVisible()
-  await expect(capabilityRow.getByText('与当前版本兼容')).toBeVisible()
+  await expect(
+    capabilityRow.getByText('与当前发布版本一致')
+  ).toBeVisible()
   await expect(capabilityRow.getByText('已开放')).toBeVisible()
 
   await capabilityRow
@@ -310,6 +321,9 @@ test('能力与分享页展示兼容性并收敛操作为菜单', async ({ page 
     .click()
   await expect(
     page.getByRole('menuitem', { name: '复制调用地址' })
+  ).toBeVisible()
+  await expect(
+    page.getByRole('menuitem', { name: '查看调用方式' })
   ).toBeVisible()
   await page.getByRole('menuitem', { name: '关闭能力' }).click()
   await expect(page.getByText('能力已关闭')).toBeVisible()
@@ -326,15 +340,22 @@ test('能力与分享页展示兼容性并收敛操作为菜单', async ({ page 
     .locator('[data-testid="share-row"]')
     .filter({ hasText: SHARE_NAME })
   await expect(shareRow).toBeVisible()
+  if (shareToken) {
+    // Token 在列表中收敛展示，支持一键复制完整值
+    await expect(
+      shareRow.getByText(`${shareToken.slice(0, 6)}…`)
+    ).toBeVisible()
+    await expect(
+      shareRow.getByRole('button', { name: '复制分享 Token' })
+    ).toBeVisible()
+  }
   await shareRow.getByRole('button', { name: `${SHARE_NAME} 更多操作` }).click()
   await expect(page.getByRole('menuitem', { name: '复制 Token' })).toBeVisible()
   await expect(
     page.getByRole('menuitem', { name: '导入为新工作流' })
   ).toBeVisible()
   await expect(page.getByRole('menuitem', { name: '撤销分享' })).toBeVisible()
-  if (shareToken) {
-    await expect(shareRow.getByText(shareToken)).toBeVisible()
-  }
+  await page.keyboard.press('Escape')
 })
 
 test('工作流列表通过设置弹窗修改运行设置（渐进式披露）', async ({ page }) => {

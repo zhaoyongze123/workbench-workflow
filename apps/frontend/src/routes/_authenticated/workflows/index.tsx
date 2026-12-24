@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import {
   Plus,
   RefreshCw,
+  Search,
   Settings2,
   Workflow as WorkflowIcon,
 } from 'lucide-react'
@@ -14,6 +15,7 @@ import {
   Card,
   CardContent,
   CardDescription,
+  CardFooter,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
@@ -42,6 +44,11 @@ import {
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from '@/components/ui/input-group'
+import {
   Select,
   SelectContent,
   SelectGroup,
@@ -52,7 +59,9 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Main } from '@/components/layout/main'
+import { formatRelativeTime } from '@/features/operations/run-status'
 import * as api from '@/features/workflows/api/workflows-api'
 import { buildSkeletonDraft } from '@/features/workflows/default-skeleton'
 
@@ -60,13 +69,18 @@ export const Route = createFileRoute('/_authenticated/workflows/')({
   component: WorkflowsListPage,
 })
 
+type StatusFilter = 'all' | 'published' | 'unpublished' | 'disabled'
+
+/** 工作流列表：搜索/状态筛选 + 下一步提示 + 编辑/运行设置/查看运行 */
 function WorkflowsListPage() {
   const navigate = useNavigate()
   const [workflows, setWorkflows] = useState<api.WorkflowSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [keyword, setKeyword] = useState('')
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [createOpen, setCreateOpen] = useState(false)
-  const [name, setName] = useState('未命名工作流')
+  const [name, setName] = useState('')
   const [creating, setCreating] = useState(false)
   const [savingId, setSavingId] = useState<string | null>(null)
   const [settingsTarget, setSettingsTarget] =
@@ -93,10 +107,40 @@ function WorkflowsListPage() {
     void load()
   }, [load])
 
+  const filteredWorkflows = useMemo(() => {
+    const query = keyword.trim().toLowerCase()
+    return workflows.filter((workflow) => {
+      if (query && !workflow.name.toLowerCase().includes(query)) return false
+      if (statusFilter === 'published' && workflow.publishedVersion === null) {
+        return false
+      }
+      if (
+        statusFilter === 'unpublished' &&
+        workflow.publishedVersion !== null
+      ) {
+        return false
+      }
+      if (statusFilter === 'disabled' && workflow.enabled) return false
+      return true
+    })
+  }, [keyword, statusFilter, workflows])
+
+  const hasFilter = keyword.trim().length > 0 || statusFilter !== 'all'
+
+  const clearFilters = () => {
+    setKeyword('')
+    setStatusFilter('all')
+  }
+
+  const openCreate = () => {
+    setName('')
+    setCreateOpen(true)
+  }
+
   const handleCreate = async () => {
     const trimmed = name.trim()
     if (!trimmed) {
-      toast.error('工作流名称不能为空')
+      toast.error('请填写工作流名称')
       return
     }
     setCreating(true)
@@ -105,7 +149,7 @@ function WorkflowsListPage() {
         name: trimmed,
         ...buildSkeletonDraft(),
       })
-      toast.success('工作流草稿已创建')
+      toast.success('工作流已创建，进入编辑器继续配置')
       setCreateOpen(false)
       await navigate({
         to: '/workflows/$workflowId',
@@ -161,7 +205,7 @@ function WorkflowsListPage() {
         <div className='flex flex-col gap-1'>
           <h1 className='text-2xl font-bold tracking-tight'>工作流</h1>
           <p className='text-sm text-muted-foreground'>
-            管理 Workbench 工作流草稿、Conductor 发布版本、启停与并发策略
+            创建、编排并发布自动化流程；发布后才能正式运行、配置触发器和对外调用
           </p>
         </div>
         <div className='flex items-center gap-2'>
@@ -178,7 +222,7 @@ function WorkflowsListPage() {
             )}
             刷新
           </Button>
-          <Button onClick={() => setCreateOpen(true)} size='sm'>
+          <Button onClick={openCreate} size='sm'>
             <Plus data-icon='inline-start' />
             新建工作流
           </Button>
@@ -199,9 +243,9 @@ function WorkflowsListPage() {
 
       {loading && workflows.length === 0 ? (
         <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-3'>
-          <Skeleton className='h-52 w-full' />
-          <Skeleton className='h-52 w-full' />
-          <Skeleton className='h-52 w-full' />
+          <Skeleton className='h-56 w-full' />
+          <Skeleton className='h-56 w-full' />
+          <Skeleton className='h-56 w-full' />
         </div>
       ) : workflows.length === 0 ? (
         <Empty className='border'>
@@ -211,70 +255,156 @@ function WorkflowsListPage() {
             </EmptyMedia>
             <EmptyTitle>还没有工作流</EmptyTitle>
             <EmptyDescription>
-              新建工作流将创建包含 开始 → Agent A → Agent B → 结束
-              的可编辑草稿骨架。
+              新建工作流会生成「开始 → Agent A → Agent B → 结束」骨架，进入编辑器后可继续调整节点、连线与输入输出。
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
-            <Button onClick={() => setCreateOpen(true)} size='sm'>
+            <Button onClick={openCreate} size='sm'>
               <Plus data-icon='inline-start' />
               新建工作流
             </Button>
           </EmptyContent>
         </Empty>
       ) : (
-        <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-3'>
-          {workflows.map((workflow) => (
-            <Card key={workflow.id}>
-              <CardHeader>
-                <div className='flex items-start justify-between gap-2'>
-                  <CardTitle className='line-clamp-1 text-base'>
-                    <Link
-                      className='hover:underline'
-                      params={{ workflowId: workflow.id }}
-                      to='/workflows/$workflowId'
-                    >
-                      {workflow.name}
-                    </Link>
-                  </CardTitle>
-                  <Button
-                    aria-label={`${workflow.name} 运行设置`}
-                    onClick={() => openSettings(workflow)}
-                    size='icon'
-                    variant='ghost'
-                  >
-                    <Settings2 />
-                  </Button>
-                </div>
-                <CardDescription className='truncate font-mono text-xs'>
-                  {workflow.id}
-                </CardDescription>
-              </CardHeader>
-              <CardContent className='flex flex-col gap-3 text-xs'>
-                <div className='flex flex-wrap gap-1.5'>
-                  {workflow.publishedVersion !== null ? (
-                    <Badge>已发布 v{workflow.publishedVersion}</Badge>
-                  ) : (
-                    <Badge variant='secondary'>未发布</Badge>
-                  )}
-                  <Badge variant={workflow.enabled ? 'default' : 'outline'}>
-                    {workflow.enabled ? '已启用' : '已停用'}
-                  </Badge>
-                  <Badge variant='outline'>
-                    并发：
-                    {workflow.concurrencyPolicy === 'reject' ? '拒绝' : '允许'}
-                  </Badge>
-                </div>
-                <div className='flex items-center justify-between text-muted-foreground'>
-                  <span>草稿 revision {workflow.draftRevision}</span>
-                  <span>
-                    {new Date(workflow.updatedAt).toLocaleString('zh-CN')}
-                  </span>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
+        <>
+          <div className='mb-4 flex flex-wrap items-center gap-3'>
+            <InputGroup className='w-full sm:w-72'>
+              <InputGroupAddon>
+                <Search />
+              </InputGroupAddon>
+              <InputGroupInput
+                onChange={(event) => setKeyword(event.target.value)}
+                placeholder='搜索工作流名称'
+                value={keyword}
+              />
+            </InputGroup>
+            <ToggleGroup
+              onValueChange={(value) => {
+                if (
+                  value === 'all' ||
+                  value === 'published' ||
+                  value === 'unpublished' ||
+                  value === 'disabled'
+                ) {
+                  setStatusFilter(value)
+                }
+              }}
+              type='single'
+              value={statusFilter}
+              variant='outline'
+            >
+              <ToggleGroupItem value='all'>全部</ToggleGroupItem>
+              <ToggleGroupItem value='published'>已发布</ToggleGroupItem>
+              <ToggleGroupItem value='unpublished'>未发布</ToggleGroupItem>
+              <ToggleGroupItem value='disabled'>已停用</ToggleGroupItem>
+            </ToggleGroup>
+            {hasFilter && (
+              <Button
+                className='ml-auto'
+                onClick={clearFilters}
+                size='sm'
+                variant='ghost'
+              >
+                清除筛选
+              </Button>
+            )}
+          </div>
+
+          {filteredWorkflows.length === 0 ? (
+            <Empty className='border'>
+              <EmptyHeader>
+                <EmptyMedia variant='icon'>
+                  <Search />
+                </EmptyMedia>
+                <EmptyTitle>没有符合条件的工作流</EmptyTitle>
+                <EmptyDescription>
+                  换个关键词，或清除筛选查看全部工作流。
+                </EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>
+                <Button onClick={clearFilters} size='sm' variant='outline'>
+                  清除筛选
+                </Button>
+              </EmptyContent>
+            </Empty>
+          ) : (
+            <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-3'>
+              {filteredWorkflows.map((workflow) => {
+                const published = workflow.publishedVersion !== null
+                return (
+                  <Card key={workflow.id}>
+                    <CardHeader>
+                      <CardTitle className='line-clamp-1 text-base'>
+                        <Link
+                          className='hover:underline'
+                          params={{ workflowId: workflow.id }}
+                          to='/workflows/$workflowId'
+                        >
+                          {workflow.name}
+                        </Link>
+                      </CardTitle>
+                      <CardDescription className='text-xs'>
+                        最近更新于 {formatRelativeTime(workflow.updatedAt)}
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className='flex flex-col gap-3 text-xs'>
+                      <div className='flex flex-wrap gap-1.5'>
+                        {published ? (
+                          <Badge>已发布 v{workflow.publishedVersion}</Badge>
+                        ) : (
+                          <Badge variant='secondary'>未发布</Badge>
+                        )}
+                        <Badge variant={workflow.enabled ? 'default' : 'outline'}>
+                          {workflow.enabled ? '已启用' : '已停用'}
+                        </Badge>
+                        <Badge variant='outline'>
+                          并发：
+                          {workflow.concurrencyPolicy === 'reject'
+                            ? '拒绝'
+                            : '允许'}
+                        </Badge>
+                      </div>
+                      <p className='text-muted-foreground'>
+                        {!published
+                          ? '发布后才能正式运行、配置触发器和对外调用。'
+                          : !workflow.enabled
+                            ? '当前已停用，正式运行和触发请求会被拒绝。'
+                            : '可手动运行、配置触发器，或开放给其他系统调用。'}
+                      </p>
+                    </CardContent>
+                    <CardFooter className='flex flex-wrap gap-2'>
+                      <Button size='sm' asChild>
+                        <Link
+                          params={{ workflowId: workflow.id }}
+                          to='/workflows/$workflowId'
+                        >
+                          {published ? '编辑流程' : '继续编辑'}
+                        </Link>
+                      </Button>
+                      <Button
+                        aria-label={`${workflow.name} 运行设置`}
+                        onClick={() => openSettings(workflow)}
+                        size='sm'
+                        variant='outline'
+                      >
+                        <Settings2 data-icon='inline-start' />
+                        运行设置
+                      </Button>
+                      <Button size='sm' variant='ghost' asChild>
+                        <Link
+                          search={{ workflowId: workflow.id }}
+                          to='/executions'
+                        >
+                          查看运行
+                        </Link>
+                      </Button>
+                    </CardFooter>
+                  </Card>
+                )
+              })}
+            </div>
+          )}
+        </>
       )}
 
       <Dialog onOpenChange={setCreateOpen} open={createOpen}>
@@ -282,20 +412,23 @@ function WorkflowsListPage() {
           <DialogHeader>
             <DialogTitle>新建工作流</DialogTitle>
             <DialogDescription>
-              创建后可继续编辑节点配置、保存草稿并发布到 Conductor。
+              创建后进入编辑器，系统会预置「开始 → Agent A → Agent B → 结束」骨架，可继续调整节点与连线。
             </DialogDescription>
           </DialogHeader>
           <FieldGroup>
             <Field>
               <FieldLabel htmlFor='new-workflow-name'>工作流名称</FieldLabel>
               <Input
+                autoFocus
                 id='new-workflow-name'
                 onChange={(event) => setName(event.target.value)}
+                onFocus={(event) => event.currentTarget.select()}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !creating) {
                     void handleCreate()
                   }
                 }}
+                placeholder='例如：每日日报生成'
                 value={name}
               />
             </Field>
@@ -310,7 +443,7 @@ function WorkflowsListPage() {
             </Button>
             <Button disabled={creating} onClick={() => void handleCreate()}>
               {creating && <Spinner data-icon='inline-start' />}
-              创建
+              创建并进入编辑
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -326,7 +459,7 @@ function WorkflowsListPage() {
           <DialogHeader>
             <DialogTitle>运行设置</DialogTitle>
             <DialogDescription>
-              {settingsTarget?.name} · 仅影响正式运行的受理，不影响草稿测试
+              {settingsTarget?.name} · 只影响正式运行是否被接收，不影响草稿测试
             </DialogDescription>
           </DialogHeader>
           <FieldGroup>
@@ -338,9 +471,11 @@ function WorkflowsListPage() {
                 onCheckedChange={setSettingsEnabled}
               />
               <FieldContent>
-                <FieldLabel htmlFor='workflow-enabled'>接收正式运行</FieldLabel>
+                <FieldLabel htmlFor='workflow-enabled'>
+                  允许正式运行
+                </FieldLabel>
                 <FieldDescription>
-                  停用后手动、触发器与能力调用的运行请求将被拒绝，并写入触发记录
+                  关闭后，手动运行、触发器和外部调用都会被拒绝，并记录原因
                 </FieldDescription>
               </FieldContent>
             </Field>
@@ -364,7 +499,7 @@ function WorkflowsListPage() {
                 </SelectContent>
               </Select>
               <FieldDescription>
-                选择拒绝时，已有运行中的实例会阻止新的正式运行
+                选择拒绝时，如果该工作流已有运行中的实例，新的正式运行会被拒绝
               </FieldDescription>
             </Field>
           </FieldGroup>
