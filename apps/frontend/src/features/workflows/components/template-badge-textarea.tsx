@@ -552,7 +552,7 @@ export function TemplateBadgeTextarea({
         />
       </div>
 
-      {preview.tokenCount > 0 && (
+      {preview.tokenCount > 0 && preview.resolvedCount > 0 && (
         <div
           className='bg-muted/35 mt-2 rounded-md border p-2.5 text-xs'
           data-testid='template-live-preview'

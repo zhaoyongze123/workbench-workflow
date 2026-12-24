@@ -35,7 +35,11 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react'
-import type { WorkflowNodeKind } from '@workbench-workflow/contracts'
+import { toast } from 'sonner'
+import type {
+  WorkflowNodeKind,
+  WorkflowValidationIssue,
+} from '@workbench-workflow/contracts'
 import { Button } from '@/components/ui/button'
 import {
   ButtonGroup,
@@ -96,7 +100,8 @@ interface QuickAddMenuState {
 
 function getSourceHandles(
   node: ReturnType<typeof useWorkflowEditorStore>['canvas']['nodes'][number],
-  business: ReturnType<typeof useWorkflowEditorStore>['business']
+  business: ReturnType<typeof useWorkflowEditorStore>['business'],
+  connectedHandleKeys: Set<string>
 ): WorkflowFlowNodeData['sourceHandles'] {
   if (node.kind === 'condition') {
     const config = business.nodes[node.id]
@@ -105,12 +110,21 @@ function getSourceHandles(
       id: branch.id,
       label: branch.label,
       isDefault: branch.id === config.defaultBranchId,
+      connected: connectedHandleKeys.has(`${node.id}::${branch.id}`),
     }))
   }
   if (node.kind === 'loop') {
     return [
-      { id: 'body', label: '循环体' },
-      { id: 'next', label: '退出' },
+      {
+        id: 'body',
+        label: '循环体',
+        connected: connectedHandleKeys.has(`${node.id}::body`),
+      },
+      {
+        id: 'next',
+        label: '退出',
+        connected: connectedHandleKeys.has(`${node.id}::next`),
+      },
     ]
   }
   return undefined
@@ -118,13 +132,16 @@ function getSourceHandles(
 
 function getNodeBusinessSummary(
   node: ReturnType<typeof useWorkflowEditorStore>['canvas']['nodes'][number],
+  canvas: ReturnType<typeof useWorkflowEditorStore>['canvas'],
   business: ReturnType<typeof useWorkflowEditorStore>['business'],
-  agentMap: Map<string, WorkbenchAgentSummary>
+  agentMap: Map<string, WorkbenchAgentSummary>,
+  errors: string[]
 ): { summary: string; needsConfig: boolean } {
   const config = business.nodes[node.id]
   if (!config) {
     return { summary: '缺少节点配置', needsConfig: true }
   }
+  const hasErrors = errors.length > 0
   switch (config.kind) {
     case 'start':
       return {
@@ -132,75 +149,99 @@ function getNodeBusinessSummary(
           config.inputSchema.length > 0
             ? `${config.inputSchema.length} 个输入字段`
             : '流程入口',
-        needsConfig: false,
+        needsConfig: hasErrors,
       }
     case 'end':
       return {
         summary:
           config.outputs.length > 0
-            ? `${config.outputs.length} 个输出字段`
+            ? `${config.outputs.length} 个最终结果`
             : '流程终点',
-        needsConfig: false,
+        needsConfig: hasErrors,
       }
     case 'agent': {
       const hasAgent = config.agentCode.trim().length > 0
       const hasInstruction = config.instruction.trim().length > 0
       if (!hasAgent && !hasInstruction) {
-        return { summary: '待选择 Agent 并填写指令', needsConfig: true }
+        return { summary: '待选智能体与指令', needsConfig: true }
       }
       if (!hasAgent) {
-        return { summary: '待选择 Agent', needsConfig: true }
+        return { summary: '待选择智能体', needsConfig: true }
       }
       if (!hasInstruction) {
         return { summary: '待填写任务指令', needsConfig: true }
       }
       const catalogAgent = agentMap.get(config.agentCode)
+      const name = catalogAgent ? catalogAgent.name : config.agentCode
+      const outCount = config.outputSchema?.length ?? 0
       return {
-        summary: catalogAgent ? catalogAgent.name : config.agentCode,
-        needsConfig: false,
+        summary: outCount > 0 ? `${name} · ${outCount} 个输出` : name,
+        needsConfig: hasErrors,
       }
     }
     case 'human': {
       const hasTitle = config.title.trim().length > 0
-      const hasRoles = config.assigneeRoles.some((r) => r.trim().length > 0)
-      if (!hasTitle || !hasRoles) {
-        return { summary: '待配置审批标题与角色', needsConfig: true }
+      const validRoles = config.assigneeRoles.filter((r) => r.trim().length > 0)
+      if (!hasTitle || validRoles.length === 0) {
+        return { summary: '待配置待办标题与角色', needsConfig: true }
       }
       return {
-        summary: `${config.title} · ${config.assigneeRoles.filter(Boolean).join('/')}`,
-        needsConfig: false,
+        summary: `${config.title} · ${validRoles.length} 个角色`,
+        needsConfig: hasErrors,
       }
     }
-    case 'condition':
+    case 'condition': {
+      const connectedCount = config.branches.filter((branch) =>
+        canvas.edges.some(
+          (edge) => edge.source === node.id && edge.sourceHandle === branch.id
+        )
+      ).length
       return {
-        summary: `${config.branches.length} 条分支规则`,
-        needsConfig: config.branches.length === 0,
+        summary: `${config.branches.length} 条路径 · 已连 ${connectedCount} 条`,
+        needsConfig: hasErrors,
       }
-    case 'parallel':
-      return { summary: '并行执行多条下游路径', needsConfig: false }
-    case 'join':
+    }
+    case 'parallel': {
+      const branchCount = canvas.edges.filter(
+        (edge) => edge.source === node.id
+      ).length
       return {
         summary:
-          config.waitFor === 'any' ? '任一分支完成继续' : '等待全部分支完成',
-        needsConfig: false,
+          branchCount > 0
+            ? `并行执行 ${branchCount} 条分支`
+            : '待连接至少 2 条分支',
+        needsConfig: hasErrors,
       }
+    }
+    case 'join': {
+      const incomingCount = canvas.edges.filter(
+        (edge) => edge.target === node.id
+      ).length
+      return {
+        summary:
+          incomingCount > 0
+            ? `等待全部 ${incomingCount} 条分支完成`
+            : '等待全部分支完成',
+        needsConfig: hasErrors,
+      }
+    }
     case 'loop':
       return {
         summary:
           config.mode === 'collection'
-            ? `遍历集合 · 最多 ${config.maxIterations} 次`
-            : `条件循环 · 最多 ${config.maxIterations} 次`,
-        needsConfig: false,
+            ? `遍历列表 · 上限 ${config.maxIterations} 次`
+            : `条件重复 · 上限 ${config.maxIterations} 次`,
+        needsConfig: hasErrors,
       }
     case 'supervisor': {
       const missingGoal = !config.goal.trim()
       const validAgents = config.allowedAgents.filter((a) => a.trim().length > 0)
       if (missingGoal || validAgents.length === 0) {
-        return { summary: '待配置目标与可用 Agent', needsConfig: true }
+        return { summary: '待配置协调目标与智能体', needsConfig: true }
       }
       return {
-        summary: `调度 ${validAgents.length} 个 Agent · 最多 ${config.maxSteps} 步`,
-        needsConfig: false,
+        summary: `调遣 ${validAgents.length} 个智能体 · 上限 ${config.maxSteps} 步`,
+        needsConfig: hasErrors,
       }
     }
   }
@@ -212,7 +253,8 @@ function toFlowNodes(
   selectedNodeIds: string[],
   nodeRunStatuses: ReturnType<typeof useWorkflowEditorStore>['nodeRunStatuses'],
   pinnedSamples: PinnedSamplesMap,
-  agentMap: Map<string, WorkbenchAgentSummary>
+  agentMap: Map<string, WorkbenchAgentSummary>,
+  validationIssues: WorkflowValidationIssue[]
 ): FlowNode[] {
   const selected = new Set(selectedNodeIds)
   const loopBounds = computeLoopContainerBounds(canvas)
@@ -226,6 +268,23 @@ function toFlowNodes(
     }
   }
 
+  const connectedHandleKeys = new Set<string>()
+  for (const edge of canvas.edges) {
+    if (edge.sourceHandle) {
+      connectedHandleKeys.add(`${edge.source}::${edge.sourceHandle}`)
+    }
+  }
+
+  const errorsByNode = new Map<string, string[]>()
+  const warningsByNode = new Map<string, string[]>()
+  for (const issue of validationIssues) {
+    if (!issue.nodeId) continue
+    const target = issue.severity === 'error' ? errorsByNode : warningsByNode
+    const list = target.get(issue.nodeId) ?? []
+    list.push(issue.message)
+    target.set(issue.nodeId, list)
+  }
+
   // Loop 容器放前面且使用较低 zIndex，保证子节点始终浮在子画布容器上方可点击
   const ordered = [
     ...canvas.nodes.filter((n) => n.kind === 'loop'),
@@ -233,10 +292,14 @@ function toFlowNodes(
   ]
 
   return ordered.map((node) => {
+    const validationErrors = errorsByNode.get(node.id) ?? []
+    const validationWarnings = warningsByNode.get(node.id) ?? []
     const { summary, needsConfig } = getNodeBusinessSummary(
       node,
+      canvas,
       business,
-      agentMap
+      agentMap,
+      validationErrors
     )
     const bounds = node.kind === 'loop' ? loopBounds.get(node.id) : undefined
     const hasPinnedSample =
@@ -255,9 +318,11 @@ function toFlowNodes(
         kind: node.kind,
         summary,
         needsConfig,
+        validationErrors,
+        validationWarnings,
         hasPinnedSample,
         status: nodeRunStatuses[node.id],
-        sourceHandles: getSourceHandles(node, business),
+        sourceHandles: getSourceHandles(node, business, connectedHandleKeys),
         ...(bounds
           ? {
               loopBox: {
@@ -284,6 +349,7 @@ export function WorkflowCanvas() {
     selectedEdgeIds,
     nodeRunStatuses,
     pinnedSamples,
+    liveValidation,
     focusRequest,
     fitViewNonce,
     canUndo,
@@ -330,7 +396,8 @@ export function WorkflowCanvas() {
       selectedNodeIds,
       nodeRunStatuses,
       pinnedSamples,
-      agentMap
+      agentMap,
+      liveValidation.issues
     )
   )
   const [flowEdges, setFlowEdges] = useState<FlowEdge[]>(() => [])
@@ -344,7 +411,8 @@ export function WorkflowCanvas() {
         selectedNodeIds,
         nodeRunStatuses,
         pinnedSamples,
-        agentMap
+        agentMap,
+        liveValidation.issues
       )
     )
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -355,6 +423,7 @@ export function WorkflowCanvas() {
     nodeRunStatuses,
     pinnedSamples,
     agentMap,
+    liveValidation,
   ])
 
   useEffect(() => {
@@ -498,9 +567,25 @@ export function WorkflowCanvas() {
 
   const handleNodesDelete = useCallback(
     (nodes: FlowNode[]) => {
-      nodes.forEach((node) => deleteNode(node.id))
+      const removable = nodes.filter((node) => {
+        const data = node.data as WorkflowFlowNodeData | undefined
+        return data?.kind !== 'start' && data?.kind !== 'end'
+      })
+      if (removable.length === 0) return
+      removable.forEach((node) => deleteNode(node.id))
+      toast(
+        removable.length === 1
+          ? `已删除「${(removable[0].data as WorkflowFlowNodeData | undefined)?.label ?? '节点'}」`
+          : `已删除 ${removable.length} 个节点`,
+        {
+          action: {
+            label: '撤销',
+            onClick: () => undo(),
+          },
+        }
+      )
     },
-    [deleteNode]
+    [deleteNode, undo]
   )
 
   const handlePaneClick = useCallback(() => {
@@ -826,7 +911,26 @@ export function WorkflowCanvas() {
                 <Button
                   aria-label='删除选中'
                   disabled={selectionCount === 0}
-                  onClick={deleteSelected}
+                  onClick={() => {
+                    const removableNodes = selectedNodeIds.filter((id) => {
+                      const node = canvas.nodes.find((item) => item.id === id)
+                      return node && node.kind !== 'start' && node.kind !== 'end'
+                    })
+                    if (
+                      removableNodes.length === 0 &&
+                      selectedEdgeIds.length === 0
+                    ) {
+                      toast('开始和结束节点不可删除')
+                      return
+                    }
+                    deleteSelected()
+                    toast('已删除选中项', {
+                      action: {
+                        label: '撤销',
+                        onClick: () => undo(),
+                      },
+                    })
+                  }}
                   size='icon-sm'
                   type='button'
                   variant='outline'

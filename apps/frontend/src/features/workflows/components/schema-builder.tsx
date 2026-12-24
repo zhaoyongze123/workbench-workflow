@@ -1,16 +1,19 @@
-/**
- * Adapted from vercel-labs/workflow-builder-template
- * components/workflow/config/schema-builder.tsx (Apache-2.0).
- * Copyright 2025 Vercel, Inc.
- *
- * 本地改动：移除 nanoid 依赖，类型引用本地 SchemaField；中文化标签，
- * 并补齐必填开关与默认值配置，满足业务用户可视化配置输入/输出契约。
- */
-import { Plus, Trash2 } from 'lucide-react'
+import { Plus, SlidersHorizontal, Trash2 } from 'lucide-react'
+import {
+  FIELD_NAME_PATTERN,
+  type JsonValue,
+  type SchemaField,
+  type SchemaFieldType,
+} from '@workbench-workflow/contracts'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
 import {
   Select,
   SelectContent,
@@ -18,17 +21,27 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import type {
-  JsonValue,
-  SchemaField,
-  SchemaFieldType,
-} from '@workbench-workflow/contracts'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
+import { cn } from '@/lib/utils'
+
+export interface SchemaPresetOption {
+  label: string
+  fields: SchemaField[]
+}
 
 type SchemaBuilderProps = {
   schema: SchemaField[]
   onChange: (schema: SchemaField[]) => void
   disabled?: boolean
   level?: number
+  addLabel?: string
+  emptyText?: string
+  presets?: SchemaPresetOption[]
 }
 
 const FIELD_TYPE_OPTIONS: Array<{ value: SchemaFieldType; label: string }> = [
@@ -36,7 +49,7 @@ const FIELD_TYPE_OPTIONS: Array<{ value: SchemaFieldType; label: string }> = [
   { value: 'number', label: '数字' },
   { value: 'boolean', label: '布尔' },
   { value: 'object', label: '对象' },
-  { value: 'array', label: '数组' },
+  { value: 'array', label: '列表' },
   { value: 'datetime', label: '日期时间' },
   { value: 'file', label: '文件' },
 ]
@@ -57,7 +70,6 @@ function defaultValueToInput(field: SchemaField): string {
   return JSON.stringify(field.defaultValue) ?? ''
 }
 
-/** 默认值按字段类型解析：文本保持原文，数字/布尔/对象/数组尝试按 JSON 值保存 */
 function parseDefaultValue(
   raw: string,
   type: SchemaFieldType
@@ -82,11 +94,36 @@ function parseDefaultValue(
   return raw
 }
 
+function getFieldNameError(
+  name: string,
+  index: number,
+  schema: SchemaField[]
+): string | null {
+  const trimmed = name.trim()
+  if (!trimmed) return '请填写字段名'
+  if (!FIELD_NAME_PATTERN.test(trimmed)) {
+    return '不能含空格、点号、@ 或花括号'
+  }
+  const duplicate = schema.some(
+    (item, idx) => idx !== index && item.name.trim() === trimmed
+  )
+  if (duplicate) return '字段名重复'
+  return null
+}
+
+/**
+ * 紧凑单行字段构建器：
+ * 默认每行仅展示「字段名 + 类型 + 必填 + 详情 Popover + 删除」，
+ * 默认值与说明按需在 Popover 中补充，大幅降低视觉噪音与面板高度。
+ */
 export function SchemaBuilder({
   schema,
   onChange,
   disabled,
   level = 0,
+  addLabel = '添加字段',
+  emptyText,
+  presets,
 }: SchemaBuilderProps) {
   const addField = () => {
     onChange([...schema, { id: crypto.randomUUID(), name: '', type: 'string' }])
@@ -97,7 +134,6 @@ export function SchemaBuilder({
     type: SchemaField['type']
   ): SchemaField => {
     const updated = { ...field }
-
     if (type !== 'array') {
       updated.itemType = undefined
     }
@@ -110,19 +146,16 @@ export function SchemaBuilder({
     if (type === 'object' && !updated.fields) {
       updated.fields = []
     }
-
     return updated
   }
 
   const updateField = (index: number, updates: Partial<SchemaField>) => {
-    const newSchema = [...schema]
-    newSchema[index] = { ...newSchema[index], ...updates }
-
+    const next = [...schema]
+    next[index] = { ...next[index], ...updates }
     if (updates.type) {
-      newSchema[index] = resetDependentFields(newSchema[index], updates.type)
+      next[index] = resetDependentFields(next[index], updates.type)
     }
-
-    onChange(newSchema)
+    onChange(next)
   }
 
   const removeField = (index: number) => {
@@ -130,199 +163,299 @@ export function SchemaBuilder({
   }
 
   const updateNestedFields = (index: number, fields: SchemaField[]) => {
-    const newSchema = [...schema]
-    newSchema[index] = { ...newSchema[index], fields }
-    onChange(newSchema)
+    const next = [...schema]
+    next[index] = { ...next[index], fields }
+    onChange(next)
   }
 
-  const indentClass = level > 0 ? 'ml-4 border-l-2 border-muted pl-4' : ''
+  const applyPreset = (preset: SchemaPresetOption) => {
+    const existingNames = new Set(schema.map((item) => item.name))
+    const toAppend = preset.fields
+      .filter((item) => !existingNames.has(item.name))
+      .map((item) => ({ ...item, id: crypto.randomUUID() }))
+    if (toAppend.length > 0) {
+      onChange([...schema, ...toAppend])
+    }
+  }
+
+  const indentClass =
+    level > 0 ? 'ml-2 border-l border-border/80 pl-3' : ''
 
   return (
-    <div className={`flex flex-col gap-3 ${indentClass}`}>
-      {schema.map((field, index) => {
-        const fieldId = field.id || `field-${level}-${index}`
-        return (
-          <div className='flex flex-col gap-2 rounded-md border p-3' key={fieldId}>
-            <div className='flex gap-2'>
-              <div className='flex flex-1 flex-col gap-2'>
-                <Label
-                  className='ml-1'
-                  htmlFor={`field-name-${level}-${index}`}
-                >
-                  属性名
-                </Label>
-                <Input
-                  disabled={disabled}
-                  id={`field-name-${level}-${index}`}
-                  onChange={(e) => updateField(index, { name: e.target.value })}
-                  placeholder='例如 topic'
-                  value={field.name}
-                />
-              </div>
-              <div className='flex flex-1 flex-col gap-2'>
-                <Label
-                  className='ml-1'
-                  htmlFor={`field-type-${level}-${index}`}
-                >
-                  类型
-                </Label>
-                <Select
-                  disabled={disabled}
-                  onValueChange={(value) =>
-                    updateField(index, {
-                      type: value as SchemaField['type'],
-                    })
-                  }
-                  value={field.type}
-                >
-                  <SelectTrigger
-                    className='w-full'
-                    id={`field-type-${level}-${index}`}
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {FIELD_TYPE_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className='flex items-end'>
-                <Button
-                  aria-label='删除字段'
-                  disabled={disabled}
-                  onClick={() => removeField(index)}
-                  size='icon'
-                  type='button'
-                  variant='ghost'
-                >
-                  <Trash2 className='size-4' />
-                </Button>
-              </div>
-            </div>
+    <TooltipProvider delayDuration={300}>
+      <div className={cn('flex flex-col gap-2', indentClass)}>
+        {schema.length === 0 && emptyText && (
+          <p className='text-muted-foreground text-xs'>{emptyText}</p>
+        )}
 
-            <div className='flex items-end gap-2'>
-              <div className='flex flex-1 flex-col gap-2'>
-                <Label
-                  className='ml-1'
-                  htmlFor={`field-default-${level}-${index}`}
-                >
-                  默认值（可选）
-                </Label>
-                <Input
-                  disabled={disabled}
-                  id={`field-default-${level}-${index}`}
-                  onChange={(e) =>
-                    updateField(index, {
-                      defaultValue: parseDefaultValue(e.target.value, field.type),
-                    })
-                  }
-                  placeholder='运行未传入时使用的值'
-                  value={defaultValueToInput(field)}
-                />
-              </div>
-              <label className='mb-1 flex h-9 cursor-pointer items-center gap-2 text-xs'>
-                <Checkbox
-                  checked={Boolean(field.required)}
-                  disabled={disabled}
-                  id={`field-required-${level}-${index}`}
-                  onCheckedChange={(checked) =>
-                    updateField(index, { required: checked === true })
-                  }
-                />
-                必填
-              </label>
-            </div>
-
-            {field.type === 'array' && (
-              <div className='flex flex-col gap-2'>
-                <Label
-                  className='ml-1'
-                  htmlFor={`field-item-type-${level}-${index}`}
-                >
-                  数组元素类型
-                </Label>
-                <Select
-                  disabled={disabled}
-                  onValueChange={(value) =>
-                    updateField(index, {
-                      itemType: value as SchemaField['itemType'],
-                    })
-                  }
-                  value={field.itemType || 'string'}
-                >
-                  <SelectTrigger
-                    className='w-full'
-                    id={`field-item-type-${level}-${index}`}
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {ITEM_TYPE_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-
-            {field.type === 'object' && (
-              <div className='mt-2'>
-                <Label className='mb-2 block'>对象子字段</Label>
-                <SchemaBuilder
-                  disabled={disabled}
-                  level={level + 1}
-                  onChange={(fields) => updateNestedFields(index, fields)}
-                  schema={field.fields || []}
-                />
-              </div>
-            )}
-
-            {field.type === 'array' && field.itemType === 'object' && (
-              <div className='mt-2'>
-                <Label className='mb-2 block'>数组元素子字段</Label>
-                <SchemaBuilder
-                  disabled={disabled}
-                  level={level + 1}
-                  onChange={(fields) => updateNestedFields(index, fields)}
-                  schema={field.fields || []}
-                />
-              </div>
-            )}
-
-            <div className='flex flex-col gap-2'>
-              <Label className='ml-1' htmlFor={`field-desc-${level}-${index}`}>
-                说明（可选）
-              </Label>
-              <Input
+        {schema.length === 0 && presets && presets.length > 0 && (
+          <div className='flex flex-wrap items-center gap-1.5'>
+            {presets.map((preset) => (
+              <Button
+                className='h-7 px-2.5 text-xs'
                 disabled={disabled}
-                id={`field-desc-${level}-${index}`}
-                onChange={(e) =>
-                  updateField(index, { description: e.target.value })
-                }
-                placeholder='说明该字段用途'
-                value={field.description || ''}
-              />
-            </div>
+                key={preset.label}
+                onClick={() => applyPreset(preset)}
+                size='sm'
+                type='button'
+                variant='outline'
+              >
+                <Plus className='size-3' />
+                {preset.label}
+              </Button>
+            ))}
           </div>
-        )
-      })}
+        )}
 
-      <Button
-        className='w-full'
-        disabled={disabled}
-        onClick={addField}
-        type='button'
-        variant='outline'
-      >
-        <Plus className='size-4' />
-        添加字段
-      </Button>
-    </div>
+        {schema.length > 0 && (
+          <div className='divide-y rounded-md border'>
+            {schema.map((field, index) => {
+              const fieldId = field.id || `field-${level}-${index}`
+              const nameError = getFieldNameError(field.name, index, schema)
+              const hasExtras =
+                Boolean(field.description?.trim()) ||
+                field.defaultValue !== undefined
+
+              return (
+                <div
+                  className='flex flex-col gap-2 px-2.5 py-2'
+                  data-testid='schema-field-row'
+                  key={fieldId}
+                >
+                  <div className='flex items-center gap-1.5'>
+                    <Input
+                      aria-invalid={Boolean(nameError)}
+                      aria-label='字段名'
+                      className={cn(
+                        'h-8 min-w-0 flex-1 text-xs',
+                        nameError && 'border-destructive focus-visible:ring-destructive/20'
+                      )}
+                      disabled={disabled}
+                      id={`field-name-${level}-${index}`}
+                      onChange={(event) =>
+                        updateField(index, { name: event.target.value })
+                      }
+                      placeholder='字段名，如 summary'
+                      value={field.name}
+                    />
+
+                    <Select
+                      disabled={disabled}
+                      onValueChange={(value) =>
+                        updateField(index, {
+                          type: value as SchemaField['type'],
+                        })
+                      }
+                      value={field.type}
+                    >
+                      <SelectTrigger
+                        aria-label='字段类型'
+                        className='h-8 w-[84px] shrink-0 px-2 text-xs'
+                        id={`field-type-${level}-${index}`}
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {FIELD_TYPE_OPTIONS.map((option) => (
+                          <SelectItem
+                            className='text-xs'
+                            key={option.value}
+                            value={option.value}
+                          >
+                            {option.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <label
+                          className='flex h-8 cursor-pointer items-center px-1'
+                          htmlFor={`field-required-${level}-${index}`}
+                        >
+                          <Checkbox
+                            aria-label={`${field.name || `字段 ${index + 1}`} 必填`}
+                            checked={Boolean(field.required)}
+                            disabled={disabled}
+                            id={`field-required-${level}-${index}`}
+                            onCheckedChange={(checked) =>
+                              updateField(index, { required: checked === true })
+                            }
+                          />
+                        </label>
+                      </TooltipTrigger>
+                      <TooltipContent side='top'>
+                        {field.required ? '必填字段' : '可选字段（勾选设为必填）'}
+                      </TooltipContent>
+                    </Tooltip>
+
+                    <Popover>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <PopoverTrigger asChild>
+                            <Button
+                              aria-label={`${field.name || `字段 ${index + 1}`} 补充说明与默认值`}
+                              className={cn(
+                                'size-7 shrink-0',
+                                hasExtras
+                                  ? 'text-foreground bg-muted/60'
+                                  : 'text-muted-foreground'
+                              )}
+                              disabled={disabled}
+                              size='icon-sm'
+                              type='button'
+                              variant='ghost'
+                            >
+                              <SlidersHorizontal className='size-3.5' />
+                            </Button>
+                          </PopoverTrigger>
+                        </TooltipTrigger>
+                        <TooltipContent side='top'>
+                          补充说明与默认值
+                        </TooltipContent>
+                      </Tooltip>
+                      <PopoverContent align='end' className='w-72 p-3'>
+                        <div className='flex flex-col gap-3'>
+                          <Field className='gap-1'>
+                            <FieldLabel
+                              className='text-xs'
+                              htmlFor={`field-desc-${level}-${index}`}
+                            >
+                              字段说明
+                            </FieldLabel>
+                            <Input
+                              className='h-8 text-xs'
+                              disabled={disabled}
+                              id={`field-desc-${level}-${index}`}
+                              onChange={(event) =>
+                                updateField(index, {
+                                  description: event.target.value,
+                                })
+                              }
+                              placeholder='说明该字段的业务含义'
+                              value={field.description || ''}
+                            />
+                          </Field>
+                          <Field className='gap-1'>
+                            <FieldLabel
+                              className='text-xs'
+                              htmlFor={`field-default-${level}-${index}`}
+                            >
+                              默认值
+                            </FieldLabel>
+                            <Input
+                              className='h-8 text-xs'
+                              disabled={disabled}
+                              id={`field-default-${level}-${index}`}
+                              onChange={(event) =>
+                                updateField(index, {
+                                  defaultValue: parseDefaultValue(
+                                    event.target.value,
+                                    field.type
+                                  ),
+                                })
+                              }
+                              placeholder='未传入时使用的默认值'
+                              value={defaultValueToInput(field)}
+                            />
+                          </Field>
+                        </div>
+                      </PopoverContent>
+                    </Popover>
+
+                    <Button
+                      aria-label={`删除字段 ${field.name || index + 1}`}
+                      className='text-muted-foreground hover:text-destructive size-7 shrink-0'
+                      disabled={disabled}
+                      onClick={() => removeField(index)}
+                      size='icon-sm'
+                      type='button'
+                      variant='ghost'
+                    >
+                      <Trash2 className='size-3.5' />
+                    </Button>
+                  </div>
+
+                  {nameError && (
+                    <p className='text-destructive text-[11px] leading-tight'>
+                      {nameError}
+                    </p>
+                  )}
+
+                  {field.description?.trim() && !nameError && (
+                    <p className='text-muted-foreground truncate text-[11px] leading-tight'>
+                      {field.description}
+                    </p>
+                  )}
+
+                  {field.type === 'array' && (
+                    <div className='flex items-center gap-2 pl-1'>
+                      <span className='text-muted-foreground shrink-0 text-[11px]'>
+                        列表项类型
+                      </span>
+                      <Select
+                        disabled={disabled}
+                        onValueChange={(value) =>
+                          updateField(index, {
+                            itemType: value as SchemaField['itemType'],
+                          })
+                        }
+                        value={field.itemType || 'string'}
+                      >
+                        <SelectTrigger
+                          aria-label='列表元素类型'
+                          className='h-7 w-28 text-xs'
+                          id={`field-item-type-${level}-${index}`}
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {ITEM_TYPE_OPTIONS.map((option) => (
+                            <SelectItem
+                              className='text-xs'
+                              key={option.value}
+                              value={option.value}
+                            >
+                              {option.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+
+                  {(field.type === 'object' ||
+                    (field.type === 'array' &&
+                      field.itemType === 'object')) && (
+                    <div className='pt-1'>
+                      <SchemaBuilder
+                        addLabel='添加子字段'
+                        disabled={disabled}
+                        level={level + 1}
+                        onChange={(fields) => updateNestedFields(index, fields)}
+                        schema={field.fields || []}
+                      />
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+
+        <Button
+          className='h-8 w-full text-xs'
+          disabled={disabled}
+          onClick={addField}
+          size='sm'
+          type='button'
+          variant='outline'
+        >
+          <Plus className='size-3.5' />
+          {addLabel}
+        </Button>
+      </div>
+    </TooltipProvider>
   )
 }

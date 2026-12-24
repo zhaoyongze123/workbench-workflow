@@ -50,7 +50,7 @@ export const INSERTABLE_NODE_OPTIONS: Array<{
   { kind: 'supervisor', label: '多智能体调度', group: '智能体', icon: Users },
   { kind: 'human', label: '人工确认', group: '智能体', icon: UserCheck },
   { kind: 'condition', label: '条件分支', group: '流程控制', icon: GitBranch },
-  { kind: 'parallel', label: '并行分叉', group: '流程控制', icon: GitFork },
+  { kind: 'parallel', label: '并行处理', group: '流程控制', icon: GitFork },
   { kind: 'join', label: '分支汇聚', group: '流程控制', icon: GitMerge },
   { kind: 'loop', label: '循环执行', group: '流程控制', icon: CircleDashed },
 ]

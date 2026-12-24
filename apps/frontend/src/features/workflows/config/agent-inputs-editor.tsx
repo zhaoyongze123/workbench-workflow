@@ -48,20 +48,21 @@ export function AgentInputsEditor({
   return (
     <div className='flex flex-col gap-2'>
       <div className='flex items-center justify-between'>
-        <Label>输入映射（inputs）</Label>
+        <Label className='text-xs font-medium'>显式输入映射</Label>
         <Button
+          className='h-7 px-2 text-xs'
           disabled={disabled}
           onClick={addInput}
           size='sm'
           type='button'
           variant='outline'
         >
-          <Plus className='size-4' />
+          <Plus className='size-3.5' />
           添加输入
         </Button>
       </div>
       {entries.length === 0 ? (
-        <p className='text-muted-foreground text-xs'>暂无输入映射</p>
+        <p className='text-muted-foreground text-xs'>暂无显式输入映射</p>
       ) : (
         <div className='flex flex-col gap-2'>
           {entries.map(([key, value]) => (

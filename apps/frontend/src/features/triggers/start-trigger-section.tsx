@@ -37,7 +37,6 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty'
-import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { ConfirmDialog } from '@/features/operations/confirm-dialog'
@@ -155,26 +154,22 @@ export function StartTriggerSection({
       className='flex flex-col gap-3'
       data-testid='workflow-trigger-section'
     >
-      <Separator />
-      <div className='flex items-start justify-between gap-2'>
-        <div className='flex flex-col gap-0.5'>
-          <h3 className='text-sm font-medium'>触发方式</h3>
-          <p className='text-muted-foreground text-xs leading-relaxed'>
-            按计划自动运行、由 Webhook 调用，或在这里手动触发正式运行。
-          </p>
-        </div>
+      <div className='flex items-center justify-between gap-2'>
+        <h3 className='text-xs font-medium'>触发方式</h3>
         <div className='flex shrink-0 items-center gap-1'>
           <Button
             aria-label='刷新触发方式'
+            className='size-7'
             disabled={loading}
             onClick={() => void load()}
             size='icon'
             variant='ghost'
           >
-            {loading ? <Spinner /> : <RefreshCw />}
+            {loading ? <Spinner /> : <RefreshCw className='size-3.5' />}
           </Button>
           <Button
             aria-label='添加触发方式'
+            className='h-7 px-2 text-xs'
             disabled={!canCreate}
             onClick={() => {
               setEditing(null)
@@ -183,25 +178,18 @@ export function StartTriggerSection({
             size='sm'
             variant='outline'
           >
-            <Plus data-icon='inline-start' />
+            <Plus className='size-3.5' />
             添加
           </Button>
         </div>
       </div>
 
       {!canCreate && (
-        <Alert>
-          <AlertTitle>
-            {publishedVersion === null
-              ? '发布后才能添加触发方式'
-              : '工作流已停用'}
-          </AlertTitle>
-          <AlertDescription>
-            {publishedVersion === null
-              ? '请先点击顶部工具栏“发布”；发布后这里的定时、Webhook 与手动触发才会正式生效。'
-              : '当前工作流已停用，触发请求会被拒绝；请在工作流列表的“运行设置”中启用。'}
-          </AlertDescription>
-        </Alert>
+        <p className='text-xs text-muted-foreground'>
+          {publishedVersion === null
+            ? '发布流程后，可在此添加定时、Webhook 或手动触发方式。'
+            : '当前工作流已停用，启用后可添加或接收触发请求。'}
+        </p>
       )}
 
       {error && (

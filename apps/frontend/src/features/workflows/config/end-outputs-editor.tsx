@@ -1,9 +1,36 @@
-import { Plus, Trash2 } from 'lucide-react'
-import type { EndOutputMapping } from '@workbench-workflow/contracts'
+import { Plus, Sparkles, Trash2 } from 'lucide-react'
+import { useState } from 'react'
+import {
+  FIELD_NAME_PATTERN,
+  type EndOutputMapping,
+  type VisibleVariable,
+} from '@workbench-workflow/contracts'
 import { Button } from '@/components/ui/button'
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from '@/components/ui/command'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
+import { cn } from '@/lib/utils'
 import { TemplateBadgeInput } from '../components/template-badge-input'
+import {
+  formatVariableLabel,
+  formatVariableType,
+} from '../components/variable-picker'
+import {
+  useSelectedNodeId,
+  useVisibleVariables,
+} from '../store/workflow-editor-store'
 
 interface EndOutputsEditorProps {
   outputs: EndOutputMapping[]
@@ -11,12 +38,39 @@ interface EndOutputsEditorProps {
   disabled?: boolean
 }
 
-/** End 最终输出映射，发布时编译为 Conductor outputParameters */
+function deriveOutputFieldName(
+  variable: VisibleVariable,
+  existingNames: Set<string>
+): string {
+  const rawBase = variable.path[variable.path.length - 1] ?? 'result'
+  const sanitized = rawBase.replace(/[^a-zA-Z0-9_]/g, '_')
+  const validBase = FIELD_NAME_PATTERN.test(sanitized) ? sanitized : 'result'
+  if (!existingNames.has(validBase)) return validBase
+  let suffix = 2
+  while (existingNames.has(`${validBase}_${suffix}`)) {
+    suffix += 1
+  }
+  return `${validBase}_${suffix}`
+}
+
+/** 结束节点最终输出结果映射 */
 export function EndOutputsEditor({
   outputs,
   onChange,
   disabled,
 }: EndOutputsEditorProps) {
+  const selectedNodeId = useSelectedNodeId()
+  const variables = useVisibleVariables(selectedNodeId)
+  const [importOpen, setImportOpen] = useState(false)
+
+  const nameCounts = new Map<string, number>()
+  for (const output of outputs) {
+    const trimmed = output.name.trim()
+    if (trimmed) {
+      nameCounts.set(trimmed, (nameCounts.get(trimmed) ?? 0) + 1)
+    }
+  }
+
   const updateOutput = (index: number, patch: Partial<EndOutputMapping>) => {
     onChange(
       outputs.map((output, currentIndex) =>
@@ -28,77 +82,158 @@ export function EndOutputsEditor({
   const addOutput = () => {
     let index = outputs.length + 1
     const names = new Set(outputs.map((output) => output.name))
-    let name = `output_${index}`
+    let name = `result_${index}`
     while (names.has(name)) {
       index += 1
-      name = `output_${index}`
+      name = `result_${index}`
     }
     onChange([...outputs, { name, value: '' }])
   }
 
+  const importVariable = (variable: VisibleVariable) => {
+    const existing = new Set(outputs.map((item) => item.name))
+    const name = deriveOutputFieldName(variable, existing)
+    onChange([...outputs, { name, value: variable.token }])
+    setImportOpen(false)
+  }
+
   return (
-    <div className='flex flex-col gap-2'>
-      <div className='flex items-center justify-between'>
-        <Label>最终输出映射（outputParameters）</Label>
-        <Button
-          disabled={disabled}
-          onClick={addOutput}
-          size='sm'
-          type='button'
-          variant='outline'
-        >
-          <Plus className='size-4' />
-          添加输出
-        </Button>
+    <div className='flex flex-col gap-2.5'>
+      <div className='flex items-center justify-between gap-2'>
+        <Label className='text-xs font-medium'>最终输出结果</Label>
+        <div className='flex items-center gap-1.5'>
+          <Popover onOpenChange={setImportOpen} open={importOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                className='h-7 px-2 text-xs'
+                data-testid='end-import-upstream-button'
+                disabled={disabled || variables.length === 0}
+                size='sm'
+                type='button'
+                variant='outline'
+              >
+                <Sparkles className='size-3.5' />
+                从上游引入
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align='end' className='w-72 p-0'>
+              <Command>
+                <CommandInput
+                  className='h-8 text-xs'
+                  placeholder='搜索上游输出字段…'
+                />
+                <CommandList>
+                  <CommandEmpty className='py-4 text-center text-xs text-muted-foreground'>
+                    无匹配字段
+                  </CommandEmpty>
+                  <CommandGroup heading='上游可见字段'>
+                    {variables.map((variable) => (
+                      <CommandItem
+                        key={`${variable.source}:${variable.token}`}
+                        onSelect={() => importVariable(variable)}
+                        value={`${formatVariableLabel(variable)} ${variable.path.join('.')}`}
+                      >
+                        <span className='min-w-0 flex-1 truncate text-xs'>
+                          {formatVariableLabel(variable)}
+                        </span>
+                        <span className='shrink-0 text-[11px] text-muted-foreground'>
+                          {formatVariableType(variable)}
+                        </span>
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                </CommandList>
+              </Command>
+            </PopoverContent>
+          </Popover>
+
+          <Button
+            className='h-7 px-2 text-xs'
+            disabled={disabled}
+            onClick={addOutput}
+            size='sm'
+            type='button'
+            variant='ghost'
+          >
+            <Plus className='size-3.5' />
+            手动添加
+          </Button>
+        </div>
       </div>
+
       {outputs.length === 0 ? (
-        <p className='text-muted-foreground text-xs'>
-          尚未配置最终输出；正式运行后不会返回顶层结果字段
+        <p className='text-xs text-muted-foreground'>
+          尚未设置输出字段；点击“从上游引入”可快速将上游结果暴露为流程最终产物。
         </p>
       ) : (
         <div className='flex flex-col gap-2'>
-          {outputs.map((output, index) => (
-            <div
-              className='flex flex-col gap-2 rounded-md border p-2'
-              key={`end-output-${index}`}
-            >
-              <div className='flex items-center gap-2'>
-                <Input
-                  disabled={disabled}
-                  onChange={(event) =>
-                    updateOutput(index, { name: event.target.value })
-                  }
-                  placeholder='输出字段名'
-                  value={output.name}
-                />
-                <Button
-                  disabled={disabled}
-                  onClick={() =>
-                    onChange(
-                      outputs.filter(
-                        (_, currentIndex) => currentIndex !== index
+          {outputs.map((output, index) => {
+            const trimmed = output.name.trim()
+            const isDuplicate =
+              trimmed.length > 0 && (nameCounts.get(trimmed) ?? 0) > 1
+            const isInvalid =
+              trimmed.length > 0 && !FIELD_NAME_PATTERN.test(trimmed)
+
+            return (
+              <div
+                className='flex flex-col gap-1.5 rounded-md border p-2.5'
+                key={`end-output-${index}`}
+              >
+                <div className='flex items-center gap-1.5'>
+                  <Input
+                    aria-label='输出字段名'
+                    className={cn(
+                      'h-8 min-w-0 flex-1 text-xs',
+                      (isDuplicate || isInvalid) &&
+                        'border-destructive focus-visible:ring-destructive'
+                    )}
+                    disabled={disabled}
+                    onChange={(event) =>
+                      updateOutput(index, { name: event.target.value })
+                    }
+                    placeholder='结果字段名（如 summary）'
+                    value={output.name}
+                  />
+                  <Button
+                    aria-label={`删除输出 ${output.name || index + 1}`}
+                    className='size-7 shrink-0 text-muted-foreground hover:text-destructive'
+                    disabled={disabled}
+                    onClick={() =>
+                      onChange(
+                        outputs.filter(
+                          (_, currentIndex) => currentIndex !== index
+                        )
                       )
-                    )
+                    }
+                    size='icon'
+                    type='button'
+                    variant='ghost'
+                  >
+                    <Trash2 className='size-3.5' />
+                  </Button>
+                </div>
+                <TemplateBadgeInput
+                  disabled={disabled}
+                  onChange={(value) => updateOutput(index, { value })}
+                  placeholder='输入 @ 选择上游输出值'
+                  value={
+                    typeof output.value === 'string'
+                      ? output.value
+                      : JSON.stringify(output.value)
                   }
-                  size='icon'
-                  type='button'
-                  variant='ghost'
-                >
-                  <Trash2 className='size-4' />
-                </Button>
+                />
+                {isDuplicate ? (
+                  <p className='text-[11px] text-destructive'>
+                    输出字段名「{trimmed}」重复
+                  </p>
+                ) : isInvalid ? (
+                  <p className='text-[11px] text-destructive'>
+                    字段名仅支持字母开头，包含字母、数字或下划线
+                  </p>
+                ) : null}
               </div>
-              <TemplateBadgeInput
-                disabled={disabled}
-                onChange={(value) => updateOutput(index, { value })}
-                placeholder='@ 引用上游可见变量'
-                value={
-                  typeof output.value === 'string'
-                    ? output.value
-                    : JSON.stringify(output.value)
-                }
-              />
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
     </div>

@@ -10,6 +10,7 @@ import {
 } from 'react'
 import {
   computeVariableVisibility,
+  validateWorkflowDraft,
   type BusinessNodeConfig,
   type EditorCanvasDocument,
   type EndOutputMapping,
@@ -18,6 +19,7 @@ import {
   type VisibleVariable,
   type WorkbenchBusinessConfig,
   type WorkflowNodeKind,
+  type WorkflowValidationResult,
 } from '@workbench-workflow/contracts'
 import {
   DEFAULT_NODE_WIDTH,
@@ -25,6 +27,7 @@ import {
   LOOP_PADDING_X,
   computeDagreLayout,
 } from '../lib/dagre-layout'
+import { findPairedJoinForParallel } from '../lib/data-flow'
 import type { EditorEdge, EditorNode } from '../types'
 
 export type NodeRunStatus = 'running' | 'success' | 'error' | 'pending'
@@ -77,6 +80,8 @@ interface WorkflowEditorStoreValue {
   nodes: EditorNode[]
   edges: EditorEdge[]
   visibleVariables: Record<string, VisibleVariable[]>
+  /** 基于 contracts 权威校验器实时计算的草稿问题列表 */
+  liveValidation: WorkflowValidationResult
   selectedNodeId: string | null
   selectedEdgeId: string | null
   selectedNodeIds: string[]
@@ -89,6 +94,9 @@ interface WorkflowEditorStoreValue {
   canRedo: boolean
   focusRequest: FocusNodeRequest | null
   fitViewNonce: number
+  /** 请求跳转到单步试跑（由画布 NodeToolbar 触发，面板响应） */
+  testStepRequest: { nodeId: string; nonce: number } | null
+  requestTestStep: (nodeId: string) => void
   selectNode: (nodeId: string | null) => void
   selectEdge: (edgeId: string | null) => void
   clearSelection: () => void
@@ -108,6 +116,7 @@ interface WorkflowEditorStoreValue {
     sourceHandle?: string
   }) => void
   insertNodeOnEdge: (edgeId: string, kind: WorkflowNodeKind) => void
+  addParallelBranch: (parallelNodeId: string) => void
   addNodeToLoop: (loopId: string, kind: WorkflowNodeKind) => void
   deleteNode: (nodeId: string) => void
   deleteEdge: (edgeId: string) => void
@@ -148,13 +157,13 @@ interface WorkflowEditorProviderProps {
 
 const NODE_KIND_LABEL: Record<WorkflowNodeKind, string> = {
   start: '开始',
-  agent: 'Agent',
-  condition: '条件',
-  parallel: '并行',
-  join: '汇聚',
+  agent: '智能体',
+  condition: '条件分支',
+  parallel: '并行开始',
+  join: '并行汇合',
   loop: '循环',
-  supervisor: 'Supervisor',
-  human: '人工',
+  supervisor: '主管协调',
+  human: '人工确认',
   end: '结束',
 }
 
@@ -208,7 +217,20 @@ function createDefaultBusinessConfig(
         branches: [
           {
             id: 'branch_1',
-            label: '分支 1',
+            label: '条件 1',
+            rule: {
+              combinator: 'all',
+              conditions: [
+                {
+                  left: { kind: 'literal', value: '' },
+                  operator: 'isNotEmpty',
+                },
+              ],
+            },
+          },
+          {
+            id: 'branch_default',
+            label: '默认路径',
             rule: {
               combinator: 'all',
               conditions: [
@@ -220,6 +242,7 @@ function createDefaultBusinessConfig(
             },
           },
         ],
+        defaultBranchId: 'branch_default',
       }
     case 'parallel':
       return { kind: 'parallel' }
@@ -229,16 +252,16 @@ function createDefaultBusinessConfig(
       return {
         kind: 'loop',
         mode: 'condition',
-        condition: '(function () { return false; })()',
-        maxIterations: 3,
+        condition: '',
+        maxIterations: 5,
         outputSchema: [],
       }
     case 'supervisor':
       return {
         kind: 'supervisor',
         goal: '',
-        allowedAgents: [''],
-        maxSteps: 3,
+        allowedAgents: [],
+        maxSteps: 5,
         outputSchema: [],
       }
     case 'human':
@@ -246,7 +269,7 @@ function createDefaultBusinessConfig(
         kind: 'human',
         title: '人工确认',
         description: '',
-        assigneeRoles: ['待填写'],
+        assigneeRoles: [],
         outputSchema: [],
       }
     case 'start':
@@ -254,6 +277,64 @@ function createDefaultBusinessConfig(
     case 'end':
       return { kind: 'end', outputs: [] }
   }
+}
+
+/** 创建完整的配对并行结构（并行开始 -> 2 条初始并行分支 -> 并行汇合），兼容底层 FORK_JOIN + JOIN 契约 */
+function buildPairedParallelStructure(
+  draft: WorkflowDraftData,
+  anchor: { x: number; y: number },
+  parentId?: string
+): {
+  parallelId: string
+  joinId: string
+  newNodes: EditorCanvasDocument['nodes']
+  newEdges: EditorCanvasDocument['edges']
+  newBusiness: Record<string, BusinessNodeConfig>
+} {
+  const existingNodeIds = new Set(draft.canvas.nodes.map((node) => node.id))
+  const existingEdgeIds = new Set(draft.canvas.edges.map((edge) => edge.id))
+
+  const parallelId = generateNodeId('parallel', existingNodeIds)
+  existingNodeIds.add(parallelId)
+  const branchAId = generateNodeId('agent', existingNodeIds)
+  existingNodeIds.add(branchAId)
+  const branchBId = generateNodeId('agent', existingNodeIds)
+  existingNodeIds.add(branchBId)
+  const joinId = generateNodeId('join', existingNodeIds)
+  existingNodeIds.add(joinId)
+
+  const x = Math.round(anchor.x)
+  const y = Math.round(anchor.y)
+  const scope = parentId ? { parentId } : {}
+
+  const newNodes: EditorCanvasDocument['nodes'] = [
+    { id: parallelId, kind: 'parallel', label: '并行处理', position: { x, y }, ...scope },
+    { id: branchAId, kind: 'agent', label: '并行分支 1', position: { x: x + 280, y: y - 70 }, ...scope },
+    { id: branchBId, kind: 'agent', label: '并行分支 2', position: { x: x + 280, y: y + 70 }, ...scope },
+    { id: joinId, kind: 'join', label: '并行汇合', position: { x: x + 560, y }, ...scope },
+  ]
+
+  const addEdge = (source: string, target: string) => {
+    const id = generateEdgeId(source, target, existingEdgeIds)
+    existingEdgeIds.add(id)
+    return { id, source, target }
+  }
+
+  const newEdges: EditorCanvasDocument['edges'] = [
+    addEdge(parallelId, branchAId),
+    addEdge(parallelId, branchBId),
+    addEdge(branchAId, joinId),
+    addEdge(branchBId, joinId),
+  ]
+
+  const newBusiness: Record<string, BusinessNodeConfig> = {
+    [parallelId]: createDefaultBusinessConfig('parallel'),
+    [branchAId]: createDefaultBusinessConfig('agent'),
+    [branchBId]: createDefaultBusinessConfig('agent'),
+    [joinId]: createDefaultBusinessConfig('join'),
+  }
+
+  return { parallelId, joinId, newNodes, newEdges, newBusiness }
 }
 
 function generateNodeId(
@@ -410,6 +491,20 @@ export function WorkflowEditorProvider({
   const [pinnedSamples, setPinnedSamples] = useState<PinnedSamplesMap>(() =>
     loadPinnedSamples(workflowId)
   )
+
+  const [testStepRequest, setTestStepRequest] = useState<{
+    nodeId: string
+    nonce: number
+  } | null>(null)
+
+  const requestTestStep = useCallback((nodeId: string) => {
+    setState((prev) => ({
+      ...prev,
+      selectedNodeIds: [nodeId],
+      selectedEdgeIds: [],
+    }))
+    setTestStepRequest({ nodeId, nonce: Date.now() })
+  }, [])
 
   const pinNodeSample = useCallback(
     (nodeId: string, sample: Record<string, unknown>) => {
@@ -576,6 +671,28 @@ export function WorkflowEditorProvider({
         ) {
           return prev
         }
+        if (kind === 'parallel') {
+          const paired = buildPairedParallelStructure(draft, position)
+          const nextDraft: WorkflowDraftData = {
+            canvas: {
+              ...draft.canvas,
+              nodes: [...draft.canvas.nodes, ...paired.newNodes],
+              edges: [...draft.canvas.edges, ...paired.newEdges],
+            },
+            business: {
+              nodes: { ...draft.business.nodes, ...paired.newBusiness },
+            },
+          }
+          return {
+            ...prev,
+            draft: nextDraft,
+            past: [...prev.past.slice(-(HISTORY_LIMIT - 1)), prev.draft],
+            future: [],
+            dirty: true,
+            selectedNodeIds: [paired.parallelId],
+            selectedEdgeIds: [],
+          }
+        }
         const existingIds = new Set(draft.canvas.nodes.map((node) => node.id))
         const id = generateNodeId(kind, existingIds)
         const nextDraft: WorkflowDraftData = {
@@ -631,9 +748,6 @@ export function WorkflowEditorProvider({
         ) {
           return prev
         }
-        const existingNodeIds = new Set(draft.canvas.nodes.map((n) => n.id))
-        const existingEdgeIds = new Set(draft.canvas.edges.map((e) => e.id))
-        const id = generateNodeId(params.kind, existingNodeIds)
         const normalizedHandle = params.sourceHandle || undefined
 
         let parentId: string | undefined
@@ -646,6 +760,51 @@ export function WorkflowEditorProvider({
         ) {
           parentId = sourceNode.parentId
         }
+
+        if (params.kind === 'parallel') {
+          const paired = buildPairedParallelStructure(
+            draft,
+            params.position,
+            parentId
+          )
+          const existingEdgeIds = new Set([
+            ...draft.canvas.edges.map((e) => e.id),
+            ...paired.newEdges.map((e) => e.id),
+          ])
+          const incomingEdge = {
+            id: generateEdgeId(
+              params.sourceNodeId,
+              paired.parallelId,
+              existingEdgeIds
+            ),
+            source: params.sourceNodeId,
+            target: paired.parallelId,
+            ...(normalizedHandle ? { sourceHandle: normalizedHandle } : {}),
+          }
+          const nextDraft: WorkflowDraftData = {
+            canvas: {
+              ...draft.canvas,
+              nodes: [...draft.canvas.nodes, ...paired.newNodes],
+              edges: [...draft.canvas.edges, incomingEdge, ...paired.newEdges],
+            },
+            business: {
+              nodes: { ...draft.business.nodes, ...paired.newBusiness },
+            },
+          }
+          return {
+            ...prev,
+            draft: nextDraft,
+            past: [...prev.past.slice(-(HISTORY_LIMIT - 1)), prev.draft],
+            future: [],
+            dirty: true,
+            selectedNodeIds: [paired.parallelId],
+            selectedEdgeIds: [],
+          }
+        }
+
+        const existingNodeIds = new Set(draft.canvas.nodes.map((n) => n.id))
+        const existingEdgeIds = new Set(draft.canvas.edges.map((e) => e.id))
+        const id = generateNodeId(params.kind, existingNodeIds)
 
         const newNode = {
           id,
@@ -702,9 +861,6 @@ export function WorkflowEditorProvider({
         const targetNode = draft.canvas.nodes.find((n) => n.id === edge.target)
         if (!sourceNode || !targetNode) return prev
 
-        const existingNodeIds = new Set(draft.canvas.nodes.map((n) => n.id))
-        const newNodeId = generateNodeId(kind, existingNodeIds)
-
         let parentId: string | undefined
         if (sourceNode.kind === 'loop' && edge.sourceHandle === 'body') {
           parentId = sourceNode.id
@@ -722,7 +878,78 @@ export function WorkflowEditorProvider({
           (sourceNode.position.y + targetNode.position.y) / 2
         )
 
-        // 如果源与目标水平间距太紧凑，顺势把目标及其右侧节点轻微右移留出清晰呼吸空间
+        if (kind === 'parallel') {
+          const requiredSpan = 840
+          const gap = targetNode.position.x - sourceNode.position.x
+          const shiftX = gap < requiredSpan ? requiredSpan - gap : 0
+          const shiftedNodes = draft.canvas.nodes.map((node) =>
+            shiftX > 0 && node.position.x >= targetNode.position.x
+              ? {
+                  ...node,
+                  position: { x: node.position.x + shiftX, y: node.position.y },
+                }
+              : node
+          )
+          const anchor = { x: sourceNode.position.x + 280, y: midY }
+          const paired = buildPairedParallelStructure(draft, anchor, parentId)
+          const remainingEdges = draft.canvas.edges.filter(
+            (item) => item.id !== edgeId
+          )
+          const existingEdgeIds = new Set([
+            ...remainingEdges.map((e) => e.id),
+            ...paired.newEdges.map((e) => e.id),
+          ])
+          const firstEdgeId = generateEdgeId(
+            edge.source,
+            paired.parallelId,
+            existingEdgeIds
+          )
+          existingEdgeIds.add(firstEdgeId)
+          const secondEdgeId = generateEdgeId(
+            paired.joinId,
+            edge.target,
+            existingEdgeIds
+          )
+          const nextDraft: WorkflowDraftData = {
+            canvas: {
+              ...draft.canvas,
+              nodes: [...shiftedNodes, ...paired.newNodes],
+              edges: [
+                ...remainingEdges,
+                {
+                  id: firstEdgeId,
+                  source: edge.source,
+                  target: paired.parallelId,
+                  ...(edge.sourceHandle
+                    ? { sourceHandle: edge.sourceHandle }
+                    : {}),
+                },
+                ...paired.newEdges,
+                {
+                  id: secondEdgeId,
+                  source: paired.joinId,
+                  target: edge.target,
+                },
+              ],
+            },
+            business: {
+              nodes: { ...draft.business.nodes, ...paired.newBusiness },
+            },
+          }
+          return {
+            ...prev,
+            draft: nextDraft,
+            past: [...prev.past.slice(-(HISTORY_LIMIT - 1)), prev.draft],
+            future: [],
+            dirty: true,
+            selectedNodeIds: [paired.parallelId],
+            selectedEdgeIds: [],
+          }
+        }
+
+        const existingNodeIds = new Set(draft.canvas.nodes.map((n) => n.id))
+        const newNodeId = generateNodeId(kind, existingNodeIds)
+
         const gap = targetNode.position.x - sourceNode.position.x
         const shiftX = gap < DEFAULT_NODE_WIDTH + 90 ? 280 : 0
         const shiftedNodes = draft.canvas.nodes.map((node) => {
@@ -810,6 +1037,89 @@ export function WorkflowEditorProvider({
     []
   )
 
+  const addParallelBranch = useCallback((parallelNodeId: string) => {
+    setState((prev) => {
+      const draft = prev.draft
+      const parallelNode = draft.canvas.nodes.find(
+        (node) => node.id === parallelNodeId && node.kind === 'parallel'
+      )
+      if (!parallelNode) return prev
+
+      const existingBranchEdges = draft.canvas.edges.filter(
+        (edge) => edge.source === parallelNodeId
+      )
+      const branchTargetNodes = existingBranchEdges
+        .map((edge) => draft.canvas.nodes.find((node) => node.id === edge.target))
+        .filter((node): node is NonNullable<typeof node> => Boolean(node))
+
+      const maxBranchY =
+        branchTargetNodes.length > 0
+          ? Math.max(...branchTargetNodes.map((node) => node.position.y))
+          : parallelNode.position.y - 70
+      const branchX =
+        branchTargetNodes.length > 0
+          ? branchTargetNodes[0].position.x
+          : parallelNode.position.x + 280
+
+      const existingNodeIds = new Set(draft.canvas.nodes.map((node) => node.id))
+      const newBranchId = generateNodeId('agent', existingNodeIds)
+      const existingEdgeIds = new Set(draft.canvas.edges.map((edge) => edge.id))
+      const inEdgeId = generateEdgeId(
+        parallelNodeId,
+        newBranchId,
+        existingEdgeIds
+      )
+      existingEdgeIds.add(inEdgeId)
+
+      const pairedJoinId = findPairedJoinForParallel(
+        parallelNodeId,
+        draft.canvas
+      )
+      const newEdges: EditorCanvasDocument['edges'] = [
+        { id: inEdgeId, source: parallelNodeId, target: newBranchId },
+      ]
+      if (pairedJoinId) {
+        newEdges.push({
+          id: generateEdgeId(newBranchId, pairedJoinId, existingEdgeIds),
+          source: newBranchId,
+          target: pairedJoinId,
+        })
+      }
+
+      const nextDraft: WorkflowDraftData = {
+        canvas: {
+          ...draft.canvas,
+          nodes: [
+            ...draft.canvas.nodes,
+            {
+              id: newBranchId,
+              kind: 'agent',
+              label: `并行分支 ${existingBranchEdges.length + 1}`,
+              position: { x: Math.round(branchX), y: Math.round(maxBranchY + 120) },
+              ...(parallelNode.parentId ? { parentId: parallelNode.parentId } : {}),
+            },
+          ],
+          edges: [...draft.canvas.edges, ...newEdges],
+        },
+        business: {
+          nodes: {
+            ...draft.business.nodes,
+            [newBranchId]: createDefaultBusinessConfig('agent'),
+          },
+        },
+      }
+      return {
+        ...prev,
+        draft: nextDraft,
+        past: [...prev.past.slice(-(HISTORY_LIMIT - 1)), prev.draft],
+        future: [],
+        dirty: true,
+        selectedNodeIds: [newBranchId],
+        selectedEdgeIds: [],
+      }
+    })
+  }, [])
+
   const addNodeToLoop = useCallback(
     (loopId: string, kind: WorkflowNodeKind) => {
       if (kind === 'start' || kind === 'end' || kind === 'loop') return
@@ -836,10 +1146,18 @@ export function WorkflowEditorProvider({
 
         const existingNodeIds = new Set(draft.canvas.nodes.map((n) => n.id))
         const newNodeId = generateNodeId(kind, existingNodeIds)
-        const existingEdgeIds = new Set(draft.canvas.edges.map((e) => e.id))
+        // 若上一末节点已回连到 loop，先移除旧回边再由新末节点回连，保持合法闭环
+        const baseEdges = lastChild
+          ? draft.canvas.edges.filter(
+              (edge) => !(edge.source === lastChild.id && edge.target === loopId)
+            )
+          : draft.canvas.edges
+        const existingEdgeIds = new Set(baseEdges.map((e) => e.id))
         const edgeSource = lastChild ? lastChild.id : loopId
         const edgeHandle = lastChild ? undefined : 'body'
         const newEdgeId = generateEdgeId(edgeSource, newNodeId, existingEdgeIds)
+        existingEdgeIds.add(newEdgeId)
+        const backEdgeId = generateEdgeId(newNodeId, loopId, existingEdgeIds)
 
         const nextDraft: WorkflowDraftData = {
           canvas: {
@@ -855,12 +1173,17 @@ export function WorkflowEditorProvider({
               },
             ],
             edges: [
-              ...draft.canvas.edges,
+              ...baseEdges,
               {
                 id: newEdgeId,
                 source: edgeSource,
                 target: newNodeId,
                 ...(edgeHandle ? { sourceHandle: edgeHandle } : {}),
+              },
+              {
+                id: backEdgeId,
+                source: newNodeId,
+                target: loopId,
               },
             ],
           },
@@ -910,7 +1233,9 @@ export function WorkflowEditorProvider({
     (nodeId: string) => {
       commit((draft) => {
         const target = draft.canvas.nodes.find((node) => node.id === nodeId)
-        if (!target) return null
+        if (!target || target.kind === 'start' || target.kind === 'end') {
+          return null
+        }
         const incoming = draft.canvas.edges.filter(
           (edge) => edge.target === nodeId
         )
@@ -980,11 +1305,18 @@ export function WorkflowEditorProvider({
 
   const deleteSelected = useCallback(() => {
     setState((prev) => {
-      const nodeIds = new Set(prev.selectedNodeIds)
+      const draft = prev.draft
+      const protectedIds = new Set(
+        draft.canvas.nodes
+          .filter((node) => node.kind === 'start' || node.kind === 'end')
+          .map((node) => node.id)
+      )
+      const nodeIds = new Set(
+        prev.selectedNodeIds.filter((id) => !protectedIds.has(id))
+      )
       const edgeIds = new Set(prev.selectedEdgeIds)
       if (nodeIds.size === 0 && edgeIds.size === 0) return prev
 
-      const draft = prev.draft
       const removedChildIds = new Set(nodeIds)
       let changed = true
       while (changed) {
@@ -1392,6 +1724,16 @@ export function WorkflowEditorProvider({
     [canvas, business]
   )
 
+  const liveValidation = useMemo(
+    () =>
+      validateWorkflowDraft({
+        workflowId: workflowId ?? 'draft',
+        canvas,
+        business,
+      }),
+    [workflowId, canvas, business]
+  )
+
   const value = useMemo<WorkflowEditorStoreValue>(
     () => ({
       canvas,
@@ -1399,6 +1741,7 @@ export function WorkflowEditorProvider({
       nodes,
       edges,
       visibleVariables,
+      liveValidation,
       selectedNodeId:
         state.selectedNodeIds.length === 1 ? state.selectedNodeIds[0] : null,
       selectedEdgeId:
@@ -1414,6 +1757,8 @@ export function WorkflowEditorProvider({
       canRedo: state.future.length > 0,
       focusRequest: state.focusRequest,
       fitViewNonce: state.fitViewNonce,
+      testStepRequest,
+      requestTestStep,
       selectNode,
       selectEdge,
       clearSelection,
@@ -1425,6 +1770,7 @@ export function WorkflowEditorProvider({
       addNode,
       addNodeAndConnect,
       insertNodeOnEdge,
+      addParallelBranch,
       addNodeToLoop,
       deleteNode,
       deleteEdge,
@@ -1454,6 +1800,7 @@ export function WorkflowEditorProvider({
       nodes,
       edges,
       visibleVariables,
+      liveValidation,
       state.selectedNodeIds,
       state.selectedEdgeIds,
       state.nodeRunStatuses,
@@ -1463,6 +1810,8 @@ export function WorkflowEditorProvider({
       state.future.length,
       state.focusRequest,
       state.fitViewNonce,
+      testStepRequest,
+      requestTestStep,
       selectNode,
       selectEdge,
       clearSelection,
@@ -1474,6 +1823,7 @@ export function WorkflowEditorProvider({
       addNode,
       addNodeAndConnect,
       insertNodeOnEdge,
+      addParallelBranch,
       addNodeToLoop,
       deleteNode,
       deleteEdge,
@@ -1504,6 +1854,10 @@ export function WorkflowEditorProvider({
       {children}
     </WorkflowEditorContext.Provider>
   )
+}
+
+export function useOptionalWorkflowEditorStore(): WorkflowEditorStoreValue | null {
+  return useContext(WorkflowEditorContext)
 }
 
 export function useWorkflowEditorStore(): WorkflowEditorStoreValue {

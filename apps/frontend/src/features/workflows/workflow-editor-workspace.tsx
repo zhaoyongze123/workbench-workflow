@@ -128,8 +128,14 @@ export function WorkflowEditorWorkspace({
     return () => query.removeEventListener('change', handleChange)
   }, [])
 
-  const { canvas, business, dirty, markSaved, setNodeRunStatuses } =
-    useWorkflowEditorStore()
+  const {
+    canvas,
+    business,
+    dirty,
+    liveValidation,
+    markSaved,
+    setNodeRunStatuses,
+  } = useWorkflowEditorStore()
 
   // 保存时用于比对当前草稿引用，防止保存请求返回前用户继续编辑而被误标为 clean
   const latestDraftRef = useRef({ canvas, business })
@@ -437,18 +443,16 @@ export function WorkflowEditorWorkspace({
           onTestRun={handleTestRun}
           onValidate={() => void runValidation(true)}
           publishedVersion={workflow.publishedVersion}
-          validationSummary={
-            validationResult
-              ? {
-                  errors: validationResult.issues.filter(
-                    (issue) => issue.severity === 'error'
-                  ).length,
-                  warnings: validationResult.issues.filter(
-                    (issue) => issue.severity === 'warning'
-                  ).length,
-                }
-              : null
-          }
+          validationSummary={(() => {
+            const activeValidation = validationResult ?? liveValidation
+            const errors = activeValidation.issues.filter(
+              (issue) => issue.severity === 'error'
+            ).length
+            const warnings = activeValidation.issues.filter(
+              (issue) => issue.severity === 'warning'
+            ).length
+            return errors > 0 || warnings > 0 ? { errors, warnings } : null
+          })()}
           workflowId={workflow.id}
           workflowName={workflow.name}
           workflows={workflows}
@@ -489,7 +493,7 @@ export function WorkflowEditorWorkspace({
         onOpenChange={setValidationOpen}
         onRevalidate={() => void runValidation(true)}
         open={validationOpen}
-        result={validationResult}
+        result={validationResult ?? liveValidation}
       />
     </div>
   )

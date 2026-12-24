@@ -12,6 +12,7 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
+import { toast } from 'sonner'
 import type { JsonValue, SchemaField } from '@workbench-workflow/contracts'
 import {
   AlertDialog,
@@ -268,7 +269,7 @@ export function WorkflowToolbar({
     selectAll,
     clearSelection,
   } = useWorkflowEditorStore()
-  const [showDeleteAlert, setShowDeleteAlert] = useState(false)
+  const [showPublishAlert, setShowPublishAlert] = useState(false)
   const [runDialog, setRunDialog] = useState<{
     open: boolean
     mode: RunDialogMode
@@ -340,7 +341,21 @@ export function WorkflowToolbar({
       if (event.key === 'Delete' || event.key === 'Backspace') {
         if (selectionCount > 0) {
           event.preventDefault()
-          setShowDeleteAlert(true)
+          const removableNodes = selectedNodeIds.filter((id) => {
+            const node = canvas.nodes.find((item) => item.id === id)
+            return node && node.kind !== 'start' && node.kind !== 'end'
+          })
+          if (removableNodes.length === 0 && selectedEdgeIds.length === 0) {
+            toast('开始和结束节点不可删除')
+            return
+          }
+          deleteSelected()
+          toast('已删除选中项', {
+            action: {
+              label: '撤销',
+              onClick: () => undo(),
+            },
+          })
         }
         return
       }
@@ -370,6 +385,10 @@ export function WorkflowToolbar({
     duplicateSelected,
     selectAll,
     selectionCount,
+    selectedNodeIds,
+    selectedEdgeIds,
+    canvas.nodes,
+    deleteSelected,
     clearSelection,
   ])
 
@@ -575,8 +594,9 @@ export function WorkflowToolbar({
           </ButtonGroup>
 
           <Button
+            data-testid='toolbar-publish-button'
             disabled={isPublishing}
-            onClick={() => void onPublish()}
+            onClick={() => setShowPublishAlert(true)}
             size='sm'
             type='button'
           >
@@ -660,24 +680,26 @@ export function WorkflowToolbar({
         }
       />
 
-      <AlertDialog onOpenChange={setShowDeleteAlert} open={showDeleteAlert}>
-        <AlertDialogContent>
+      <AlertDialog onOpenChange={setShowPublishAlert} open={showPublishAlert}>
+        <AlertDialogContent data-testid='publish-confirm-dialog'>
           <AlertDialogHeader>
-            <AlertDialogTitle>删除选中项</AlertDialogTitle>
+            <AlertDialogTitle>
+              发布「{workflowName}」为新版本？
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              确认删除当前选中的 {selectedNodeIds.length} 个节点与{' '}
-              {selectedEdgeIds.length} 条连线吗？可通过撤销恢复。
+              发布前将自动保存并校验当前草稿。发布后，正式运行与定时/外部触发器将使用该稳定版本。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>取消</AlertDialogCancel>
             <AlertDialogAction
+              data-testid='publish-confirm-submit'
               onClick={() => {
-                deleteSelected()
-                setShowDeleteAlert(false)
+                setShowPublishAlert(false)
+                void onPublish()
               }}
             >
-              删除
+              确认发布
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

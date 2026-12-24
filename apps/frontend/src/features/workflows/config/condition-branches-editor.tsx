@@ -1,14 +1,16 @@
 import {
-  ChevronDown,
-  ChevronRight,
+  AlertCircle,
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  Check,
+  ChevronsUpDown,
   Plus,
   Trash2,
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { EditorProps } from '@monaco-editor/react'
+import { useState } from 'react'
 import {
   compileStructuredRef,
-  conditionRuleSchema,
   type ConditionBranchConfig,
   type ConditionOperand,
   type ConditionRule,
@@ -17,11 +19,22 @@ import {
   type ValueExpr,
   type VisibleVariable,
 } from '@workbench-workflow/contracts'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { CodeEditor } from '@/components/ui/code-editor'
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from '@/components/ui/command'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
 import {
   Select,
   SelectContent,
@@ -29,29 +42,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
-import { formatVariableLabel, formatVariableType } from '../components/variable-picker'
+import {
+  formatVariableLabel,
+  formatVariableType,
+} from '../components/variable-picker'
 import {
   useSelectedNodeId,
   useVisibleVariables,
+  useWorkflowEditorStore,
 } from '../store/workflow-editor-store'
-
-// 条件规则 JSON 高级模式：关闭 minimap，保持固定高度
-const RULE_EDITOR_OPTIONS: EditorProps['options'] = {
-  minimap: { enabled: false },
-  scrollBeyondLastLine: false,
-  fontSize: 12,
-  lineNumbers: 'on',
-  folding: false,
-  wordWrap: 'on',
-  tabSize: 2,
-  padding: { top: 8, bottom: 8 },
-  automaticLayout: true,
-}
-const DISABLED_RULE_EDITOR_OPTIONS: EditorProps['options'] = {
-  ...RULE_EDITOR_OPTIONS,
-  readOnly: true,
-}
 
 const OPERATOR_OPTIONS: Array<{
   value: ComparisonOperator
@@ -101,7 +102,6 @@ function literalToInput(value: JsonValue): string {
   return JSON.stringify(value) ?? ''
 }
 
-/** 固定值输入：能按 JSON 解析的数字/布尔/对象按原类型保存，其余按文本保存 */
 function parseLiteralInput(text: string): JsonValue {
   const trimmed = text.trim()
   if (trimmed === '') return ''
@@ -112,103 +112,155 @@ function parseLiteralInput(text: string): JsonValue {
   }
 }
 
-function OperandEditor({
-  label,
+function VariableSelectCombobox({
+  value,
+  variables,
+  disabled,
+  placeholder = '选择上游数据',
+  onChange,
+}: {
+  value: ValueExpr
+  variables: VisibleVariable[]
+  disabled?: boolean
+  placeholder?: string
+  onChange: (value: ValueExpr) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const refToken = value.kind === 'literal' ? '' : compileStructuredRef(value)
+  const matched = variables.find((item) => item.token === refToken)
+
+  return (
+    <Popover onOpenChange={setOpen} open={open}>
+      <PopoverTrigger asChild>
+        <Button
+          aria-expanded={open}
+          className={cn(
+            'h-8 min-w-0 flex-1 justify-between px-2.5 text-xs font-normal',
+            !matched && 'text-muted-foreground',
+            value.kind !== 'literal' && !matched && refToken && 'border-destructive text-destructive'
+          )}
+          disabled={disabled}
+          role='combobox'
+          type='button'
+          variant='outline'
+        >
+          <span className='truncate'>
+            {matched
+              ? formatVariableLabel(matched)
+              : refToken
+                ? '上游字段已失效，请重选'
+                : placeholder}
+          </span>
+          <ChevronsUpDown className='ml-1 size-3.5 shrink-0 opacity-50' />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align='start' className='w-72 p-0'>
+        <Command>
+          <CommandInput className='h-8 text-xs' placeholder='搜索上游字段…' />
+          <CommandList>
+            <CommandEmpty className='py-4 text-center text-xs text-muted-foreground'>
+              {variables.length === 0
+                ? '暂无可用的上游字段，请先连接上游步骤'
+                : '未找到匹配字段'}
+            </CommandEmpty>
+            <CommandGroup>
+              {variables.map((variable) => (
+                <CommandItem
+                  key={`${variable.source}:${variable.token}`}
+                  onSelect={() => {
+                    onChange(variableToValueExpr(variable))
+                    setOpen(false)
+                  }}
+                  value={`${formatVariableLabel(variable)} ${variable.path}`}
+                >
+                  <Check
+                    className={cn(
+                      'size-3.5 shrink-0',
+                      matched?.token === variable.token
+                        ? 'opacity-100'
+                        : 'opacity-0'
+                    )}
+                  />
+                  <span className='min-w-0 flex-1 truncate text-xs'>
+                    {formatVariableLabel(variable)}
+                  </span>
+                  <span className='shrink-0 text-[11px] text-muted-foreground'>
+                    {formatVariableType(variable)}
+                  </span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+function TargetValueEditor({
   value,
   variables,
   disabled,
   onChange,
 }: {
-  label: string
   value: ValueExpr
   variables: VisibleVariable[]
   disabled?: boolean
   onChange: (value: ValueExpr) => void
 }) {
   const isLiteral = value.kind === 'literal'
-  const refToken = isLiteral ? '' : compileStructuredRef(value)
-  const matchedVariable = variables.find(
-    (variable) => variable.token === refToken
-  )
 
   return (
-    <div className='flex min-w-0 flex-1 flex-col gap-1'>
-      <span className='text-muted-foreground text-[11px]'>{label}</span>
-      <div className='flex gap-1.5'>
-        <Select
-          disabled={disabled}
-          onValueChange={(nextMode) => {
-            if (nextMode === 'variable') {
-              const first = variables[0]
-              if (first) onChange(variableToValueExpr(first))
-            } else {
-              onChange({ kind: 'literal', value: '' })
-            }
-          }}
-          value={isLiteral ? 'literal' : 'variable'}
+    <div className='flex items-center gap-1.5'>
+      <Select
+        disabled={disabled}
+        onValueChange={(nextMode) => {
+          if (nextMode === 'variable') {
+            const first = variables[0]
+            if (first) onChange(variableToValueExpr(first))
+          } else {
+            onChange({ kind: 'literal', value: '' })
+          }
+        }}
+        value={isLiteral ? 'literal' : 'variable'}
+      >
+        <SelectTrigger
+          aria-label='目标值类型'
+          className='h-8 w-[74px] shrink-0 px-2 text-xs'
         >
-          <SelectTrigger
-            aria-label={`${label}类型`}
-            className='h-8 w-[78px] shrink-0 text-xs'
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem disabled={variables.length === 0} value='variable'>
-              变量
-            </SelectItem>
-            <SelectItem value='literal'>固定值</SelectItem>
-          </SelectContent>
-        </Select>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value='literal'>固定值</SelectItem>
+          <SelectItem disabled={variables.length === 0} value='variable'>
+            变量
+          </SelectItem>
+        </SelectContent>
+      </Select>
 
-        {isLiteral ? (
-          <Input
-            aria-label={`${label}固定值`}
-            className='h-8 text-xs'
-            disabled={disabled}
-            onChange={(event) =>
-              onChange({
-                kind: 'literal',
-                value: parseLiteralInput(event.target.value),
-              })
-            }
-            placeholder='固定值'
-            value={literalToInput(value.value)}
-          />
-        ) : (
-          <Select
-            disabled={disabled}
-            onValueChange={(token) => {
-              const variable = variables.find((item) => item.token === token)
-              if (variable) onChange(variableToValueExpr(variable))
-            }}
-            value={matchedVariable ? refToken : ''}
-          >
-            <SelectTrigger
-              aria-label={`${label}变量`}
-              className='h-8 min-w-0 flex-1 text-xs'
-            >
-              <SelectValue placeholder='选择变量' />
-            </SelectTrigger>
-            <SelectContent>
-              {variables.map((variable) => (
-                <SelectItem
-                  key={`${variable.source}:${variable.token}`}
-                  value={variable.token}
-                >
-                  {formatVariableLabel(variable)}（
-                  {formatVariableType(variable)}）
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
-      </div>
-      {!isLiteral && !matchedVariable && refToken ? (
-        <span className='text-destructive text-[11px]'>
-          当前引用的变量不可见，请重新选择
-        </span>
-      ) : null}
+      {isLiteral ? (
+        <Input
+          aria-label='目标固定值'
+          className='h-8 min-w-0 flex-1 text-xs'
+          disabled={disabled}
+          onChange={(event) =>
+            onChange({
+              kind: 'literal',
+              value: parseLiteralInput(event.target.value),
+            })
+          }
+          placeholder='输入对比值'
+          value={literalToInput(value.value)}
+        />
+      ) : (
+        <VariableSelectCombobox
+          disabled={disabled}
+          onChange={onChange}
+          placeholder='选择对比变量'
+          value={value}
+          variables={variables}
+        />
+      )}
     </div>
   )
 }
@@ -259,69 +311,76 @@ function VisualRuleEditor({
 
   return (
     <div className='space-y-2' data-testid='visual-condition-editor'>
-      <div className='flex items-center gap-2'>
-        <span className='text-muted-foreground text-xs'>条件关系</span>
-        <Select
-          disabled={disabled}
-          onValueChange={(value) =>
-            onChange({ ...rule, combinator: value as ConditionRule['combinator'] })
-          }
-          value={rule.combinator}
-        >
-          <SelectTrigger
-            aria-label='条件关系'
-            className='h-8 flex-1 text-xs'
+      {rule.conditions.length > 1 && (
+        <div className='flex items-center justify-between gap-2'>
+          <span className='text-xs text-muted-foreground'>多条件满足方式</span>
+          <ToggleGroup
+            disabled={disabled}
+            onValueChange={(value) => {
+              if (value === 'all' || value === 'any') {
+                onChange({ ...rule, combinator: value })
+              }
+            }}
+            size='sm'
+            type='single'
+            value={rule.combinator}
+            variant='outline'
           >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value='all'>满足全部条件（AND）</SelectItem>
-            <SelectItem value='any'>满足任一条件（OR）</SelectItem>
-          </SelectContent>
-        </Select>
-        <Button
-          disabled={disabled}
-          onClick={addCondition}
-          size='sm'
-          type='button'
-          variant='outline'
-        >
-          <Plus className='size-3.5' />
-          条件
-        </Button>
-      </div>
+            <ToggleGroupItem className='h-7 px-2 text-xs' value='all'>
+              满足全部
+            </ToggleGroupItem>
+            <ToggleGroupItem className='h-7 px-2 text-xs' value='any'>
+              满足任一
+            </ToggleGroupItem>
+          </ToggleGroup>
+        </div>
+      )}
 
       {rule.conditions.map((condition, index) => (
         <div
-          className='bg-muted/30 flex flex-col gap-2 rounded-md border p-2'
+          className='flex flex-col gap-1.5 rounded-md border bg-muted/20 p-2'
           key={index}
         >
-          <div className='flex items-center justify-between'>
-            <span className='text-muted-foreground text-[11px] font-medium'>
-              条件 {index + 1}
-            </span>
-            <Button
-              aria-label={`删除条件 ${index + 1}`}
-              disabled={disabled || rule.conditions.length <= 1}
-              onClick={() => removeCondition(index)}
-              size='icon'
-              type='button'
-              variant='ghost'
-            >
-              <Trash2 className='size-3.5' />
-            </Button>
+          <div className='flex items-center gap-1.5'>
+            <span className='shrink-0 text-xs text-muted-foreground'>当</span>
+            {condition.left.kind === 'literal' ? (
+              <div className='flex min-w-0 flex-1 items-center gap-1'>
+                <VariableSelectCombobox
+                  disabled={disabled}
+                  onChange={(left) =>
+                    updateCondition(index, { ...condition, left })
+                  }
+                  placeholder='选择上游数据'
+                  value={condition.left}
+                  variables={variables}
+                />
+              </div>
+            ) : (
+              <VariableSelectCombobox
+                disabled={disabled}
+                onChange={(left) =>
+                  updateCondition(index, { ...condition, left })
+                }
+                value={condition.left}
+                variables={variables}
+              />
+            )}
+            {rule.conditions.length > 1 && (
+              <Button
+                aria-label={`删除条件 ${index + 1}`}
+                className='size-7 shrink-0 text-muted-foreground hover:text-destructive'
+                disabled={disabled}
+                onClick={() => removeCondition(index)}
+                size='icon'
+                type='button'
+                variant='ghost'
+              >
+                <Trash2 className='size-3.5' />
+              </Button>
+            )}
           </div>
 
-          <OperandEditor
-            disabled={disabled}
-            label='左值'
-            onChange={(left) => updateCondition(index, { ...condition, left })}
-            value={condition.left}
-            variables={variables}
-          />
-
-          <div className='flex flex-col gap-1'>
-            <span className='text-muted-foreground text-[11px]'>比较符</span>
+          <div className='flex items-center gap-1.5'>
             <Select
               disabled={disabled}
               onValueChange={(nextOperator) => {
@@ -338,8 +397,8 @@ function VisualRuleEditor({
               value={condition.operator}
             >
               <SelectTrigger
-                aria-label={`条件 ${index + 1} 比较符`}
-                className='h-8 w-full text-xs'
+                aria-label={`条件 ${index + 1} 比较方式`}
+                className='h-8 w-[104px] shrink-0 text-xs'
               >
                 <SelectValue />
               </SelectTrigger>
@@ -351,21 +410,34 @@ function VisualRuleEditor({
                 ))}
               </SelectContent>
             </Select>
-          </div>
 
-          {!isUnaryOperator(condition.operator) ? (
-            <OperandEditor
-              disabled={disabled}
-              label='右值'
-              onChange={(right) =>
-                updateCondition(index, { ...condition, right })
-              }
-              value={condition.right ?? { kind: 'literal', value: '' }}
-              variables={variables}
-            />
-          ) : null}
+            {!isUnaryOperator(condition.operator) && (
+              <div className='min-w-0 flex-1'>
+                <TargetValueEditor
+                  disabled={disabled}
+                  onChange={(right) =>
+                    updateCondition(index, { ...condition, right })
+                  }
+                  value={condition.right ?? { kind: 'literal', value: '' }}
+                  variables={variables}
+                />
+              </div>
+            )}
+          </div>
         </div>
       ))}
+
+      <Button
+        className='h-7 w-fit px-2 text-xs text-muted-foreground'
+        disabled={disabled}
+        onClick={addCondition}
+        size='sm'
+        type='button'
+        variant='ghost'
+      >
+        <Plus className='size-3.5' />
+        再加一条规则
+      </Button>
     </div>
   )
 }
@@ -380,112 +452,6 @@ interface ConditionBranchesEditorProps {
   disabled?: boolean
 }
 
-function BranchRuleEditor({
-  branch,
-  variables,
-  disabled,
-  onRuleChange,
-}: {
-  branch: ConditionBranchConfig
-  variables: VisibleVariable[]
-  disabled?: boolean
-  onRuleChange: (rule: ConditionBranchConfig['rule']) => void
-}) {
-  const [advanced, setAdvanced] = useState(false)
-  const [text, setText] = useState(() => JSON.stringify(branch.rule, null, 2))
-  const [error, setError] = useState<string | null>(null)
-  const serialized = JSON.stringify(branch.rule, null, 2)
-
-  useEffect(() => {
-    // 规则从可视化模式变化时同步高级模式文本
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setText(serialized)
-    setError(null)
-  }, [serialized])
-
-  // Monaco 的 blur 监听只在挂载时绑定，通过 ref 读取最新文本与回调
-  const textRef = useRef(text)
-  const onRuleChangeRef = useRef(onRuleChange)
-
-  useEffect(() => {
-    textRef.current = text
-  }, [text])
-
-  useEffect(() => {
-    onRuleChangeRef.current = onRuleChange
-  }, [onRuleChange])
-
-  const validate = useCallback(() => {
-    try {
-      const parsed = JSON.parse(textRef.current) as unknown
-      const result = conditionRuleSchema.safeParse(parsed)
-      if (!result.success) {
-        setError(
-          result.error.issues
-            .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
-            .join('；')
-        )
-        return
-      }
-      setError(null)
-      onRuleChangeRef.current(result.data)
-    } catch (err) {
-      setError(
-        `JSON 解析失败：${err instanceof Error ? err.message : String(err)}`
-      )
-    }
-  }, [])
-
-  return (
-    <div className='space-y-2'>
-      <div className='flex items-center justify-between'>
-        <Label className='text-muted-foreground text-xs'>规则</Label>
-        <Button
-          className='text-muted-foreground h-6 px-2 text-[11px]'
-          onClick={() => setAdvanced((current) => !current)}
-          size='sm'
-          type='button'
-          variant='ghost'
-        >
-          {advanced ? (
-            <ChevronDown className='size-3.5' />
-          ) : (
-            <ChevronRight className='size-3.5' />
-          )}
-          高级 JSON
-        </Button>
-      </div>
-
-      {advanced ? (
-        <div className='space-y-1'>
-          <div className='overflow-hidden rounded-md border'>
-            <CodeEditor
-              height='180px'
-              language='json'
-              onChange={(value) => setText(value ?? '')}
-              onMount={(editor) => {
-                editor.onDidBlurEditorText(() => validate())
-              }}
-              options={
-                disabled ? DISABLED_RULE_EDITOR_OPTIONS : RULE_EDITOR_OPTIONS
-              }
-              value={text}
-            />
-          </div>
-          {error && <p className='text-destructive text-xs'>{error}</p>}
-        </div>
-      ) : (
-        <VisualRuleEditor
-          disabled={disabled}
-          onChange={onRuleChange}
-          rule={branch.rule}
-          variables={variables}
-        />
-      )}
-    </div>
-  )
-}
-
 export function ConditionBranchesEditor({
   branches,
   defaultBranchId,
@@ -493,7 +459,18 @@ export function ConditionBranchesEditor({
   disabled,
 }: ConditionBranchesEditorProps) {
   const selectedNodeId = useSelectedNodeId()
+  const { canvas, focusNode } = useWorkflowEditorStore()
   const variables = useVisibleVariables(selectedNodeId)
+
+  const getBranchTargetNode = (branchId: string) => {
+    if (!selectedNodeId) return null
+    const edge = canvas.edges.find(
+      (item) =>
+        item.source === selectedNodeId && item.sourceHandle === branchId
+    )
+    if (!edge) return null
+    return canvas.nodes.find((node) => node.id === edge.target) ?? null
+  }
 
   const addBranch = () => {
     const ids = new Set(branches.map((branch) => branch.id))
@@ -503,46 +480,80 @@ export function ConditionBranchesEditor({
       index += 1
       id = `branch_${index}`
     }
-    const baseRule: ConditionRule = branches[0]?.rule ?? {
+    const firstVar = variables[0]
+    const baseRule: ConditionRule = {
       combinator: 'all',
       conditions: [
         {
-          left: { kind: 'literal', value: '' },
-          operator: 'isEmpty',
+          left: firstVar
+            ? variableToValueExpr(firstVar)
+            : { kind: 'literal', value: '' },
+          operator: 'eq',
+          right: { kind: 'literal', value: '' },
         },
       ],
     }
-    onChange({
-      branches: [
-        ...branches,
-        { id, label: `分支 ${index}`, rule: baseRule },
-      ],
-    })
+
+    // 新分支插在默认分支之前，保持默认路径沉底
+    const defaultIdx = defaultBranchId
+      ? branches.findIndex((b) => b.id === defaultBranchId)
+      : -1
+    const nextBranch: ConditionBranchConfig = {
+      id,
+      label: `条件 ${branches.length}`,
+      rule: baseRule,
+    }
+    if (defaultIdx >= 0) {
+      const next = [...branches]
+      next.splice(defaultIdx, 0, nextBranch)
+      onChange({ branches: next })
+    } else {
+      onChange({ branches: [...branches, nextBranch] })
+    }
   }
 
-  const updateBranch = (index: number, patch: Partial<ConditionBranchConfig>) => {
+  const updateBranch = (
+    branchId: string,
+    patch: Partial<ConditionBranchConfig>
+  ) => {
     onChange({
-      branches: branches.map((branch, currentIndex) =>
-        currentIndex === index ? { ...branch, ...patch } : branch
+      branches: branches.map((branch) =>
+        branch.id === branchId ? { ...branch, ...patch } : branch
       ),
     })
   }
 
-  const removeBranch = (index: number) => {
-    const removed = branches[index]
-    const next = branches.filter((_, currentIndex) => currentIndex !== index)
+  const removeBranch = (branchId: string) => {
+    if (branches.length <= 1) return
+    const next = branches.filter((branch) => branch.id !== branchId)
     onChange({
       branches: next,
-      ...(removed && defaultBranchId === removed.id
-        ? { defaultBranchId: '' }
-        : {}),
+      ...(defaultBranchId === branchId ? { defaultBranchId: '' } : {}),
     })
   }
+
+  const moveBranch = (index: number, direction: -1 | 1) => {
+    const targetIndex = index + direction
+    if (targetIndex < 0 || targetIndex >= branches.length) return
+    const next = [...branches]
+    const [moved] = next.splice(index, 1)
+    next.splice(targetIndex, 0, moved)
+    onChange({ branches: next })
+  }
+
+  // 非默认分支按优先级排在前面，默认路径固定在最后
+  const orderedBranches = [
+    ...branches.filter((b) => b.id !== defaultBranchId),
+    ...branches.filter((b) => b.id === defaultBranchId),
+  ]
+  const nonDefaultCount = orderedBranches.filter(
+    (b) => b.id !== defaultBranchId
+  ).length
 
   return (
     <div className='flex flex-col gap-3'>
       <div className='flex items-center justify-between'>
-        <Label>条件分支（decisionCases / defaultCase）</Label>
+        <Label className='text-xs font-medium'>判断路径</Label>
         <Button
           disabled={disabled}
           onClick={addBranch}
@@ -550,31 +561,66 @@ export function ConditionBranchesEditor({
           type='button'
           variant='outline'
         >
-          <Plus className='size-4' />
-          添加分支
+          <Plus data-icon='inline-start' />
+          添加路径
         </Button>
       </div>
-      {branches.map((branch, index) => {
+
+      {orderedBranches.map((branch, orderIndex) => {
         const isDefault = defaultBranchId === branch.id
+        const targetNode = getBranchTargetNode(branch.id)
+        const rawIndex = branches.findIndex((b) => b.id === branch.id)
+
         return (
           <div
             className={cn(
-              'flex flex-col gap-2 rounded-md border p-3',
-              isDefault && 'border-primary/50'
+              'flex flex-col gap-2.5 rounded-md border p-3',
+              isDefault && 'border-dashed bg-muted/20'
             )}
+            data-testid={`condition-branch-${branch.id}`}
             key={branch.id}
           >
-            <div className='flex items-center gap-2'>
+            <div className='flex items-center gap-1.5'>
               <Input
+                aria-label='路径名称'
+                className='h-8 min-w-0 flex-1 text-xs font-medium'
                 disabled={disabled}
                 onChange={(event) =>
-                  updateBranch(index, { label: event.target.value })
+                  updateBranch(branch.id, { label: event.target.value })
                 }
-                placeholder='分支名称'
+                placeholder='路径名称'
                 value={branch.label}
               />
-              <Badge variant='outline'>{branch.id}</Badge>
+
+              {!isDefault && nonDefaultCount > 1 && (
+                <div className='flex shrink-0 items-center'>
+                  <Button
+                    aria-label='上移优先级'
+                    className='size-7 text-muted-foreground'
+                    disabled={disabled || orderIndex === 0}
+                    onClick={() => moveBranch(rawIndex, -1)}
+                    size='icon'
+                    type='button'
+                    variant='ghost'
+                  >
+                    <ArrowUp className='size-3.5' />
+                  </Button>
+                  <Button
+                    aria-label='下移优先级'
+                    className='size-7 text-muted-foreground'
+                    disabled={disabled || orderIndex >= nonDefaultCount - 1}
+                    onClick={() => moveBranch(rawIndex, 1)}
+                    size='icon'
+                    type='button'
+                    variant='ghost'
+                  >
+                    <ArrowDown className='size-3.5' />
+                  </Button>
+                </div>
+              )}
+
               <Button
+                className='h-7 shrink-0 px-2 text-[11px]'
                 disabled={disabled}
                 onClick={() =>
                   onChange({
@@ -583,26 +629,56 @@ export function ConditionBranchesEditor({
                 }
                 size='sm'
                 type='button'
-                variant={isDefault ? 'default' : 'outline'}
+                variant={isDefault ? 'secondary' : 'ghost'}
               >
-                {isDefault ? '默认分支' : '设为默认'}
+                {isDefault ? '默认路径' : '设为默认'}
               </Button>
+
               <Button
-                disabled={disabled}
-                onClick={() => removeBranch(index)}
+                aria-label={`删除路径 ${branch.label}`}
+                className='size-7 shrink-0 text-muted-foreground hover:text-destructive'
+                disabled={disabled || branches.length <= 1}
+                onClick={() => removeBranch(branch.id)}
                 size='icon'
                 type='button'
                 variant='ghost'
               >
-                <Trash2 className='size-4' />
+                <Trash2 className='size-3.5' />
               </Button>
             </div>
-            <BranchRuleEditor
-              branch={branch}
-              disabled={disabled}
-              onRuleChange={(rule) => updateBranch(index, { rule })}
-              variables={variables}
-            />
+
+            {isDefault ? (
+              <p className='text-xs text-muted-foreground'>
+                以上条件均不满足时，自动走此路径。
+              </p>
+            ) : (
+              <VisualRuleEditor
+                disabled={disabled}
+                onChange={(rule) => updateBranch(branch.id, { rule })}
+                rule={branch.rule}
+                variables={variables}
+              />
+            )}
+
+            {/* 实时下游去向 */}
+            <div className='flex items-center justify-between border-t pt-2 text-xs'>
+              <span className='text-muted-foreground'>连接去向</span>
+              {targetNode ? (
+                <button
+                  className='inline-flex items-center gap-1 font-medium text-foreground hover:underline'
+                  onClick={() => focusNode(targetNode.id)}
+                  type='button'
+                >
+                  <ArrowRight className='size-3 text-muted-foreground' />
+                  <span className='max-w-40 truncate'>{targetNode.label}</span>
+                </button>
+              ) : (
+                <span className='inline-flex items-center gap-1 text-amber-600 dark:text-amber-400'>
+                  <AlertCircle className='size-3' />
+                  未连接，请在画布连线
+                </span>
+              )}
+            </div>
           </div>
         )
       })}
