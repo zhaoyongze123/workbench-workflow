@@ -25,6 +25,35 @@ export default defineConfig({
       '@': path.resolve(__dirname, './src'),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+          if (id.includes('@xyflow/react') || id.includes('@xyflow/system')) {
+            return 'vendor-xyflow'
+          }
+          if (id.includes('recharts') || id.includes('d3-')) {
+            return 'vendor-charts'
+          }
+          if (id.includes('@tanstack/')) {
+            return 'vendor-tanstack'
+          }
+          if (id.includes('@radix-ui/')) {
+            return 'vendor-radix'
+          }
+          if (
+            id.includes('/react/') ||
+            id.includes('/react-dom/') ||
+            id.includes('/scheduler/')
+          ) {
+            return 'vendor-react'
+          }
+          return undefined
+        },
+      },
+    },
+  },
   server: {
     host: '0.0.0.0',
     port: 3000,

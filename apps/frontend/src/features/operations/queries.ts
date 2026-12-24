@@ -9,13 +9,14 @@ import {
   listWorkflows,
 } from '@/features/workflows/api/workflows-api'
 import {
+  getCapabilityCompatibility,
   getDashboard,
   getRunEvents,
   listCapabilities,
   listGlobalRuns,
   listHumanTasks,
-  listShares,
   listTriggers,
+  listWorkflowCapabilities,
   type GlobalRunFilters,
 } from './api'
 import { isActiveRunStatus } from './run-status'
@@ -32,7 +33,10 @@ export const queryKeys = {
   humanTasks: (status: 'pending' | 'all') => ['human-tasks', status] as const,
   humanTasksRoot: ['human-tasks'] as const,
   capabilities: ['capabilities'] as const,
-  shares: ['shares'] as const,
+  workflowCapabilities: (workflowId: string) =>
+    ['capabilities', 'workflow', workflowId] as const,
+  capabilityCompatibility: (capabilityId: string, publishedVersion: number | null) =>
+    ['capabilities', 'compatibility', capabilityId, publishedVersion] as const,
   triggers: (workflowId?: string) => ['triggers', workflowId ?? 'all'] as const,
 }
 
@@ -91,33 +95,50 @@ export function useGlobalRunsQuery(filters: GlobalRunFilters) {
   })
 }
 
-export function useRunDetailQuery(runId: string | null) {
+export function useRunDetailQuery(
+  runId: string | null,
+  options?: { pollingEnabled?: boolean | (() => boolean) }
+) {
   return useQuery({
     queryKey: queryKeys.run(runId ?? ''),
     queryFn: () => getWorkflowRun(runId!),
     enabled: Boolean(runId),
     refetchInterval: (query) => {
+      const polling = options?.pollingEnabled
+      if (polling === false || (typeof polling === 'function' && !polling())) {
+        return false
+      }
       const status = query.state.data?.status
       return status && isActiveRunStatus(status) ? 2_500 : false
     },
   })
 }
 
-export function useRunEventsQuery(runId: string | null, active?: boolean) {
+export function useRunEventsQuery(
+  runId: string | null,
+  active?: boolean,
+  options?: { enabled?: boolean }
+) {
+  const enabled = Boolean(runId) && (options?.enabled ?? true)
   return useQuery({
     queryKey: queryKeys.runEvents(runId ?? ''),
     queryFn: () => getRunEvents(runId!),
-    enabled: Boolean(runId),
-    refetchInterval: active ? 2_500 : false,
+    enabled,
+    refetchInterval: enabled && active ? 2_500 : false,
   })
 }
 
-export function useHumanTasksQuery(status: 'pending' | 'all' = 'pending') {
+export function useHumanTasksQuery(
+  status: 'pending' | 'all' = 'pending',
+  options?: { enabled?: boolean }
+) {
+  const enabled = options?.enabled ?? true
   return useQuery({
     queryKey: queryKeys.humanTasks(status),
     queryFn: () => listHumanTasks(status),
+    enabled,
     staleTime: 5_000,
-    refetchInterval: status === 'pending' ? 6_000 : false,
+    refetchInterval: enabled && status === 'pending' ? 6_000 : false,
   })
 }
 
@@ -129,11 +150,27 @@ export function useCapabilitiesQuery() {
   })
 }
 
-export function useSharesQuery() {
+export function useWorkflowCapabilitiesQuery(workflowId: string | null) {
   return useQuery({
-    queryKey: queryKeys.shares,
-    queryFn: listShares,
-    staleTime: 15_000,
+    queryKey: queryKeys.workflowCapabilities(workflowId ?? ''),
+    queryFn: () => listWorkflowCapabilities(workflowId!),
+    enabled: Boolean(workflowId),
+    staleTime: 10_000,
+  })
+}
+
+export function useCapabilityCompatibilityQuery(
+  capabilityId: string | null,
+  publishedVersion: number | null
+) {
+  return useQuery({
+    queryKey: queryKeys.capabilityCompatibility(
+      capabilityId ?? '',
+      publishedVersion
+    ),
+    queryFn: () => getCapabilityCompatibility(capabilityId!),
+    enabled: Boolean(capabilityId),
+    staleTime: 10_000,
   })
 }
 

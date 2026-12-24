@@ -5,7 +5,14 @@ import { invalidateRunData, queryKeys } from './queries'
 
 export type RunStreamConnectionState = 'idle' | 'connecting' | 'live' | 'fallback'
 
-const TERMINAL_STATUSES = new Set(['COMPLETED', 'FAILED', 'TERMINATED'])
+const TERMINAL_STATUSES = new Set([
+  'COMPLETED',
+  'FAILED',
+  'TERMINATED',
+  'TIMED_OUT',
+  'CANCELLED',
+  'CANCELED',
+])
 
 interface UseRunStreamOptions {
   enabled?: boolean

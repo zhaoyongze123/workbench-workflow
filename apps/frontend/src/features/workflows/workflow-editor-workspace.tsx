@@ -14,10 +14,12 @@ import {
 import {
   invalidateRunData,
   invalidateWorkflowData,
+  queryKeys,
 } from '@/features/operations/queries'
 import { useRunStream } from '@/features/operations/use-run-stream'
 import * as api from './api/workflows-api'
 import { WorkflowCanvas } from './components/workflow-canvas'
+import { downloadWorkflowJson } from './lib/download-workflow-json'
 import { NodeConfigPanel, type NodeConfigPanelTab } from './node-config-panel'
 import {
   useWorkflowEditorStore,
@@ -105,6 +107,7 @@ export function WorkflowEditorWorkspace({
   const [autoSaveStatus, setAutoSaveStatus] = useState<AutoSaveStatus>('idle')
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null)
   const [publishing, setPublishing] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
   const [activeRunId, setActiveRunId] = useState<string | null>(null)
   const [validationResult, setValidationResult] =
@@ -269,6 +272,9 @@ export function WorkflowEditorWorkspace({
       }))
       setValidationOpen(false)
       void invalidateWorkflowData(queryClient)
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.workflowCapabilities(workflow.id),
+      })
       toast.success(`已发布 v${result.version}，正式运行将使用该稳定版本`)
     } catch (error) {
       toast.error(`发布失败：${formatError(error)}`)
@@ -299,6 +305,61 @@ export function WorkflowEditorWorkspace({
     markSaved()
     setLastSavedAt(formatClockTime(saved.updatedAt))
     void invalidateWorkflowData(queryClient)
+  }
+
+  const handleExportWorkflow = async () => {
+    setExporting(true)
+    try {
+      if (dirty) {
+        const saved = await persistDraft({ silent: true })
+        if (!saved) {
+          toast.error('导出前自动保存失败，请先手动保存草稿')
+          return
+        }
+      }
+      const exported = await api.exportWorkflowDefinition(workflow.id)
+      downloadWorkflowJson(exported, workflow.name)
+      toast.success('已导出工作流定义 JSON')
+    } catch (error) {
+      toast.error(`导出失败：${formatError(error)}`)
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const handleDuplicateWorkflow = async () => {
+    setExporting(true)
+    try {
+      if (dirty) {
+        await persistDraft({ silent: true })
+      }
+      const exported = await api.exportWorkflowDefinition(workflow.id)
+      const imported = await api.importWorkflowDefinition({
+        name: `${workflow.name}（副本）`,
+        definition: exported,
+      })
+      await invalidateWorkflowData(queryClient)
+      toast.success(`已复制工作流「${imported.workflow.name}」`)
+      await navigate({
+        to: '/workflows/$workflowId',
+        params: { workflowId: imported.workflow.id },
+      })
+    } catch (error) {
+      toast.error(`复制失败：${formatError(error)}`)
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const handleDeleteWorkflow = async () => {
+    try {
+      await api.deleteWorkflow(workflow.id)
+      await invalidateWorkflowData(queryClient)
+      toast.success(`已删除工作流「${workflow.name}」`)
+      await navigate({ to: '/workflows' })
+    } catch (error) {
+      toast.error(`删除失败：${formatError(error)}`)
+    }
   }
 
   const handleRun = async (input: Record<string, JsonValue>) => {
@@ -426,10 +487,14 @@ export function WorkflowEditorWorkspace({
       <ReactFlowProvider>
         <WorkflowToolbar
           autoSaveStatus={autoSaveStatus}
+          isExporting={exporting}
           isPublishing={publishing}
           isSaving={saving}
           lastSavedAt={lastSavedAt}
           onBackToList={() => void navigate({ to: '/workflows' })}
+          onDelete={() => void handleDeleteWorkflow()}
+          onDuplicate={() => void handleDuplicateWorkflow()}
+          onExport={() => void handleExportWorkflow()}
           onOpenPanel={() => setMobilePanelOpen(true)}
           onPublish={() => void handlePublish()}
           onRun={handleRun}

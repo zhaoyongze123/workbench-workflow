@@ -38,22 +38,32 @@ function collectNodeReferenceValues(config: BusinessNodeConfig | undefined): unk
     case 'agent':
       return [config.instruction, config.inputs ?? {}]
     case 'condition':
-      return config.branches
-        .filter((branch) => branch.id !== config.defaultBranchId)
-        .map((branch) => branch.rule)
+      return [
+        ...config.branches
+          .filter((branch) => branch.id !== config.defaultBranchId)
+          .map((branch) => branch.rule),
+        ...config.branches.flatMap((branch) =>
+          (branch.outputMappings ?? []).map((item) => item.value)
+        ),
+      ]
     case 'loop':
-      return config.mode === 'collection'
-        ? [config.collection ?? '']
-        : [config.condition ?? '']
+      return [
+        ...(config.mode === 'collection'
+          ? [config.collection ?? '']
+          : [config.condition ?? '', config.exitCondition ?? null]),
+        ...(config.variables ?? []).map((item) => item.initialValue),
+        ...(config.outputMappings ?? []).map((item) => item.value),
+      ]
     case 'supervisor':
       return [config.goal]
     case 'human':
       return [config.description ?? '']
     case 'end':
       return config.outputs.map((item) => item.value)
+    case 'join':
+      return (config.outputMappings ?? []).map((item) => item.value)
     case 'start':
     case 'parallel':
-    case 'join':
       return []
   }
 }
@@ -85,7 +95,9 @@ export function computeNodeDataFlowSummary(
         label:
           variable.source === 'workflowInput'
             ? '启动输入'
-            : variable.nodeLabel || variable.nodeId || '上游步骤',
+            : variable.source === 'loopVariable'
+              ? `${variable.nodeLabel || variable.nodeId || '循环'}（跨轮变量）`
+              : variable.nodeLabel || variable.nodeId || '上游步骤',
         variableCount: 1,
       })
     }
@@ -93,13 +105,17 @@ export function computeNodeDataFlowSummary(
 
   const currentConfig = business.nodes[nodeId]
   const allowedTokens = vars.map((item) => item.token)
-  const invalidReferences =
-    currentConfig?.kind === 'loop' && currentConfig.mode === 'condition'
-      ? []
-      : findInvalidReferences(
-          collectNodeReferenceValues(currentConfig),
-          allowedTokens
-        )
+  // Loop、Join 与 Condition 的输出映射分别引用循环体内或汇入分支输出，由校验器按作用域校验
+  const skipFlatReferenceCheck =
+    currentConfig?.kind === 'loop' ||
+    currentConfig?.kind === 'join' ||
+    currentConfig?.kind === 'condition'
+  const invalidReferences = skipFlatReferenceCheck
+    ? []
+    : findInvalidReferences(
+        collectNodeReferenceValues(currentConfig),
+        allowedTokens
+      )
 
   // 查找哪些下游节点引用了当前节点输出（或开始节点的 workflowInput）
   const currentNode = canvas.nodes.find((node) => node.id === nodeId)
@@ -119,11 +135,14 @@ export function computeNodeDataFlowSummary(
         !isStart &&
         (ref.kind === 'nodeOutput' ||
           ref.kind === 'loopItem' ||
-          ref.kind === 'loopIndex') &&
+          ref.kind === 'loopIndex' ||
+          ref.kind === 'loopVariable') &&
         ref.nodeId === nodeId
       ) {
         if (ref.kind === 'loopIndex') {
           matchedFields.add('轮次')
+        } else if (ref.kind === 'loopVariable') {
+          matchedFields.add(`跨轮变量.${ref.path.join('.')}`)
         } else if (ref.kind === 'loopItem') {
           matchedFields.add(
             ref.path.length > 0 ? `当前项.${ref.path.join('.')}` : '当前项'

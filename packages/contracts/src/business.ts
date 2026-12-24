@@ -5,10 +5,11 @@ import {
   entityIdSchema,
   jsonValueSchema,
   schemaFieldSchema,
+  schemaFieldTypeSchema,
   type JsonValue,
   type SchemaField,
 } from './schema.js';
-import { conditionRuleSchema, type ConditionRule } from './refs.js';
+import { conditionRuleSchema } from './refs.js';
 
 // ---------------------------------------------------------------------------
 // Workbench 业务配置：仅保存产品差异所需的配置，不重复 Conductor 通用流程语义。
@@ -61,11 +62,24 @@ export const agentNodeConfigSchema = z
   })
   .strict();
 
+export const nodeOutputMappingSchema = z
+  .object({
+    name: z.string().regex(FIELD_NAME_PATTERN, '输出字段名不能包含点、空白、@ 或花括号'),
+    label: z.string().max(80).optional(),
+    type: schemaFieldTypeSchema.optional(),
+    /** 来源值或变量表达式，例如 ${agent_a.output.summary} */
+    value: templateValueSchema,
+  })
+  .strict();
+export type NodeOutputMapping = z.infer<typeof nodeOutputMappingSchema>;
+
 export const conditionBranchSchema = z
   .object({
     id: entityIdSchema,
     label: z.string().min(1).max(120),
     rule: conditionRuleSchema,
+    /** 分支结果归一化映射：将该分支产出的字段统一写入条件节点输出，供汇合后下游引用 */
+    outputMappings: z.array(nodeOutputMappingSchema).optional(),
   })
   .strict();
 export type ConditionBranchConfig = z.infer<typeof conditionBranchSchema>;
@@ -76,6 +90,8 @@ export const conditionNodeConfigSchema = z
     branches: z.array(conditionBranchSchema).min(1),
     /** 未匹配任何分支时的默认路径；画布上无 default 分支时可省略 */
     defaultBranchId: entityIdSchema.optional(),
+    /** 汇合后统一对外暴露的归一化输出声明 */
+    outputSchema: z.array(schemaFieldSchema).optional(),
   })
   .strict();
 
@@ -90,10 +106,28 @@ export const joinNodeConfigSchema = z
     kind: z.literal(JOIN_NODE_CONFIG_KIND),
     /** 业务汇合规则：等待全部分支，或任一分支满足后继续（由编译层转换为原生 joinMode） */
     waitFor: z.enum(['all', 'any']).optional(),
+    /** 汇聚输出映射：将各并行分支结果显式映射为 Join 输出字段，供下游节点引用 */
+    outputMappings: z.array(nodeOutputMappingSchema).optional(),
     /** 汇聚后可被后续节点引用的声明输出 */
     outputSchema: z.array(schemaFieldSchema).optional(),
   })
   .strict();
+
+export const loopVariableConfigSchema = z
+  .object({
+    name: z.string().regex(FIELD_NAME_PATTERN, '变量名不能包含点、空白、@ 或花括号'),
+    label: z.string().max(80).optional(),
+    type: schemaFieldTypeSchema,
+    /** 进入第 1 轮前的初始值（支持字面量或上游可见变量表达式） */
+    initialValue: templateValueSchema.optional(),
+    /** 每轮结束后的更新来源（支持引用循环体内节点输出或循环变量） */
+    updateValue: templateValueSchema.optional(),
+  })
+  .strict();
+export type LoopVariableConfig = z.infer<typeof loopVariableConfigSchema>;
+
+export const loopOutputMappingSchema = nodeOutputMappingSchema;
+export type LoopOutputMapping = NodeOutputMapping;
 
 export const loopNodeConfigSchema = z
   .object({
@@ -101,8 +135,16 @@ export const loopNodeConfigSchema = z
     mode: z.enum(['condition', 'collection']),
     /** 集合遍历输入，必须是原生表达式或模板值（如 ${workflow.input.items} 或节点输出字段） */
     collection: z.string().min(1).optional(),
-    /** 退出条件（Conductor loopCondition 语义的 JavaScript 表达式） */
+    /** 兼容旧版：继续循环条件（Conductor loopCondition 语义的 JavaScript 表达式） */
     condition: z.string().min(1).optional(),
+    /** 结构化退出条件：满足即退出循环并进入下游（编译为 Conductor 原生 INLINE + DO_WHILE） */
+    exitCondition: conditionRuleSchema.optional(),
+    /** 条件循环达到最大次数仍未满足退出条件时的处理策略：默认 fail（终止并标记失败） */
+    onMaxIterationsExceeded: z.enum(['fail', 'continue']).optional(),
+    /** 跨轮次传递变量：初始值 + 每轮更新来源（编译为 Conductor 原生 SET_VARIABLE + workflow.variables） */
+    variables: z.array(loopVariableConfigSchema).optional(),
+    /** 将最后一轮有效结果映射为循环节点输出，供下游节点引用 */
+    outputMappings: z.array(loopOutputMappingSchema).optional(),
     /** 产品要求的次数边界，编译时与 loopCondition 合并 */
     maxIterations: z.number().int().min(1).max(1000),
     outputSchema: z.array(schemaFieldSchema).optional(),
@@ -119,13 +161,20 @@ export const supervisorNodeConfigSchema = z
   })
   .strict();
 
+export const humanNodeModeSchema = z.enum(['approval', 'input', 'action']);
+export type HumanNodeMode = z.infer<typeof humanNodeModeSchema>;
+
 export const humanNodeConfigSchema = z
   .object({
     kind: z.literal(HUMAN_NODE_CONFIG_KIND),
+    /** 业务用途：approval（审批确认）| input（信息补充）| action（人工处理） */
+    mode: humanNodeModeSchema.optional(),
     title: z.string().min(1),
     description: z.string().optional(),
-    /** 业务层授权处理角色/人员，Conductor 原生 HUMAN 任务不承载分配语义 */
-    assigneeRoles: z.array(z.string().min(1)).min(1),
+    /** 业务层授权处理角色，Conductor 原生 HUMAN 任务不承载分配语义 */
+    assigneeRoles: z.array(z.string().min(1)),
+    /** 指定处理人员标识（Workbench 用户 ID / 账号） */
+    assigneeUsers: z.array(z.string().min(1)).optional(),
     outputSchema: z.array(schemaFieldSchema).optional(),
   })
   .strict();

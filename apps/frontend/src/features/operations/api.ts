@@ -18,7 +18,6 @@ export interface DashboardSummary {
   humanTasks: { pending: number }
   triggers: { total: number; enabled: number }
   capabilities: { total: number; enabled: number }
-  shares: { total: number; active: number }
   dailyRuns: Array<{ date: string; count: number }>
   recentRuns: Array<{
     runId: string
@@ -236,19 +235,7 @@ export function listTriggerRecords(
   )
 }
 
-export interface ShareView {
-  id: string
-  workflowId: string
-  workflowName: string | null
-  name: string
-  version: number
-  token: string
-  enabled: boolean
-  triggerCount: number
-  createdAt: string
-}
-
-export interface ShareManifest {
+export interface CapabilityManifest {
   inputSchema: Array<{ name: string; type: string; required?: boolean }>
   outputs: Array<{ name: string }>
 }
@@ -261,7 +248,7 @@ export interface CapabilityView {
   name: string
   version: number
   enabled: boolean
-  manifest: ShareManifest
+  manifest: CapabilityManifest
   createdAt: string
   updatedAt: string
 }
@@ -276,61 +263,16 @@ export interface CapabilityCompatibilityView {
   differences: string[]
 }
 
-export function listShares(): Promise<ShareView[]> {
-  return apiRequest<ShareView[]>('/api/shares')
-}
-
-export function createShare(
-  workflowId: string,
-  payload: { name?: string }
-): Promise<ShareView> {
-  return apiRequest<ShareView>(`/api/workflows/${workflowId}/shares`, {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
-}
-
-export function revokeShare(shareId: string): Promise<ShareView> {
-  return apiRequest<ShareView>(`/api/shares/${shareId}`, { method: 'DELETE' })
-}
-
-export function getShareByToken(token: string): Promise<{
-  id: string
-  name: string
-  workflowName: string
-  version: number
-  enabled: boolean
-  triggerCount: number
-  manifest: ShareManifest
-  createdAt: string
-}> {
-  return apiRequest(`/api/shares/token/${encodeURIComponent(token)}`)
-}
-
-export function importShare(
-  token: string,
-  payload: { name?: string }
-): Promise<{
-  workflow: { id: string; name: string; enabled: boolean }
-  triggers: Array<{
-    id: string
-    name: string
-    type: string
-    enabled: boolean
-  }>
-  validation: {
-    valid: boolean
-    issues: Array<{ severity: string; code: string; message: string }>
-  }
-}> {
-  return apiRequest(`/api/shares/token/${encodeURIComponent(token)}/import`, {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
-}
-
 export function listCapabilities(): Promise<CapabilityView[]> {
   return apiRequest<CapabilityView[]>('/api/capabilities')
+}
+
+export function listWorkflowCapabilities(
+  workflowId: string
+): Promise<CapabilityView[]> {
+  return apiRequest<CapabilityView[]>(
+    `/api/workflows/${workflowId}/capabilities`
+  )
 }
 
 export function openCapability(
@@ -371,4 +313,19 @@ export function upgradeCapability(
     `/api/capabilities/${capabilityId}/upgrade`,
     { method: 'POST' }
   )
+}
+
+export function invokeCapability(
+  key: string,
+  input: Record<string, unknown>
+): Promise<{
+  runId: string
+  workflowId: string
+  workflowVersion: number
+  conductorWorkflowId: string
+}> {
+  return apiRequest(`/api/open/capabilities/${encodeURIComponent(key)}/invoke`, {
+    method: 'POST',
+    body: JSON.stringify({ input }),
+  })
 }

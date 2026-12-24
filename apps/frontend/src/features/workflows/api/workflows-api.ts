@@ -4,6 +4,9 @@ import type {
   EditorCanvasDocument,
   JsonValue,
   WorkbenchBusinessConfig,
+  WorkflowExportDocument,
+  WorkflowImportPayload,
+  WorkflowImportWarning,
 } from '@workbench-workflow/contracts'
 import { ApiError, apiRequest } from '@/lib/api-client'
 
@@ -143,8 +146,35 @@ export function getWorkflow(id: string): Promise<WorkflowDraftResponse> {
   return request<WorkflowDraftResponse>(`/api/workflows/${id}`)
 }
 
+export interface WorkflowImportResponse {
+  workflow: WorkflowDraftResponse
+  triggers: Array<{
+    id: string
+    name: string
+    type: 'manual' | 'schedule' | 'webhook'
+    enabled: boolean
+  }>
+  warnings: WorkflowImportWarning[]
+  validation: WorkflowValidationResponse
+}
+
 export function deleteWorkflow(id: string): Promise<void> {
   return request<void>(`/api/workflows/${id}`, { method: 'DELETE' })
+}
+
+export function exportWorkflowDefinition(
+  id: string
+): Promise<WorkflowExportDocument> {
+  return request<WorkflowExportDocument>(`/api/workflows/${id}/export`)
+}
+
+export function importWorkflowDefinition(
+  payload: WorkflowImportPayload
+): Promise<WorkflowImportResponse> {
+  return request<WorkflowImportResponse>('/api/workflows/import', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
 }
 
 export async function listAgents(): Promise<WorkbenchAgentSummary[]> {

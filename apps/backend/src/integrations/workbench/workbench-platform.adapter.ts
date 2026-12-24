@@ -5,6 +5,7 @@ import {
   buildAgentUserMessage,
   parseAgentOutputText,
 } from './agent-message.js';
+import { WorkbenchSdkBridge } from './workbench-sdk.bridge.js';
 import {
   UnsupportedCapabilityError,
   type AgentExecutionHandle,
@@ -37,9 +38,12 @@ interface PlatformExecutionState {
   runId: string;
   conversationId: string;
   resultUrl: URL;
+  createdAt: number;
 }
 
 const ACTIVE_STATUSES = new Set(['queued', 'streaming', 'recovering', 'paused']);
+const MAX_EXECUTION_ENTRIES = 1000;
+const EXECUTION_TTL_MS = 30 * 60 * 1000;
 
 /**
  * Workbench 平台入口 A 适配器：
@@ -51,7 +55,15 @@ const ACTIVE_STATUSES = new Set(['queued', 'streaming', 'recovering', 'paused'])
 export class WorkbenchPlatformAdapter implements WorkbenchPort {
   private readonly executions = new Map<string, PlatformExecutionState>();
 
-  constructor(private readonly config: ConfigService) {}
+  constructor(
+    private readonly config: ConfigService,
+    private readonly sdkBridge: WorkbenchSdkBridge,
+  ) {}
+
+  private get requestTimeoutMs(): number {
+    const raw = Number(this.config.get<string>('WORKBENCH_TIMEOUT_MS') ?? '30000');
+    return Number.isFinite(raw) && raw > 0 ? raw : 30000;
+  }
 
   private get origin(): string {
     const raw = (this.config.get<string>('WORKBENCH_ORIGIN') ?? '').trim();
@@ -61,12 +73,21 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     return new URL(raw).origin;
   }
 
-  private get accessToken(): string {
-    const token = (this.config.get<string>('WORKBENCH_ACCESS_TOKEN') ?? '').trim();
-    if (!token) {
-      throw new Error('未配置 WORKBENCH_ACCESS_TOKEN，无法调用 Workbench 平台 Agent');
+  private resolveAccessToken(): Promise<string> {
+    return this.sdkBridge.getAppAccessToken(['agents.invoke']);
+  }
+
+  private pruneExecutions(now: number): void {
+    for (const [id, entry] of this.executions.entries()) {
+      if (now - entry.createdAt > EXECUTION_TTL_MS) {
+        this.executions.delete(id);
+      }
     }
-    return token;
+    while (this.executions.size >= MAX_EXECUTION_ENTRIES) {
+      const oldestKey = this.executions.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.executions.delete(oldestKey);
+    }
   }
 
   listAgents(): Promise<AgentSummary[]> {
@@ -83,31 +104,40 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
 
   async executeAgent(request: AgentExecutionRequest): Promise<AgentExecutionHandle> {
     const origin = this.origin;
-    const token = this.accessToken;
+    const token = await this.resolveAccessToken();
     const url = new URL(
       `/basilcraw/api/application/v1/agents/${encodeURIComponent(request.agentId)}/chat`,
       origin,
     );
+    const requestId = request.idempotencyKey?.trim() || randomUUID();
     const response = await fetch(url, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
+        'Idempotency-Key': requestId,
       },
       body: JSON.stringify({
         message: buildAgentUserMessage(request),
-        requestId: randomUUID(),
+        requestId,
+        ...(request.session === 'run' && request.sessionId
+          ? { conversationId: request.sessionId }
+          : {}),
       }),
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
     });
     const accepted = await this.parseEnvelope<WorkbenchAcceptedVO>(response);
     const resultUrl = new URL(accepted.resultUrl, origin);
     if (resultUrl.origin !== origin) {
       throw new Error(`Workbench resultUrl 与源站不同源: ${resultUrl.origin}`);
     }
+    const now = Date.now();
+    this.pruneExecutions(now);
     this.executions.set(accepted.runId, {
       runId: accepted.runId,
       conversationId: accepted.conversationId,
       resultUrl,
+      createdAt: now,
     });
     return { executionId: accepted.runId, sessionId: accepted.conversationId };
   }
@@ -121,12 +151,15 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
         error: `未找到 Workbench 执行记录: ${executionId}`,
       };
     }
+    const token = await this.resolveAccessToken();
     const response = await fetch(state.resultUrl, {
-      headers: { Authorization: `Bearer ${this.accessToken}` },
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
     });
     const result = await this.parseEnvelope<WorkbenchResultVO>(response);
 
     if (result.status === 'completed') {
+      this.executions.delete(executionId);
       return {
         executionId,
         status: 'succeeded',
@@ -134,6 +167,7 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
       };
     }
     if (result.status === 'failed') {
+      this.executions.delete(executionId);
       return {
         executionId,
         status: 'failed',
@@ -141,6 +175,7 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
       };
     }
     if (result.status === 'cancelled') {
+      this.executions.delete(executionId);
       return {
         executionId,
         status: 'cancelled',
@@ -148,6 +183,7 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
       };
     }
     if (result.status === 'waiting_human' || result.interactionRequired) {
+      this.executions.delete(executionId);
       return {
         executionId,
         status: 'failed',
@@ -157,6 +193,7 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     if (ACTIVE_STATUSES.has(result.status)) {
       return { executionId, status: 'running' };
     }
+    this.executions.delete(executionId);
     return {
       executionId,
       status: 'failed',

@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowDown,
   ArrowRight,
   ArrowUp,
@@ -16,9 +17,16 @@ import {
   type ConditionRule,
   type ComparisonOperator,
   type JsonValue,
+  type NodeOutputMapping,
   type ValueExpr,
   type VisibleVariable,
 } from '@workbench-workflow/contracts'
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from '@/components/ui/accordion'
 import { Button } from '@/components/ui/button'
 import {
   Command,
@@ -49,6 +57,7 @@ import {
   formatVariableType,
 } from '../components/variable-picker'
 import {
+  useConditionBranchVariables,
   useSelectedNodeId,
   useVisibleVariables,
   useWorkflowEditorStore,
@@ -72,11 +81,22 @@ const OPERATOR_OPTIONS: Array<{
   { value: 'notIn', label: '不属于' },
 ]
 
+const OUTPUT_TYPES: Array<{
+  value: NonNullable<NodeOutputMapping['type']>
+  label: string
+}> = [
+  { value: 'string', label: '文本' },
+  { value: 'number', label: '数字' },
+  { value: 'boolean', label: '是/否' },
+  { value: 'object', label: '对象' },
+  { value: 'array', label: '列表' },
+]
+
 function isUnaryOperator(operator: ComparisonOperator): boolean {
   return operator === 'isEmpty' || operator === 'isNotEmpty'
 }
 
-function variableToValueExpr(variable: VisibleVariable): ValueExpr {
+export function variableToValueExpr(variable: VisibleVariable): ValueExpr {
   switch (variable.source) {
     case 'workflowInput':
       return { kind: 'workflowInput', path: variable.path }
@@ -85,6 +105,13 @@ function variableToValueExpr(variable: VisibleVariable): ValueExpr {
         kind: 'nodeOutput',
         nodeId: variable.nodeId || '',
         path: variable.path,
+      }
+    case 'loopVariable':
+      return {
+        kind: 'loopVariable',
+        loopNodeId: variable.nodeId || '',
+        name: variable.path[0] || '',
+        ...(variable.path.length > 1 ? { path: variable.path.slice(1) } : {}),
       }
     case 'loopItem':
       return {
@@ -112,7 +139,7 @@ function parseLiteralInput(text: string): JsonValue {
   }
 }
 
-function VariableSelectCombobox({
+export function VariableSelectCombobox({
   value,
   variables,
   disabled,
@@ -137,7 +164,10 @@ function VariableSelectCombobox({
           className={cn(
             'h-8 min-w-0 flex-1 justify-between px-2.5 text-xs font-normal',
             !matched && 'text-muted-foreground',
-            value.kind !== 'literal' && !matched && refToken && 'border-destructive text-destructive'
+            value.kind !== 'literal' &&
+              !matched &&
+              refToken &&
+              'border-destructive text-destructive'
           )}
           disabled={disabled}
           role='combobox'
@@ -148,7 +178,7 @@ function VariableSelectCombobox({
             {matched
               ? formatVariableLabel(matched)
               : refToken
-                ? '上游字段已失效，请重选'
+                ? '引用字段已失效，请重选'
                 : placeholder}
           </span>
           <ChevronsUpDown className='ml-1 size-3.5 shrink-0 opacity-50' />
@@ -156,11 +186,11 @@ function VariableSelectCombobox({
       </PopoverTrigger>
       <PopoverContent align='start' className='w-72 p-0'>
         <Command>
-          <CommandInput className='h-8 text-xs' placeholder='搜索上游字段…' />
+          <CommandInput className='h-8 text-xs' placeholder='搜索可用字段…' />
           <CommandList>
             <CommandEmpty className='py-4 text-center text-xs text-muted-foreground'>
               {variables.length === 0
-                ? '暂无可用的上游字段，请先连接上游步骤'
+                ? '暂无可用字段，请先连接前置步骤'
                 : '未找到匹配字段'}
             </CommandEmpty>
             <CommandGroup>
@@ -171,7 +201,90 @@ function VariableSelectCombobox({
                     onChange(variableToValueExpr(variable))
                     setOpen(false)
                   }}
-                  value={`${formatVariableLabel(variable)} ${variable.path}`}
+                  value={`${formatVariableLabel(variable)} ${variable.path.join('.')}`}
+                >
+                  <Check
+                    className={cn(
+                      'size-3.5 shrink-0',
+                      matched?.token === variable.token
+                        ? 'opacity-100'
+                        : 'opacity-0'
+                    )}
+                  />
+                  <span className='min-w-0 flex-1 truncate text-xs'>
+                    {formatVariableLabel(variable)}
+                  </span>
+                  <span className='shrink-0 text-[11px] text-muted-foreground'>
+                    {formatVariableType(variable)}
+                  </span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+function TokenSelectCombobox({
+  token,
+  variables,
+  disabled,
+  placeholder = '选择来源字段',
+  onChange,
+}: {
+  token: string
+  variables: VisibleVariable[]
+  disabled?: boolean
+  placeholder?: string
+  onChange: (nextToken: string, picked: VisibleVariable) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const matched = variables.find((item) => item.token === token)
+
+  return (
+    <Popover onOpenChange={setOpen} open={open}>
+      <PopoverTrigger asChild>
+        <Button
+          aria-expanded={open}
+          className={cn(
+            'h-8 w-full justify-between px-2.5 text-xs font-normal',
+            !matched && 'text-muted-foreground'
+          )}
+          disabled={disabled}
+          role='combobox'
+          type='button'
+          variant='outline'
+        >
+          <span className='truncate'>
+            {matched
+              ? formatVariableLabel(matched)
+              : token
+                ? token
+                : placeholder}
+          </span>
+          <ChevronsUpDown className='ml-1 size-3.5 shrink-0 opacity-50' />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align='start' className='w-72 p-0'>
+        <Command>
+          <CommandInput className='h-8 text-xs' placeholder='搜索分支输出字段…' />
+          <CommandList>
+            <CommandEmpty className='py-4 text-center text-xs text-muted-foreground'>
+              {variables.length === 0
+                ? '请先在该路径下连接并配置节点输出'
+                : '未找到匹配字段'}
+            </CommandEmpty>
+            <CommandGroup>
+              {variables.map((variable) => (
+                <CommandItem
+                  key={`${variable.source}:${variable.token}`}
+                  onSelect={() => {
+                    onChange(variable.token, variable)
+                    setOpen(false)
+                  }}
+                  value={`${formatVariableLabel(variable)} ${variable.path.join('.')}`}
                 >
                   <Check
                     className={cn(
@@ -249,7 +362,7 @@ function TargetValueEditor({
               value: parseLiteralInput(event.target.value),
             })
           }
-          placeholder='输入对比值'
+          placeholder='输入对比值（如 true、100）'
           value={literalToInput(value.value)}
         />
       ) : (
@@ -265,15 +378,17 @@ function TargetValueEditor({
   )
 }
 
-function VisualRuleEditor({
+export function VisualRuleEditor({
   rule,
   variables,
   disabled,
+  placeholder = '选择上游数据',
   onChange,
 }: {
   rule: ConditionRule
   variables: VisibleVariable[]
   disabled?: boolean
+  placeholder?: string
   onChange: (rule: ConditionRule) => void
 }) {
   const updateCondition = (index: number, next: ConditionOperand) => {
@@ -343,28 +458,13 @@ function VisualRuleEditor({
         >
           <div className='flex items-center gap-1.5'>
             <span className='shrink-0 text-xs text-muted-foreground'>当</span>
-            {condition.left.kind === 'literal' ? (
-              <div className='flex min-w-0 flex-1 items-center gap-1'>
-                <VariableSelectCombobox
-                  disabled={disabled}
-                  onChange={(left) =>
-                    updateCondition(index, { ...condition, left })
-                  }
-                  placeholder='选择上游数据'
-                  value={condition.left}
-                  variables={variables}
-                />
-              </div>
-            ) : (
-              <VariableSelectCombobox
-                disabled={disabled}
-                onChange={(left) =>
-                  updateCondition(index, { ...condition, left })
-                }
-                value={condition.left}
-                variables={variables}
-              />
-            )}
+            <VariableSelectCombobox
+              disabled={disabled}
+              onChange={(left) => updateCondition(index, { ...condition, left })}
+              placeholder={placeholder}
+              value={condition.left}
+              variables={variables}
+            />
             {rule.conditions.length > 1 && (
               <Button
                 aria-label={`删除条件 ${index + 1}`}
@@ -442,6 +542,153 @@ function VisualRuleEditor({
   )
 }
 
+function BranchOutputMappingsEditor({
+  nodeId,
+  branch,
+  disabled,
+  onChange,
+}: {
+  nodeId: string | null
+  branch: ConditionBranchConfig
+  disabled?: boolean
+  onChange: (mappings: NodeOutputMapping[]) => void
+}) {
+  const branchVars = useConditionBranchVariables(nodeId, branch.id)
+  const mappings = branch.outputMappings ?? []
+
+  const addMapping = () => {
+    const existingNames = new Set(mappings.map((m) => m.name))
+    let idx = mappings.length + 1
+    let name = `result_${idx}`
+    while (existingNames.has(name)) {
+      idx += 1
+      name = `result_${idx}`
+    }
+    const firstVar = branchVars[0]
+    onChange([
+      ...mappings,
+      {
+        name,
+        label: `统一输出 ${idx}`,
+        type:
+          firstVar &&
+          ['string', 'number', 'boolean', 'object', 'array'].includes(
+            firstVar.type
+          )
+            ? (firstVar.type as NodeOutputMapping['type'])
+            : 'string',
+        value: firstVar?.token ?? '',
+      },
+    ])
+  }
+
+  const updateMapping = (
+    index: number,
+    patch: Partial<NodeOutputMapping>
+  ) => {
+    onChange(
+      mappings.map((item, idx) => (idx === index ? { ...item, ...patch } : item))
+    )
+  }
+
+  const removeMapping = (index: number) => {
+    onChange(mappings.filter((_, idx) => idx !== index))
+  }
+
+  return (
+    <Accordion className='border-t pt-1' type='single' collapsible>
+      <AccordionItem className='border-b-0' value={`branch-out-${branch.id}`}>
+        <AccordionTrigger className='py-1.5 text-[11px] font-normal text-muted-foreground hover:no-underline'>
+          <span>
+            分支输出归一化
+            {mappings.length > 0 ? `（已映射 ${mappings.length} 项）` : '（可选）'}
+          </span>
+        </AccordionTrigger>
+        <AccordionContent className='space-y-2 pt-1 pb-0'>
+          <p className='text-[11px] leading-relaxed text-muted-foreground'>
+            不同分支可映射为相同的字段名，下游统一通过条件节点输出引用。
+          </p>
+          {mappings.map((mapping, idx) => (
+            <div
+              className='space-y-1.5 rounded-md border bg-muted/20 p-2'
+              key={idx}
+            >
+              <div className='flex items-center gap-1.5'>
+                <Input
+                  aria-label='输出字段标识'
+                  className='h-7 min-w-0 flex-1 font-mono text-xs'
+                  disabled={disabled}
+                  onChange={(e) =>
+                    updateMapping(idx, { name: e.target.value.trim() })
+                  }
+                  placeholder='字段名（如 response）'
+                  value={mapping.name}
+                />
+                <Select
+                  disabled={disabled}
+                  onValueChange={(value) =>
+                    updateMapping(idx, {
+                      type: value as NodeOutputMapping['type'],
+                    })
+                  }
+                  value={mapping.type ?? 'string'}
+                >
+                  <SelectTrigger className='h-7 w-[74px] shrink-0 px-2 text-xs'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {OUTPUT_TYPES.map((t) => (
+                      <SelectItem key={t.value} value={t.value}>
+                        {t.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button
+                  aria-label='移除输出映射'
+                  className='size-7 shrink-0 text-muted-foreground hover:text-destructive'
+                  disabled={disabled}
+                  onClick={() => removeMapping(idx)}
+                  size='icon'
+                  type='button'
+                  variant='ghost'
+                >
+                  <Trash2 className='size-3.5' />
+                </Button>
+              </div>
+              <TokenSelectCombobox
+                disabled={disabled}
+                onChange={(token, picked) =>
+                  updateMapping(idx, {
+                    value: token,
+                    ...(mapping.name.startsWith('result_') && picked.path.length > 0
+                      ? { name: picked.path[picked.path.length - 1] }
+                      : {}),
+                  })
+                }
+                placeholder='选择本分支内步骤的输出'
+                token={typeof mapping.value === 'string' ? mapping.value : ''}
+                variables={branchVars}
+              />
+            </div>
+          ))}
+          <Button
+            className='h-7 w-fit px-2 text-xs text-muted-foreground'
+            disabled={disabled}
+            onClick={addMapping}
+            size='sm'
+            type='button'
+            variant='ghost'
+          >
+            <Plus className='size-3.5' />
+            添加分支输出
+          </Button>
+        </AccordionContent>
+      </AccordionItem>
+    </Accordion>
+  )
+}
+
 interface ConditionBranchesEditorProps {
   branches: ConditionBranchConfig[]
   defaultBranchId?: string
@@ -494,7 +741,6 @@ export function ConditionBranchesEditor({
       ],
     }
 
-    // 新分支插在默认分支之前，保持默认路径沉底
     const defaultIdx = defaultBranchId
       ? branches.findIndex((b) => b.id === defaultBranchId)
       : -1
@@ -541,7 +787,6 @@ export function ConditionBranchesEditor({
     onChange({ branches: next })
   }
 
-  // 非默认分支按优先级排在前面，默认路径固定在最后
   const orderedBranches = [
     ...branches.filter((b) => b.id !== defaultBranchId),
     ...branches.filter((b) => b.id === defaultBranchId),
@@ -549,6 +794,9 @@ export function ConditionBranchesEditor({
   const nonDefaultCount = orderedBranches.filter(
     (b) => b.id !== defaultBranchId
   ).length
+  const hasDefaultBranch = Boolean(
+    defaultBranchId && branches.some((b) => b.id === defaultBranchId)
+  )
 
   return (
     <div className='flex flex-col gap-3'>
@@ -565,6 +813,18 @@ export function ConditionBranchesEditor({
           添加路径
         </Button>
       </div>
+
+      {!hasDefaultBranch && (
+        <div
+          className='flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-400'
+          data-testid='condition-no-default-warning'
+        >
+          <AlertTriangle className='mt-0.5 size-3.5 shrink-0' />
+          <span>
+            未设置默认兜底路径。当所有条件均不满足时，流程将跳过全部判断分支，建议将一条路径设为默认。
+          </span>
+        </div>
+      )}
 
       {orderedBranches.map((branch, orderIndex) => {
         const isDefault = defaultBranchId === branch.id
@@ -660,7 +920,6 @@ export function ConditionBranchesEditor({
               />
             )}
 
-            {/* 实时下游去向 */}
             <div className='flex items-center justify-between border-t pt-2 text-xs'>
               <span className='text-muted-foreground'>连接去向</span>
               {targetNode ? (
@@ -679,6 +938,15 @@ export function ConditionBranchesEditor({
                 </span>
               )}
             </div>
+
+            <BranchOutputMappingsEditor
+              branch={branch}
+              disabled={disabled}
+              nodeId={selectedNodeId}
+              onChange={(outputMappings) =>
+                updateBranch(branch.id, { outputMappings })
+              }
+            />
           </div>
         )
       })}

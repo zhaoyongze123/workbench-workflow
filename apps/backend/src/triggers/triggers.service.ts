@@ -313,30 +313,25 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
         eq(triggerRecords.triggerId, this.parseTriggerId(params.triggerId)),
       );
     }
-    const workflowRows = await this.db
-      .select({ id: workflows.id, name: workflows.name })
-      .from(workflows);
-    const workflowNameById = new Map(
-      workflowRows.map((row) => [row.id, row.name]),
-    );
-    const triggerRows = await this.db
-      .select({ id: workflowTriggers.id, name: workflowTriggers.name })
-      .from(workflowTriggers);
-    const triggerNameById = new Map(
-      triggerRows.map((row) => [row.id, row.name]),
-    );
     const rows = await this.db
-      .select()
+      .select({
+        record: triggerRecords,
+        workflowName: workflows.name,
+        triggerName: workflowTriggers.name,
+      })
       .from(triggerRecords)
+      .leftJoin(workflows, eq(triggerRecords.workflowId, workflows.id))
+      .leftJoin(
+        workflowTriggers,
+        eq(triggerRecords.triggerId, workflowTriggers.id),
+      )
       .where(conditions.length > 0 ? and(...conditions) : undefined)
       .orderBy(desc(triggerRecords.createdAt))
       .limit(limit);
     return rows.map((row) => ({
-      ...row,
-      workflowName: workflowNameById.get(row.workflowId) ?? null,
-      triggerName: row.triggerId
-        ? triggerNameById.get(row.triggerId) ?? null
-        : null,
+      ...row.record,
+      workflowName: row.workflowName ?? null,
+      triggerName: row.triggerName ?? null,
     }));
   }
 
@@ -405,14 +400,19 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
           ),
         );
       const now = new Date();
+      const currentMinute = Math.floor(now.getTime() / 60000);
+      const activeIds = new Set<string>();
+      const dueTriggerIds: string[] = [];
+
       for (const row of rows) {
+        activeIds.add(row.id);
         let config: ScheduleConfig;
         try {
           config = scheduleConfigSchema.parse(row.config);
         } catch {
           continue;
         }
-        const minuteKey = `${row.id}:${Math.floor(now.getTime() / 60000)}`;
+        const minuteKey = `${row.id}:${currentMinute}`;
         if (this.firedMinutes.get(row.id) === minuteKey) continue;
         if (
           !cronMatches(config.cronExpression, now, config.zoneId ?? 'UTC')
@@ -420,23 +420,23 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
           continue;
         }
         this.firedMinutes.set(row.id, minuteKey);
-        try {
-          await this.fireTrigger(row.id, {}, 'schedule');
-        } catch {
-          // 调度失败已在触发记录中记录原因，不中断其他触发器
-        }
+        dueTriggerIds.push(row.id);
       }
-      // 清理旧的分钟标记，避免 Map 无限增长
-      if (this.firedMinutes.size > 500) {
-        const keep = new Set<string>();
-        for (const row of rows) {
-          const key = this.firedMinutes.get(row.id);
-          if (key) keep.add(`${row.id}:${key}`);
-        }
-        for (const row of rows) {
-          if (!keep.has(`${row.id}:${this.firedMinutes.get(row.id)}`)) {
-            this.firedMinutes.delete(row.id);
-          }
+
+      // 分批并发触发，避免某一个慢工作流阻塞后续全部定时任务
+      const batchSize = 5;
+      for (let i = 0; i < dueTriggerIds.length; i += batchSize) {
+        const batch = dueTriggerIds.slice(i, i + batchSize);
+        await Promise.allSettled(
+          batch.map((triggerId) => this.fireTrigger(triggerId, {}, 'schedule')),
+        );
+      }
+
+      // 清理已删除/停用或过期分钟的记录，彻底消除 firedMinutes 内存泄漏
+      const currentSuffix = `:${currentMinute}`;
+      for (const [triggerId, key] of this.firedMinutes.entries()) {
+        if (!activeIds.has(triggerId) || !key.endsWith(currentSuffix)) {
+          this.firedMinutes.delete(triggerId);
         }
       }
     } catch {
@@ -733,27 +733,50 @@ function validateTimeZone(zoneId: string): void {
   }
 }
 
-function cronMatches(
-  expression: string,
-  date: Date,
-  zoneId: string,
-): boolean {
-  const fields = expression.trim().split(/\s+/);
-  if (fields.length !== 5) return false;
-  let minute: CronField;
-  let hour: CronField;
-  let day: CronField;
-  let month: CronField;
-  let weekday: CronField;
-  try {
-    minute = parseCronField(fields[0], 0, 59);
-    hour = parseCronField(fields[1], 0, 23);
-    day = parseCronField(fields[2], 1, 31);
-    month = parseCronField(fields[3], 1, 12);
-    weekday = parseCronField(fields[4], 0, 7);
-  } catch {
-    return false;
+interface ParsedCron {
+  minute: CronField;
+  hour: CronField;
+  day: CronField;
+  month: CronField;
+  weekday: CronField;
+}
+
+const MAX_CRON_CACHE = 512;
+const MAX_FORMATTER_CACHE = 128;
+const parsedCronCache = new Map<string, ParsedCron | null>();
+const dateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getParsedCron(expression: string): ParsedCron | null {
+  const key = expression.trim();
+  if (parsedCronCache.has(key)) {
+    return parsedCronCache.get(key) ?? null;
   }
+  const fields = key.split(/\s+/);
+  let parsed: ParsedCron | null = null;
+  if (fields.length === 5) {
+    try {
+      parsed = {
+        minute: parseCronField(fields[0], 0, 59),
+        hour: parseCronField(fields[1], 0, 23),
+        day: parseCronField(fields[2], 1, 31),
+        month: parseCronField(fields[3], 1, 12),
+        weekday: parseCronField(fields[4], 0, 7),
+      };
+    } catch {
+      parsed = null;
+    }
+  }
+  if (parsedCronCache.size >= MAX_CRON_CACHE) {
+    const oldest = parsedCronCache.keys().next().value;
+    if (oldest !== undefined) parsedCronCache.delete(oldest);
+  }
+  parsedCronCache.set(key, parsed);
+  return parsed;
+}
+
+function getZoneFormatter(zoneId: string): Intl.DateTimeFormat {
+  const existing = dateFormatterCache.get(zoneId);
+  if (existing) return existing;
   const formatter = new Intl.DateTimeFormat('en-US', {
     timeZone: zoneId,
     year: 'numeric',
@@ -764,6 +787,23 @@ function cronMatches(
     weekday: 'short',
     hourCycle: 'h23',
   });
+  if (dateFormatterCache.size >= MAX_FORMATTER_CACHE) {
+    const oldest = dateFormatterCache.keys().next().value;
+    if (oldest !== undefined) dateFormatterCache.delete(oldest);
+  }
+  dateFormatterCache.set(zoneId, formatter);
+  return formatter;
+}
+
+function cronMatches(
+  expression: string,
+  date: Date,
+  zoneId: string,
+): boolean {
+  const parsed = getParsedCron(expression);
+  if (!parsed) return false;
+  const { minute, hour, day, month, weekday } = parsed;
+  const formatter = getZoneFormatter(zoneId);
   const parts = Object.fromEntries(
     formatter
       .formatToParts(date)

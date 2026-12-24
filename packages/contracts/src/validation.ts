@@ -11,9 +11,15 @@ import {
   editorCanvasDocumentSchema,
   type EditorCanvasDocument,
 } from './canvas.js';
-import { findInvalidReferences } from './refs.js';
+import { compileStructuredRef, findInvalidReferences, type ConditionRule, type ValueExpr } from './refs.js';
 import { validateSchemaDefinition } from './schema.js';
-import { computeVariableVisibility } from './visibility.js';
+import {
+  computeVariableVisibility,
+  getConditionBranchVariables,
+  getJoinBranchVariables,
+  getLoopBodyVariables,
+  type VisibleVariable,
+} from './visibility.js';
 
 export type ValidationSeverity = 'error' | 'warning';
 
@@ -306,9 +312,8 @@ export function validateWorkflowDraft(input: {
     }
 
     if (config.kind === 'condition') {
-      const allowedTokens = (visibility[node.id] ?? []).map(
-        (variable) => variable.token,
-      );
+      const condVisible = visibility[node.id] ?? [];
+      const allowedTokens = condVisible.map((variable) => variable.token);
       const branchIds = new Set<string>();
       const outEdges = outgoingEdges.get(node.id) ?? [];
       for (const branch of config.branches) {
@@ -333,6 +338,48 @@ export function validateWorkflowDraft(input: {
               message: `条件分支「${branch.label}」引用了不可用变量 ${token}`,
               nodeId: node.id,
             });
+          }
+          for (const typeIssue of checkConditionRuleTypeCompatibility(
+            branch.rule,
+            condVisible,
+          )) {
+            issues.push({
+              severity: 'error',
+              code: 'INCOMPATIBLE_CONDITION_TYPE',
+              message: `条件分支「${branch.label}」${typeIssue}`,
+              nodeId: node.id,
+            });
+          }
+        }
+        if ((branch.outputMappings ?? []).length > 0) {
+          const branchAllowed = getConditionBranchVariables(
+            canvas,
+            business,
+            node.id,
+            branch.id,
+          ).map((variable) => variable.token);
+          const seenBranchOutputs = new Set<string>();
+          for (const mapping of branch.outputMappings ?? []) {
+            if (seenBranchOutputs.has(mapping.name)) {
+              issues.push({
+                severity: 'error',
+                code: 'DUPLICATE_CONDITION_OUTPUT',
+                message: `条件分支「${branch.label}」存在重复归一化输出字段：${mapping.name}`,
+                nodeId: node.id,
+              });
+            }
+            seenBranchOutputs.add(mapping.name);
+            for (const token of findInvalidReferences(
+              mapping.value,
+              branchAllowed,
+            )) {
+              issues.push({
+                severity: 'error',
+                code: 'INVALID_VARIABLE_REFERENCE',
+                message: `条件分支「${branch.label}」输出映射「${mapping.label || mapping.name}」引用了不可用变量 ${token}`,
+                nodeId: node.id,
+              });
+            }
           }
         }
         const connected = outEdges.some(
@@ -359,7 +406,7 @@ export function validateWorkflowDraft(input: {
         issues.push({
           severity: 'warning',
           code: 'MISSING_DEFAULT_BRANCH',
-          message: `「${name}」未设置默认兜底路径，条件均不满足时将直接跳过分支`,
+          message: `「${name}」未设置默认兜底路径，条件均不满足时将跳过全部业务分支直接继续`,
           nodeId: node.id,
         });
       }
@@ -378,6 +425,13 @@ export function validateWorkflowDraft(input: {
     }
 
     if (config.kind === 'loop') {
+      const upstreamAllowedTokens = (visibility[node.id] ?? []).map(
+        (variable) => variable.token,
+      );
+      const bodyAllowedTokens = getLoopBodyVariables(canvas, business, node.id).map(
+        (variable) => variable.token,
+      );
+
       if (config.mode === 'collection' && !config.collection?.trim()) {
         issues.push({
           severity: 'error',
@@ -386,21 +440,22 @@ export function validateWorkflowDraft(input: {
           nodeId: node.id,
         });
       }
-      if (config.mode === 'condition' && !config.condition?.trim()) {
+      if (
+        config.mode === 'condition' &&
+        !config.exitCondition &&
+        !config.condition?.trim()
+      ) {
         issues.push({
           severity: 'error',
           code: 'MISSING_LOOP_CONDITION',
-          message: `「${name}」尚未设置继续循环条件`,
+          message: `「${name}」尚未设置退出条件`,
           nodeId: node.id,
         });
       }
       if (config.mode === 'collection' && config.collection) {
-        const allowedTokens = (visibility[node.id] ?? []).map(
-          (variable) => variable.token,
-        );
         for (const token of findInvalidReferences(
           config.collection,
-          allowedTokens,
+          upstreamAllowedTokens,
         )) {
           issues.push({
             severity: 'error',
@@ -410,6 +465,95 @@ export function validateWorkflowDraft(input: {
           });
         }
       }
+      if (config.exitCondition) {
+        const bodyVisible = getLoopBodyVariables(canvas, business, node.id);
+        for (const token of findInvalidReferences(
+          config.exitCondition,
+          bodyAllowedTokens,
+        )) {
+          issues.push({
+            severity: 'error',
+            code: 'INVALID_VARIABLE_REFERENCE',
+            message: `「${name}」退出条件引用了不可用变量 ${token}`,
+            nodeId: node.id,
+          });
+        }
+        for (const typeIssue of checkConditionRuleTypeCompatibility(
+          config.exitCondition,
+          bodyVisible,
+        )) {
+          issues.push({
+            severity: 'error',
+            code: 'INCOMPATIBLE_CONDITION_TYPE',
+            message: `「${name}」退出条件${typeIssue}`,
+            nodeId: node.id,
+          });
+        }
+      }
+
+      const loopVarNames = new Set<string>();
+      for (const variable of config.variables ?? []) {
+        if (loopVarNames.has(variable.name)) {
+          issues.push({
+            severity: 'error',
+            code: 'DUPLICATE_LOOP_VARIABLE',
+            message: `「${name}」存在重复循环变量名：${variable.name}`,
+            nodeId: node.id,
+          });
+        }
+        loopVarNames.add(variable.name);
+        if (variable.initialValue !== undefined) {
+          for (const token of findInvalidReferences(
+            variable.initialValue,
+            upstreamAllowedTokens,
+          )) {
+            issues.push({
+              severity: 'error',
+              code: 'INVALID_VARIABLE_REFERENCE',
+              message: `「${name}」循环变量「${variable.label || variable.name}」的初始值引用了不可用变量 ${token}`,
+              nodeId: node.id,
+            });
+          }
+        }
+        if (variable.updateValue !== undefined) {
+          for (const token of findInvalidReferences(
+            variable.updateValue,
+            bodyAllowedTokens,
+          )) {
+            issues.push({
+              severity: 'error',
+              code: 'INVALID_VARIABLE_REFERENCE',
+              message: `「${name}」循环变量「${variable.label || variable.name}」的每轮更新引用了不可用变量 ${token}`,
+              nodeId: node.id,
+            });
+          }
+        }
+      }
+
+      const loopOutputNames = new Set<string>();
+      for (const mapping of config.outputMappings ?? []) {
+        if (loopOutputNames.has(mapping.name)) {
+          issues.push({
+            severity: 'error',
+            code: 'DUPLICATE_LOOP_OUTPUT',
+            message: `「${name}」存在重复输出映射字段：${mapping.name}`,
+            nodeId: node.id,
+          });
+        }
+        loopOutputNames.add(mapping.name);
+        for (const token of findInvalidReferences(
+          mapping.value,
+          bodyAllowedTokens,
+        )) {
+          issues.push({
+            severity: 'error',
+            code: 'INVALID_VARIABLE_REFERENCE',
+            message: `「${name}」输出映射「${mapping.label || mapping.name}」引用了不可用变量 ${token}`,
+            nodeId: node.id,
+          });
+        }
+      }
+
       for (const issue of validateSchemaDefinition(config.outputSchema ?? [])) {
         issues.push({
           severity: 'error',
@@ -429,6 +573,34 @@ export function validateWorkflowDraft(input: {
             '并行汇合仅支持等待全部并行分支完成，请切回「等待全部分支完成」',
           nodeId: node.id,
         });
+      }
+      const joinBranchAllowed = getJoinBranchVariables(
+        canvas,
+        business,
+        node.id,
+      ).map((variable) => variable.token);
+      const joinOutputNames = new Set<string>();
+      for (const mapping of config.outputMappings ?? []) {
+        if (joinOutputNames.has(mapping.name)) {
+          issues.push({
+            severity: 'error',
+            code: 'DUPLICATE_JOIN_OUTPUT',
+            message: `「${name}」存在重复汇聚输出字段：${mapping.name}`,
+            nodeId: node.id,
+          });
+        }
+        joinOutputNames.add(mapping.name);
+        for (const token of findInvalidReferences(
+          mapping.value,
+          joinBranchAllowed,
+        )) {
+          issues.push({
+            severity: 'error',
+            code: 'INVALID_VARIABLE_REFERENCE',
+            message: `「${name}」汇聚输出「${mapping.label || mapping.name}」引用了不可用变量 ${token}`,
+            nodeId: node.id,
+          });
+        }
       }
       for (const issue of validateSchemaDefinition(config.outputSchema ?? [])) {
         issues.push({
@@ -450,22 +622,30 @@ export function validateWorkflowDraft(input: {
         });
       }
       const validRoles = config.assigneeRoles.filter((role) => role.trim().length > 0);
+      const validUsers = (config.assigneeUsers ?? []).filter((user) => user.trim().length > 0);
       if (
-        config.assigneeRoles.length === 0 ||
-        validRoles.length !== config.assigneeRoles.length
+        (validRoles.length === 0 && validUsers.length === 0) ||
+        validRoles.length !== config.assigneeRoles.length ||
+        validUsers.length !== (config.assigneeUsers ?? []).length
       ) {
         issues.push({
           severity: 'error',
           code: 'MISSING_HUMAN_ASSIGNEE',
-          message: `「${name}」尚未填写授权处理角色标识`,
+          message: `「${name}」至少需要填写一个处理角色或指定处理人`,
           nodeId: node.id,
         });
       } else {
-        // 平台角色目录能力未开放期间，明确标记为未校验，不将非空字符串等同于真实权限校验通过
+        // 平台角色与人员目录能力未开放期间，明确标记为未校验，不将非空字符串等同于真实权限校验通过
+        const summary = [
+          validRoles.length > 0 ? `角色：${validRoles.join('、')}` : '',
+          validUsers.length > 0 ? `人员：${validUsers.join('、')}` : '',
+        ]
+          .filter(Boolean)
+          .join('；');
         issues.push({
           severity: 'warning',
           code: 'UNVERIFIED_HUMAN_ROLES',
-          message: `「${name}」的角色标识（${validRoles.join('、')}）尚未经平台角色目录校验，请确认其与真实权限体系一致`,
+          message: `「${name}」的授权范围（${summary}）尚未经平台用户/角色目录校验，请确认与真实权限一致`,
           nodeId: node.id,
         });
       }
@@ -573,4 +753,75 @@ export function validateWorkflowDraft(input: {
     valid: !sorted.some((issue) => issue.severity === 'error'),
     issues: sorted,
   };
+}
+
+function inferValueExprType(
+  expr: ValueExpr,
+  visibleByToken: Map<string, VisibleVariable>,
+): string | null {
+  if (expr.kind === 'literal') {
+    if (expr.value === null) return 'null';
+    if (Array.isArray(expr.value)) return 'array';
+    return typeof expr.value;
+  }
+  const token = compileStructuredRef(expr);
+  const found = visibleByToken.get(token);
+  if (!found || found.type === 'any') return null;
+  if (found.type === 'datetime' || found.type === 'file') return 'string';
+  return found.type;
+}
+
+function checkConditionRuleTypeCompatibility(
+  rule: ConditionRule,
+  visible: VisibleVariable[],
+): string[] {
+  const byToken = new Map(visible.map((v) => [v.token, v]));
+  const messages: string[] = [];
+
+  for (const operand of rule.conditions) {
+    const leftType = inferValueExprType(operand.left, byToken);
+    const rightType = operand.right
+      ? inferValueExprType(operand.right, byToken)
+      : null;
+
+    if (
+      operand.operator === 'gt' ||
+      operand.operator === 'gte' ||
+      operand.operator === 'lt' ||
+      operand.operator === 'lte'
+    ) {
+      if (leftType && leftType !== 'number' && leftType !== 'string') {
+        messages.push(`数值/大小比较左侧类型为 ${leftType}，请改用数值或日期字段`);
+      }
+      if (rightType && rightType !== 'number' && rightType !== 'string') {
+        messages.push(`数值/大小比较右侧类型为 ${rightType}，请填写数值`);
+      }
+      if (leftType === 'number' && rightType === 'string') {
+        messages.push('数值字段不能与文本做大小比较，请填写数字');
+      }
+    } else if (
+      operand.operator === 'contains' ||
+      operand.operator === 'notContains'
+    ) {
+      if (leftType && leftType !== 'string' && leftType !== 'array') {
+        messages.push(`包含判断仅支持文本或列表，当前左侧类型为 ${leftType}`);
+      }
+    } else if (operand.operator === 'in' || operand.operator === 'notIn') {
+      if (rightType && rightType !== 'array') {
+        messages.push(`集合包含判断右侧应为列表，当前类型为 ${rightType}`);
+      }
+    } else if (operand.operator === 'eq' || operand.operator === 'neq') {
+      if (
+        leftType &&
+        rightType &&
+        leftType !== 'null' &&
+        rightType !== 'null' &&
+        leftType !== rightType
+      ) {
+        messages.push(`等值比较左右类型不一致（${leftType} 与 ${rightType}），可能导致判断恒为假`);
+      }
+    }
+  }
+
+  return messages;
 }

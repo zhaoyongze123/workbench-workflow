@@ -20,7 +20,12 @@ interface DeepSeekExecutionState {
   output?: unknown;
   error?: string;
   controller: AbortController;
+  createdAt: number;
+  finishedAt?: number;
 }
+
+const MAX_DEEPSEEK_EXECUTIONS = 500;
+const DEEPSEEK_FINISHED_TTL_MS = 10 * 60 * 1000;
 
 /**
  * 本地真实 LLM Agent 提供方：调用真实 DeepSeek Chat Completions 接口执行节点任务。
@@ -52,6 +57,22 @@ export class DeepSeekAgentAdapter implements WorkbenchPort {
     return Number.isFinite(raw) && raw > 0 ? raw : 120000;
   }
 
+  private pruneExecutions(now: number): void {
+    for (const [id, entry] of this.executions.entries()) {
+      if (
+        entry.finishedAt !== undefined &&
+        now - entry.finishedAt > DEEPSEEK_FINISHED_TTL_MS
+      ) {
+        this.executions.delete(id);
+      }
+    }
+    while (this.executions.size >= MAX_DEEPSEEK_EXECUTIONS) {
+      const oldestKey = this.executions.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.executions.delete(oldestKey);
+    }
+  }
+
   listAgents(): Promise<AgentSummary[]> {
     return Promise.reject(new UnsupportedCapabilityError('agent.list'));
   }
@@ -67,11 +88,14 @@ export class DeepSeekAgentAdapter implements WorkbenchPort {
       );
     }
 
+    const now = Date.now();
+    this.pruneExecutions(now);
     const executionId = `llm_${randomUUID()}`;
     const controller = new AbortController();
     const state: DeepSeekExecutionState = {
       status: 'pending',
       controller,
+      createdAt: now,
     };
     this.executions.set(executionId, state);
 
@@ -125,6 +149,7 @@ export class DeepSeekAgentAdapter implements WorkbenchPort {
       }
     } finally {
       clearTimeout(timeout);
+      state.finishedAt = Date.now();
     }
   }
 
@@ -137,12 +162,16 @@ export class DeepSeekAgentAdapter implements WorkbenchPort {
         error: `未找到执行记录: ${executionId}`,
       };
     }
-    return {
+    const result: AgentExecutionResult = {
       executionId,
       status: state.status,
       output: state.output,
       error: state.error,
     };
+    if (state.status !== 'pending' && state.status !== 'running') {
+      this.executions.delete(executionId);
+    }
+    return result;
   }
 
   async cancelExecution(executionId: string): Promise<void> {

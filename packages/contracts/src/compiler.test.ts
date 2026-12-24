@@ -382,6 +382,365 @@ describe('compileWorkflowDraft', () => {
       'workbench_supervisor',
     ]);
   });
+
+  it('多 Agent 动态条件循环编译为原生 SET_VARIABLE + DO_WHILE(INLINE + SET_VARIABLE) + SWITCH(TERMINATE)', () => {
+    const canvas: EditorCanvasDocument = {
+      nodes: [
+        { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 0 } },
+        { id: 'loop_review', kind: 'loop', label: '计算与审核循环', position: { x: 100, y: 0 } },
+        { id: 'calc_agent', kind: 'agent', label: '计算 Agent', position: { x: 180, y: 0 }, parentId: 'loop_review' },
+        { id: 'review_agent', kind: 'agent', label: '审核 Agent', position: { x: 260, y: 0 }, parentId: 'loop_review' },
+        { id: 'notify_agent', kind: 'agent', label: '审批通知 Agent', position: { x: 360, y: 0 } },
+        { id: 'end', kind: 'end', label: '结束', position: { x: 460, y: 0 } },
+      ],
+      edges: [
+        { id: 'e1', source: 'start', target: 'loop_review' },
+        { id: 'e2', source: 'loop_review', target: 'calc_agent', sourceHandle: 'body' },
+        { id: 'e3', source: 'calc_agent', target: 'review_agent' },
+        { id: 'e4', source: 'review_agent', target: 'loop_review' },
+        { id: 'e5', source: 'loop_review', target: 'notify_agent', sourceHandle: 'next' },
+        { id: 'e6', source: 'notify_agent', target: 'end' },
+      ],
+    };
+    const business: WorkbenchBusinessConfig = {
+      nodes: {
+        start: {
+          kind: 'start',
+          inputSchema: [
+            { name: 'basePrice', type: 'number', required: true },
+            { name: 'minMargin', type: 'number', required: true },
+          ],
+        },
+        loop_review: {
+          kind: 'loop',
+          mode: 'condition',
+          maxIterations: 3,
+          onMaxIterationsExceeded: 'fail',
+          variables: [
+            {
+              name: 'prevResult',
+              label: '上轮计算结果',
+              type: 'string',
+              initialValue: '',
+              updateValue: '${calc_agent.output.planSummary}',
+            },
+            {
+              name: 'reviewFeedback',
+              label: '审核反馈意见',
+              type: 'string',
+              initialValue: '',
+              updateValue: '${review_agent.output.feedback}',
+            },
+          ],
+          exitCondition: {
+            combinator: 'all',
+            conditions: [
+              {
+                left: { kind: 'nodeOutput', nodeId: 'review_agent', path: ['approved'] },
+                operator: 'eq',
+                right: { kind: 'literal', value: true },
+              },
+            ],
+          },
+          outputMappings: [
+            {
+              name: 'finalAmount',
+              label: '最终报价',
+              type: 'number',
+              value: '${calc_agent.output.finalAmount}',
+            },
+            {
+              name: 'reviewSummary',
+              label: '审核意见',
+              type: 'string',
+              value: '${review_agent.output.feedback}',
+            },
+          ],
+        },
+        calc_agent: {
+          kind: 'agent',
+          agentCode: 'pricing-calc',
+          instruction: '根据原价 ${workflow.input.basePrice}、上轮结果 ${loop_review.vars.prevResult} 与审核意见 ${loop_review.vars.reviewFeedback} 计算报价',
+          inputs: {
+            basePrice: '${workflow.input.basePrice}',
+            prevResult: '${loop_review.vars.prevResult}',
+            reviewFeedback: '${loop_review.vars.reviewFeedback}',
+          },
+          outputSchema: [
+            { name: 'finalAmount', type: 'number', required: true },
+            { name: 'planSummary', type: 'string', required: true },
+          ],
+        },
+        review_agent: {
+          kind: 'agent',
+          agentCode: 'compliance-reviewer',
+          instruction: '审核报价 ${calc_agent.output.finalAmount}（摘要 ${calc_agent.output.planSummary}）是否满足最低毛利率 ${workflow.input.minMargin}',
+          inputs: {
+            finalAmount: '${calc_agent.output.finalAmount}',
+            minMargin: '${workflow.input.minMargin}',
+          },
+          outputSchema: [
+            { name: 'approved', type: 'boolean', required: true },
+            { name: 'feedback', type: 'string', required: true },
+          ],
+        },
+        notify_agent: {
+          kind: 'agent',
+          agentCode: 'approval-notifier',
+          instruction: '发送最终报价 ${loop_review.output.finalAmount}（${loop_review.output.reviewSummary}）至审批流',
+          outputSchema: [{ name: 'notice', type: 'string', required: true }],
+        },
+        end: {
+          kind: 'end',
+          outputs: [
+            { name: 'finalAmount', value: '${loop_review.output.finalAmount}' },
+            { name: 'notice', value: '${notify_agent.output.notice}' },
+          ],
+        },
+      },
+    };
+
+    const compiled = compileWorkflowDraft({ workflowId: 'quote-loop', version: 1, canvas, business });
+    // 1. SET_VARIABLE init -> 2. DO_WHILE -> 3. SWITCH max_guard -> 4. notify_agent
+    expect(compiled.workflowDef.tasks).toHaveLength(4);
+    expect(compiled.workflowDef.tasks[0]).toMatchObject({
+      taskReferenceName: 'loop_review__init_vars',
+      type: 'SET_VARIABLE',
+      inputParameters: {
+        loop_loop_review_prevResult: '',
+        loop_loop_review_reviewFeedback: '',
+        loop_out_loop_review_finalAmount: null,
+        loop_out_loop_review_reviewSummary: null,
+        loop_exit_met_loop_review: false,
+      },
+    });
+
+    const doWhile = compiled.workflowDef.tasks[1] as Record<string, unknown>;
+    expect(doWhile.type).toBe('DO_WHILE');
+    expect(String(doWhile.loopCondition)).toContain("$.loop_review['iteration'] >= 3");
+    expect(String(doWhile.loopCondition)).toContain("$.loop_review__eval_exit['result']['exitMet']");
+    const loopOver = doWhile.loopOver as Array<Record<string, unknown>>;
+    expect(loopOver.map((t) => t.taskReferenceName)).toEqual([
+      'calc_agent',
+      'review_agent',
+      'loop_review__eval_exit',
+      'loop_review__update_vars',
+    ]);
+    // 跨轮变量引用被重写为原生 workflow.variables
+    expect((loopOver[0].inputParameters as Record<string, unknown>).inputs).toEqual({
+      basePrice: '${workflow.input.basePrice}',
+      prevResult: '${workflow.variables.loop_loop_review_prevResult}',
+      reviewFeedback: '${workflow.variables.loop_loop_review_reviewFeedback}',
+    });
+    expect(loopOver[2]).toMatchObject({
+      type: 'INLINE',
+      taskReferenceName: 'loop_review__eval_exit',
+      inputParameters: expect.objectContaining({
+        evaluatorType: 'graaljs',
+        p0: '${review_agent.output.approved}',
+      }),
+    });
+    expect(loopOver[3]).toMatchObject({
+      type: 'SET_VARIABLE',
+      taskReferenceName: 'loop_review__update_vars',
+      inputParameters: {
+        loop_loop_review_prevResult: '${calc_agent.output.planSummary}',
+        loop_loop_review_reviewFeedback: '${review_agent.output.feedback}',
+        loop_out_loop_review_finalAmount: '${calc_agent.output.finalAmount}',
+        loop_out_loop_review_reviewSummary: '${review_agent.output.feedback}',
+        loop_exit_met_loop_review: '${loop_review__eval_exit.output.result.exitMet}',
+      },
+    });
+
+    // 超限守卫 SWITCH + TERMINATE(FAILED)
+    expect(compiled.workflowDef.tasks[2]).toMatchObject({
+      taskReferenceName: 'loop_review__max_guard',
+      type: 'SWITCH',
+      inputParameters: {
+        exitMet: '${workflow.variables.loop_exit_met_loop_review}',
+      },
+      decisionCases: {
+        passed: [],
+        exceeded: [
+          expect.objectContaining({
+            type: 'TERMINATE',
+            taskReferenceName: 'loop_review__max_exceeded',
+            inputParameters: expect.objectContaining({ terminationStatus: 'FAILED' }),
+          }),
+        ],
+      },
+    });
+
+    // 下游节点与最终输出正确引用映射后的循环输出变量
+    expect((compiled.workflowDef.tasks[3].inputParameters as Record<string, unknown>).instruction).toContain(
+      '${workflow.variables.loop_out_loop_review_finalAmount}',
+    );
+    expect(compiled.workflowDef.outputParameters).toEqual({
+      finalAmount: '${workflow.variables.loop_out_loop_review_finalAmount}',
+      notice: '${notify_agent.output.notice}',
+    });
+
+    // 显式选择 continue 时不生成 TERMINATE 守卫
+    const loopCfg = business.nodes.loop_review;
+    if (loopCfg.kind === 'loop') {
+      loopCfg.onMaxIterationsExceeded = 'continue';
+    }
+    const continueCompiled = compileWorkflowDraft({ workflowId: 'quote-loop', version: 2, canvas, business });
+    expect(continueCompiled.workflowDef.tasks.map((t) => t.taskReferenceName)).toEqual([
+      'loop_review__init_vars',
+      'loop_review',
+      'notify_agent',
+    ]);
+  });
+
+  it('Parallel/Join 输出映射与 Condition 分支输出归一化均编译为 Conductor 原生 SET_VARIABLE', () => {
+    const canvas: EditorCanvasDocument = {
+      nodes: [
+        { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 0 } },
+        { id: 'fork_1', kind: 'parallel', label: '并行分析', position: { x: 100, y: 0 } },
+        { id: 'branch_a', kind: 'agent', label: '财务分析', position: { x: 200, y: -60 } },
+        { id: 'branch_b', kind: 'agent', label: '法务审查', position: { x: 200, y: 60 } },
+        { id: 'join_1', kind: 'join', label: '汇聚结果', position: { x: 300, y: 0 } },
+        { id: 'cond_1', kind: 'condition', label: '风险分流', position: { x: 400, y: 0 } },
+        { id: 'fast_agent', kind: 'agent', label: '快速通过', position: { x: 500, y: -60 } },
+        { id: 'deep_agent', kind: 'agent', label: '深度复核', position: { x: 500, y: 60 } },
+        { id: 'summary_agent', kind: 'agent', label: '汇总报告', position: { x: 620, y: 0 } },
+        { id: 'end', kind: 'end', label: '结束', position: { x: 740, y: 0 } },
+      ],
+      edges: [
+        { id: 'e1', source: 'start', target: 'fork_1' },
+        { id: 'e2', source: 'fork_1', target: 'branch_a', sourceHandle: 'a' },
+        { id: 'e3', source: 'fork_1', target: 'branch_b', sourceHandle: 'b' },
+        { id: 'e4', source: 'branch_a', target: 'join_1' },
+        { id: 'e5', source: 'branch_b', target: 'join_1' },
+        { id: 'e6', source: 'join_1', target: 'cond_1' },
+        { id: 'e7', source: 'cond_1', target: 'fast_agent', sourceHandle: 'low' },
+        { id: 'e8', source: 'cond_1', target: 'deep_agent', sourceHandle: 'high' },
+        { id: 'e9', source: 'fast_agent', target: 'summary_agent' },
+        { id: 'e10', source: 'deep_agent', target: 'summary_agent' },
+        { id: 'e11', source: 'summary_agent', target: 'end' },
+      ],
+    };
+    const business: WorkbenchBusinessConfig = {
+      nodes: {
+        start: { kind: 'start', inputSchema: [{ name: 'amount', type: 'number', required: true }] },
+        fork_1: { kind: 'parallel' },
+        branch_a: {
+          kind: 'agent',
+          agentCode: 'finance-agent',
+          instruction: '分析金额 ${workflow.input.amount}',
+          session: 'run',
+          outputSchema: [{ name: 'financeNote', type: 'string', required: true }],
+        },
+        branch_b: {
+          kind: 'agent',
+          agentCode: 'legal-agent',
+          instruction: '法务审查 ${workflow.input.amount}',
+          outputSchema: [{ name: 'riskLevel', type: 'string', required: true }],
+        },
+        join_1: {
+          kind: 'join',
+          waitFor: 'all',
+          outputMappings: [
+            { name: 'financeNote', label: '财务结论', type: 'string', value: '${branch_a.output.financeNote}' },
+            { name: 'riskLevel', label: '风险等级', type: 'string', value: '${branch_b.output.riskLevel}' },
+          ],
+        },
+        cond_1: {
+          kind: 'condition',
+          defaultBranchId: 'high',
+          branches: [
+            {
+              id: 'low',
+              label: '低风险',
+              rule: {
+                combinator: 'all',
+                conditions: [
+                  { left: { kind: 'nodeOutput', nodeId: 'join_1', path: ['riskLevel'] }, operator: 'eq', right: { kind: 'literal', value: 'low' } },
+                ],
+              },
+              outputMappings: [
+                { name: 'decisionNote', label: '分流结论', type: 'string', value: '${fast_agent.output.conclusion}' },
+              ],
+            },
+            {
+              id: 'high',
+              label: '高风险默认',
+              rule: {
+                combinator: 'any',
+                conditions: [{ left: { kind: 'literal', value: '' }, operator: 'isNotEmpty' }],
+              },
+              outputMappings: [
+                { name: 'decisionNote', label: '分流结论', type: 'string', value: '${deep_agent.output.auditReport}' },
+              ],
+            },
+          ],
+        },
+        fast_agent: {
+          kind: 'agent',
+          agentCode: 'fast-agent',
+          instruction: '快速结论 ${join_1.output.financeNote}',
+          outputSchema: [{ name: 'conclusion', type: 'string', required: true }],
+        },
+        deep_agent: {
+          kind: 'agent',
+          agentCode: 'deep-agent',
+          instruction: '深度复核 ${join_1.output.financeNote}',
+          outputSchema: [{ name: 'auditReport', type: 'string', required: true }],
+        },
+        summary_agent: {
+          kind: 'agent',
+          agentCode: 'summary-agent',
+          instruction: '综合财务(${join_1.output.financeNote})与分流结论(${cond_1.output.decisionNote})',
+          outputSchema: [{ name: 'report', type: 'string', required: true }],
+        },
+        end: {
+          kind: 'end',
+          outputs: [
+            { name: 'decisionNote', value: '${cond_1.output.decisionNote}' },
+            { name: 'report', value: '${summary_agent.output.report}' },
+          ],
+        },
+      },
+    };
+
+    const compiled = compileWorkflowDraft({ workflowId: 'parallel-cond', version: 1, canvas, business });
+    expect(compiled.workflowDef.tasks.map((t) => t.taskReferenceName)).toEqual([
+      'fork_1',
+      'join_1',
+      'join_1__merge_outputs',
+      'cond_1',
+      'summary_agent',
+    ]);
+    // Join SET_VARIABLE 映射真实分支输出
+    expect(compiled.workflowDef.tasks[2]).toMatchObject({
+      type: 'SET_VARIABLE',
+      inputParameters: {
+        join_out_join_1_financeNote: '${branch_a.output.financeNote}',
+        join_out_join_1_riskLevel: '${branch_b.output.riskLevel}',
+      },
+    });
+    // Agent session 透传
+    const forkTasks = (compiled.workflowDef.tasks[0] as Record<string, unknown>).forkTasks as Array<Array<Record<string, unknown>>>;
+    expect((forkTasks[0][0].inputParameters as Record<string, unknown>).session).toBe('run');
+    // Condition 分支末尾包含输出归一化 SET_VARIABLE
+    const switchTask = compiled.workflowDef.tasks[3] as Record<string, unknown>;
+    expect((switchTask.inputParameters as Record<string, unknown>).p0).toBe('${workflow.variables.join_out_join_1_riskLevel}');
+    const lowBranch = (switchTask.decisionCases as Record<string, Array<Record<string, unknown>>>).low;
+    expect(lowBranch.map((t) => t.taskReferenceName)).toEqual(['fast_agent', 'cond_1__low__outputs']);
+    expect(lowBranch[1]).toMatchObject({
+      type: 'SET_VARIABLE',
+      inputParameters: { cond_out_cond_1_decisionNote: '${fast_agent.output.conclusion}' },
+    });
+    // 下游汇总与 End 正确引用归一化后的 workflow.variables
+    expect((compiled.workflowDef.tasks[4].inputParameters as Record<string, unknown>).instruction).toContain(
+      '${workflow.variables.cond_out_cond_1_decisionNote}',
+    );
+    expect(compiled.workflowDef.outputParameters).toEqual({
+      decisionNote: '${workflow.variables.cond_out_cond_1_decisionNote}',
+      report: '${summary_agent.output.report}',
+    });
+  });
 });
 
 describe('schema validation', () => {

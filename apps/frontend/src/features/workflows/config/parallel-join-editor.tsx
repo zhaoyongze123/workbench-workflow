@@ -1,12 +1,20 @@
 import {
   AlertCircle,
   ArrowRight,
+  Check,
+  ChevronsUpDown,
   GitFork,
   GitMerge,
   Lock,
   Plus,
+  Trash2,
 } from 'lucide-react'
-import type { BusinessNodeConfig } from '@workbench-workflow/contracts'
+import { useState } from 'react'
+import type {
+  BusinessNodeConfig,
+  NodeOutputMapping,
+  VisibleVariable,
+} from '@workbench-workflow/contracts'
 import {
   Accordion,
   AccordionContent,
@@ -14,21 +22,139 @@ import {
   AccordionTrigger,
 } from '@/components/ui/accordion'
 import { Button } from '@/components/ui/button'
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from '@/components/ui/command'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { cn } from '@/lib/utils'
 import { SchemaBuilder } from '../components/schema-builder'
+import {
+  formatVariableLabel,
+  formatVariableType,
+} from '../components/variable-picker'
 import {
   findPairedJoinForParallel,
   findPairedParallelForJoin,
 } from '../lib/data-flow'
-import { useWorkflowEditorStore } from '../store/workflow-editor-store'
+import {
+  useJoinBranchVariables,
+  useWorkflowEditorStore,
+} from '../store/workflow-editor-store'
 
 type JoinConfig = Extract<BusinessNodeConfig, { kind: 'join' }>
+
+const OUTPUT_TYPES: Array<{
+  value: NonNullable<NodeOutputMapping['type']>
+  label: string
+}> = [
+  { value: 'string', label: '文本' },
+  { value: 'number', label: '数字' },
+  { value: 'boolean', label: '是/否' },
+  { value: 'object', label: '对象' },
+  { value: 'array', label: '列表' },
+]
+
+function BranchVarPicker({
+  token,
+  variables,
+  onChange,
+}: {
+  token: string
+  variables: VisibleVariable[]
+  onChange: (nextToken: string, picked: VisibleVariable) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const matched = variables.find((item) => item.token === token)
+
+  return (
+    <Popover onOpenChange={setOpen} open={open}>
+      <PopoverTrigger asChild>
+        <Button
+          aria-expanded={open}
+          className={cn(
+            'h-8 w-full justify-between px-2.5 text-xs font-normal',
+            !matched && 'text-muted-foreground'
+          )}
+          role='combobox'
+          type='button'
+          variant='outline'
+        >
+          <span className='truncate'>
+            {matched
+              ? formatVariableLabel(matched)
+              : token
+                ? token
+                : '选择并行分支的输出字段'}
+          </span>
+          <ChevronsUpDown className='ml-1 size-3.5 shrink-0 opacity-50' />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align='start' className='w-72 p-0'>
+        <Command>
+          <CommandInput className='h-8 text-xs' placeholder='搜索并行分支输出…' />
+          <CommandList>
+            <CommandEmpty className='py-4 text-center text-xs text-muted-foreground'>
+              {variables.length === 0
+                ? '暂无可汇聚的分支输出，请先为并行分支节点配置输出字段'
+                : '未找到匹配字段'}
+            </CommandEmpty>
+            <CommandGroup>
+              {variables.map((variable) => (
+                <CommandItem
+                  key={`${variable.source}:${variable.token}`}
+                  onSelect={() => {
+                    onChange(variable.token, variable)
+                    setOpen(false)
+                  }}
+                  value={`${formatVariableLabel(variable)} ${variable.path.join('.')}`}
+                >
+                  <Check
+                    className={cn(
+                      'size-3.5 shrink-0',
+                      matched?.token === variable.token
+                        ? 'opacity-100'
+                        : 'opacity-0'
+                    )}
+                  />
+                  <span className='min-w-0 flex-1 truncate text-xs'>
+                    {formatVariableLabel(variable)}
+                  </span>
+                  <span className='shrink-0 text-[11px] text-muted-foreground'>
+                    {formatVariableType(variable)}
+                  </span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  )
+}
 
 /**
  * 并行处理节点配置：
@@ -127,7 +253,8 @@ export function ParallelNodeEditor({ nodeId }: { nodeId: string }) {
 
 /**
  * 分支汇聚节点配置：
- * 锁定“等待全部并行分支完成”（与引擎能力严格一致，不暴露不可编译选项）。
+ * - 锁定“等待全部并行分支完成”（与 Conductor JOIN 语义严格一致）
+ * - 主配置区提供「汇聚输出映射」：将各并行分支的结构化结果汇聚为统一输出，供下游节点直接引用
  */
 export function JoinNodeEditor({
   nodeId,
@@ -136,7 +263,10 @@ export function JoinNodeEditor({
   nodeId: string
   config: JoinConfig
 }) {
-  const { canvas, focusNode, updateNodeOutputSchema } = useWorkflowEditorStore()
+  const { canvas, focusNode, updateNodeConfig, updateNodeOutputSchema } =
+    useWorkflowEditorStore()
+  const branchVariables = useJoinBranchVariables(nodeId)
+  const outputMappings = config.outputMappings ?? []
 
   const incomingSources = canvas.edges
     .filter((edge) => edge.target === nodeId)
@@ -147,6 +277,57 @@ export function JoinNodeEditor({
   const pairedParallel = pairedParallelId
     ? canvas.nodes.find((node) => node.id === pairedParallelId) ?? null
     : null
+
+  const addMapping = () => {
+    const names = new Set(outputMappings.map((item) => item.name))
+    const unusedVar = branchVariables.find(
+      (v) => !outputMappings.some((m) => m.value === v.token)
+    )
+    let idx = outputMappings.length + 1
+    let name =
+      unusedVar && unusedVar.path.length > 0
+        ? unusedVar.path[unusedVar.path.length - 1]
+        : `branch_out_${idx}`
+    while (names.has(name)) {
+      idx += 1
+      name = `branch_out_${idx}`
+    }
+    const next: NodeOutputMapping = {
+      name,
+      label: unusedVar?.description || `汇聚结果 ${idx}`,
+      type:
+        unusedVar &&
+        ['string', 'number', 'boolean', 'object', 'array'].includes(
+          unusedVar.type
+        )
+          ? (unusedVar.type as NodeOutputMapping['type'])
+          : 'string',
+      value: unusedVar?.token ?? '',
+    }
+    updateNodeConfig(nodeId, {
+      ...config,
+      outputMappings: [...outputMappings, next],
+    })
+  }
+
+  const updateMapping = (
+    index: number,
+    patch: Partial<NodeOutputMapping>
+  ) => {
+    updateNodeConfig(nodeId, {
+      ...config,
+      outputMappings: outputMappings.map((item, idx) =>
+        idx === index ? { ...item, ...patch } : item
+      ),
+    })
+  }
+
+  const removeMapping = (index: number) => {
+    updateNodeConfig(nodeId, {
+      ...config,
+      outputMappings: outputMappings.filter((_, idx) => idx !== index),
+    })
+  }
 
   return (
     <div className='flex flex-col gap-4' data-testid='join-node-editor'>
@@ -163,7 +344,7 @@ export function JoinNodeEditor({
               </span>
             </TooltipTrigger>
             <TooltipContent className='max-w-60 text-xs'>
-              当前流程引擎仅支持全部并行分支完成后汇合继续，确保下游引用的各分支数据完整可用。
+              等待全部并行分支完成后汇总各分支产出，确保下游引用的数据完整一致。
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
@@ -211,12 +392,121 @@ export function JoinNodeEditor({
         </div>
       )}
 
-      <Accordion type='multiple'>
+      {/* 汇聚输出映射（主配置区） */}
+      <div
+        className='flex flex-col gap-2 border-t pt-4'
+        data-testid='join-output-mappings-section'
+      >
+        <div className='flex items-center justify-between gap-2'>
+          <div className='flex flex-col gap-0.5'>
+            <span className='text-xs font-medium'>
+              汇聚输出映射
+              {outputMappings.length > 0 ? `（${outputMappings.length}）` : ''}
+            </span>
+            <span className='text-[11px] text-muted-foreground'>
+              将各并行分支结果统一打包输出，下游步骤可直接通过 @ 引用。
+            </span>
+          </div>
+          <Button
+            className='h-7 shrink-0 px-2 text-xs'
+            data-testid='join-add-output-mapping'
+            onClick={addMapping}
+            size='sm'
+            type='button'
+            variant='outline'
+          >
+            <Plus className='size-3.5' />
+            添加汇聚输出
+          </Button>
+        </div>
+
+        {outputMappings.length === 0 ? (
+          <p className='rounded-md border border-dashed px-2.5 py-2 text-xs text-muted-foreground'>
+            尚未映射分支输出。点击“添加汇聚输出”选择各并行分支的产物字段，避免下游无法引用分支结果。
+          </p>
+        ) : (
+          <div className='flex flex-col gap-2'>
+            {outputMappings.map((mapping, idx) => (
+              <div
+                className='flex flex-col gap-1.5 rounded-md border bg-muted/15 p-2.5'
+                data-testid={`join-output-row-${idx}`}
+                key={idx}
+              >
+                <div className='flex items-center gap-1.5'>
+                  <Input
+                    aria-label='汇聚字段展示名'
+                    className='h-7 min-w-0 flex-1 text-xs'
+                    onChange={(e) =>
+                      updateMapping(idx, { label: e.target.value })
+                    }
+                    placeholder='展示名（如外部调研）'
+                    value={mapping.label ?? ''}
+                  />
+                  <Input
+                    aria-label='汇聚字段标识'
+                    className='h-7 w-28 shrink-0 font-mono text-xs'
+                    onChange={(e) =>
+                      updateMapping(idx, { name: e.target.value.trim() })
+                    }
+                    placeholder='字段标识'
+                    value={mapping.name}
+                  />
+                  <Select
+                    onValueChange={(value) =>
+                      updateMapping(idx, {
+                        type: value as NodeOutputMapping['type'],
+                      })
+                    }
+                    value={mapping.type ?? 'string'}
+                  >
+                    <SelectTrigger className='h-7 w-[72px] shrink-0 px-2 text-xs'>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {OUTPUT_TYPES.map((t) => (
+                        <SelectItem key={t.value} value={t.value}>
+                          {t.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    aria-label={`移除汇聚输出 ${mapping.label || mapping.name}`}
+                    className='size-7 shrink-0 text-muted-foreground hover:text-destructive'
+                    onClick={() => removeMapping(idx)}
+                    size='icon'
+                    type='button'
+                    variant='ghost'
+                  >
+                    <Trash2 className='size-3.5' />
+                  </Button>
+                </div>
+
+                <BranchVarPicker
+                  onChange={(token, picked) =>
+                    updateMapping(idx, {
+                      value: token,
+                      ...(mapping.name.startsWith('branch_out_') &&
+                      picked.path.length > 0
+                        ? { name: picked.path[picked.path.length - 1] }
+                        : {}),
+                    })
+                  }
+                  token={typeof mapping.value === 'string' ? mapping.value : ''}
+                  variables={branchVariables}
+                />
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <Accordion className='border-t pt-1' type='multiple'>
         <AccordionItem className='border-b-0' value='join-output-schema'>
           <AccordionTrigger className='py-2 text-xs font-medium'>
-            汇总输出字段
+            高级设置 · 补充输出声明
             {(config.outputSchema?.length ?? 0) > 0 && (
-              <span className='ms-1 text-muted-foreground font-normal'>
+              <span className='ms-1 font-normal text-muted-foreground'>
                 （{config.outputSchema?.length}）
               </span>
             )}

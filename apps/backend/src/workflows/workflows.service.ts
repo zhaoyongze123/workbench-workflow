@@ -4,37 +4,49 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { and, desc, eq, max, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   CompileValidationError,
   UnsupportedCompileFeatureError,
+  buildWorkflowExportDocument,
   businessConfigSchema,
+  collectReferencedAgentCodes,
   compileWorkflowDraft,
   editorCanvasDocumentSchema,
+  parseWorkflowImportPayload,
+  sanitizeTriggerConfigForTransfer,
   toConductorWorkflowName,
   type ConductorTaskDef,
   type ConductorWorkflowDef,
   type EditorCanvasDocument,
   type WorkbenchBusinessConfig,
+  type WorkflowExportDocument,
+  type WorkflowImportWarning,
 } from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
   triggerRecords,
   workflowCapabilities,
   workflowRuns,
-  workflowShares,
   workflowTriggers,
   workflowVersions,
   workflows,
   type PublishedWorkflowSnapshot,
+  type TriggerType,
   type WorkflowConcurrencyPolicy,
 } from '../common/database/schema.js';
 import {
   ConductorAdapter,
   ConductorRequestError,
 } from '../integrations/conductor/conductor.adapter.js';
+import {
+  UnsupportedCapabilityError,
+  WORKBENCH_PORT,
+  type WorkbenchPort,
+} from '../integrations/workbench/workbench.port.js';
 import {
   validateWorkflowDraft,
   type WorkflowValidationResult,
@@ -103,11 +115,26 @@ const validateDraftSchema = z
   })
   .strict();
 
+export interface WorkflowImportResult {
+  workflow: WorkflowDraftView;
+  triggers: Array<{
+    id: string;
+    name: string;
+    type: TriggerType;
+    enabled: boolean;
+  }>;
+  warnings: WorkflowImportWarning[];
+  validation: WorkflowValidationResult;
+}
+
 @Injectable()
 export class WorkflowsService {
   constructor(
     @Inject(DATABASE) private readonly db: Database,
     private readonly conductor: ConductorAdapter,
+    @Optional()
+    @Inject(WORKBENCH_PORT)
+    private readonly workbench?: WorkbenchPort,
   ) {}
 
   async list(): Promise<
@@ -158,6 +185,150 @@ export class WorkflowsService {
   async get(workflowId: string): Promise<WorkflowDraftView> {
     const row = await this.requireRow(workflowId);
     return this.toView(row);
+  }
+
+  /**
+   * 导出工作流定义 JSON：
+   * - 草稿与已发布工作流均可直接导出当前流程定义；
+   * - 自动剥离凭证、密钥、授权信息、运行记录与历史产物。
+   */
+  async exportDefinition(workflowId: string): Promise<WorkflowExportDocument> {
+    const row = await this.requireRow(workflowId);
+    const triggers = await this.db
+      .select()
+      .from(workflowTriggers)
+      .where(eq(workflowTriggers.workflowId, row.id));
+    return buildWorkflowExportDocument({
+      name: row.name,
+      canvas: row.canvas,
+      business: row.businessConfig,
+      triggers: triggers.map((trigger) => ({
+        name: trigger.name,
+        type: trigger.type,
+        config: trigger.config,
+      })),
+    });
+  }
+
+  /**
+   * 导入工作流定义 JSON：
+   * - 始终创建独立的新工作流草稿，不覆盖已有工作流；
+   * - 校验结构与 Agent 资源引用，并返回非阻断告警；
+   * - 触发器配置自动脱敏并默认停用。
+   */
+  async importDefinition(body: unknown): Promise<WorkflowImportResult> {
+    const parsed = parseWorkflowImportPayload(body);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        code: 'INVALID_WORKFLOW_IMPORT',
+        message: '工作流 JSON 文件格式不合法，请确认导出来源完整',
+        issues: parsed.issues,
+      });
+    }
+
+    const { definition, nameOverride } = parsed;
+    const baseName = (nameOverride ?? definition.workflow.name).trim();
+    let finalName = baseName;
+    if (!nameOverride) {
+      const escapedPrefix = baseName.replace(/[%_\\]/g, '\\$&');
+      const existingRows = await this.db
+        .select({ name: workflows.name })
+        .from(workflows)
+        .where(sql`${workflows.name} like ${`${escapedPrefix}%`} escape '\\'`);
+      const existingNames = new Set(existingRows.map((item) => item.name));
+      if (existingNames.has(finalName)) {
+        let suffix = 1;
+        while (
+          existingNames.has(
+            suffix === 1 ? `${baseName}（导入）` : `${baseName}（导入 ${suffix}）`,
+          )
+        ) {
+          suffix += 1;
+        }
+        finalName =
+          suffix === 1 ? `${baseName}（导入）` : `${baseName}（导入 ${suffix}）`;
+      }
+    }
+
+    const warnings: WorkflowImportWarning[] = [];
+    const referencedAgents = collectReferencedAgentCodes(
+      definition.workflow.business,
+    );
+    if (referencedAgents.length > 0 && this.workbench) {
+      try {
+        const availableAgents = await this.workbench.listAgents();
+        const availableIds = new Set(availableAgents.map((agent) => agent.id));
+        const seenMissing = new Set<string>();
+        for (const ref of referencedAgents) {
+          const dedupKey = `${ref.nodeId}:${ref.agentCode}`;
+          if (!availableIds.has(ref.agentCode) && !seenMissing.has(dedupKey)) {
+            seenMissing.add(dedupKey);
+            warnings.push({
+              code: 'MISSING_AGENT_REFERENCE',
+              nodeId: ref.nodeId,
+              message: `节点引用的智能体「${ref.agentCode}」在当前环境中不存在，请重新选择`,
+            });
+          }
+        }
+      } catch (error) {
+        if (!(error instanceof UnsupportedCapabilityError)) {
+          // 资源查询失败不阻断导入，交由用户在编辑器中核对
+        }
+      }
+    }
+
+    const created = await this.create({
+      name: finalName,
+      canvas: definition.workflow.canvas,
+      business: definition.workflow.business,
+    });
+
+    const sanitizedTriggers = definition.triggers.map((trigger) => ({
+      workflowId: created.id,
+      name: trigger.name,
+      type: trigger.type,
+      config: sanitizeTriggerConfigForTransfer(trigger.config),
+      enabled: false,
+    }));
+
+    const triggerRows =
+      sanitizedTriggers.length > 0
+        ? await this.db
+            .insert(workflowTriggers)
+            .values(sanitizedTriggers)
+            .returning()
+        : [];
+
+    if (triggerRows.length > 0) {
+      warnings.push({
+        code: 'TRIGGER_DISABLED_BY_DEFAULT',
+        message: `已导入 ${triggerRows.length} 个触发器并默认停用，请确认配置后按需启用`,
+      });
+      if (triggerRows.some((trigger) => trigger.type === 'webhook')) {
+        warnings.push({
+          code: 'TRIGGER_SECRET_REQUIRED',
+          message: 'Webhook 触发器的校验密钥不包含在导出文件中，启用前请重新配置',
+        });
+      }
+    }
+
+    const validation = validateWorkflowDraft({
+      workflowId: created.id,
+      canvas: created.canvas,
+      business: created.business,
+    });
+
+    return {
+      workflow: created,
+      triggers: triggerRows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        type: row.type,
+        enabled: row.enabled,
+      })),
+      warnings,
+      validation,
+    };
   }
 
   async saveDraft(workflowId: string, body: unknown): Promise<WorkflowDraftView> {
@@ -258,9 +429,11 @@ export class WorkflowsService {
     }
 
     try {
-      for (const taskDef of compiled.taskDefs) {
-        await this.conductor.ensureTaskDef(taskDef);
-      }
+      await Promise.all(
+        compiled.taskDefs.map((taskDef) =>
+          this.conductor.ensureTaskDef(taskDef),
+        ),
+      );
       await this.conductor.registerWorkflow(compiled.workflowDef);
     } catch (error) {
       if (error instanceof ConductorRequestError) {
@@ -313,7 +486,11 @@ export class WorkflowsService {
   async listVersions(workflowId: string): Promise<WorkflowVersionView[]> {
     const row = await this.requireRow(workflowId);
     const rows = await this.db
-      .select()
+      .select({
+        version: workflowVersions.version,
+        definition: workflowVersions.definition,
+        createdAt: workflowVersions.createdAt,
+      })
       .from(workflowVersions)
       .where(eq(workflowVersions.workflowId, row.id))
       .orderBy(desc(workflowVersions.version));
@@ -437,36 +614,44 @@ export class WorkflowsService {
     const testDefinitionName = `ww_test_${row.id}`;
     const testVersions = new Set<number>(testRuns.map((item) => item.version));
 
+    const deleteTargets: Array<{ name: string; version: number }> = [];
     for (const [name, versions] of [
       [toConductorWorkflowName(row.id), versionsToDelete],
       [testDefinitionName, testVersions],
     ] as const) {
       for (const version of versions) {
-        try {
-          await this.conductor.deleteWorkflowDefinition(name, version);
-        } catch (error) {
-          if (error instanceof ConductorRequestError) {
-            // 引擎侧已不存在的版本无需阻断本地清理
-            if (error.status === 404) continue;
-            throw new BadGatewayException({
-              code: 'CONDUCTOR_DELETE_FAILED',
-              message: `删除 Conductor 工作流定义 ${name} v${version} 失败: ${error.message}`,
-            });
-          }
-          throw error;
-        }
+        deleteTargets.push({ name, version });
       }
     }
 
+    const CONCURRENCY = 6;
+    for (let i = 0; i < deleteTargets.length; i += CONCURRENCY) {
+      const batch = deleteTargets.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        batch.map(async ({ name, version }) => {
+          try {
+            await this.conductor.deleteWorkflowDefinition(name, version);
+          } catch (error) {
+            if (error instanceof ConductorRequestError) {
+              // 引擎侧已不存在的版本无需阻断本地清理
+              if (error.status === 404) return;
+              throw new BadGatewayException({
+                code: 'CONDUCTOR_DELETE_FAILED',
+                message: `删除 Conductor 工作流定义 ${name} v${version} 失败: ${error.message}`,
+              });
+            }
+            throw error;
+          }
+        }),
+      );
+    }
+
     await this.db.transaction(async (tx) => {
-      // 先清理依赖工作流的外键关联，再删除运行投影、分享、能力与草稿行
+      // 先清理依赖工作流的外键关联，再删除运行投影、能力与草稿行
       await tx
         .delete(triggerRecords)
         .where(eq(triggerRecords.workflowId, row.id));
       await tx.delete(workflowRuns).where(eq(workflowRuns.workflowId, row.id));
-      await tx
-        .delete(workflowShares)
-        .where(eq(workflowShares.workflowId, row.id));
       await tx
         .delete(workflowCapabilities)
         .where(eq(workflowCapabilities.workflowId, row.id));

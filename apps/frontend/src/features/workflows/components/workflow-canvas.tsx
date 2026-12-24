@@ -74,7 +74,11 @@ import {
   type PinnedSamplesMap,
 } from '../store/workflow-editor-store'
 import { WORKFLOW_NODE_DRAG_MIME } from './node-palette'
-import { INSERTABLE_NODE_OPTIONS, WorkflowEdge } from './workflow-edge'
+import {
+  INSERTABLE_AGENT_OPTIONS,
+  INSERTABLE_CONTROL_OPTIONS,
+  WorkflowEdge,
+} from './workflow-edge'
 import { WorkflowNodeCard, type WorkflowFlowNodeData } from './workflow-node'
 
 const nodeTypes: NodeTypes = {
@@ -130,9 +134,37 @@ function getSourceHandles(
   return undefined
 }
 
+interface EdgeTopologyIndex {
+  outgoingCountByNode: Map<string, number>
+  incomingCountByNode: Map<string, number>
+  connectedHandleKeys: Set<string>
+}
+
+function buildEdgeTopologyIndex(
+  edges: ReturnType<typeof useWorkflowEditorStore>['canvas']['edges']
+): EdgeTopologyIndex {
+  const outgoingCountByNode = new Map<string, number>()
+  const incomingCountByNode = new Map<string, number>()
+  const connectedHandleKeys = new Set<string>()
+  for (const edge of edges) {
+    outgoingCountByNode.set(
+      edge.source,
+      (outgoingCountByNode.get(edge.source) ?? 0) + 1
+    )
+    incomingCountByNode.set(
+      edge.target,
+      (incomingCountByNode.get(edge.target) ?? 0) + 1
+    )
+    if (edge.sourceHandle) {
+      connectedHandleKeys.add(`${edge.source}::${edge.sourceHandle}`)
+    }
+  }
+  return { outgoingCountByNode, incomingCountByNode, connectedHandleKeys }
+}
+
 function getNodeBusinessSummary(
   node: ReturnType<typeof useWorkflowEditorStore>['canvas']['nodes'][number],
-  canvas: ReturnType<typeof useWorkflowEditorStore>['canvas'],
+  edgeIndex: EdgeTopologyIndex,
   business: ReturnType<typeof useWorkflowEditorStore>['business'],
   agentMap: Map<string, WorkbenchAgentSummary>,
   errors: string[]
@@ -182,19 +214,27 @@ function getNodeBusinessSummary(
     case 'human': {
       const hasTitle = config.title.trim().length > 0
       const validRoles = config.assigneeRoles.filter((r) => r.trim().length > 0)
-      if (!hasTitle || validRoles.length === 0) {
-        return { summary: '待配置待办标题与角色', needsConfig: true }
+      const validUsers = (config.assigneeUsers ?? []).filter(
+        (u) => u.trim().length > 0
+      )
+      const assigneeCount = validRoles.length + validUsers.length
+      if (!hasTitle || assigneeCount === 0) {
+        return { summary: '待配置待办标题与处理人', needsConfig: true }
       }
+      const modeLabel =
+        config.mode === 'input'
+          ? '信息补充'
+          : config.mode === 'action'
+            ? '人工处理'
+            : '审批确认'
       return {
-        summary: `${config.title} · ${validRoles.length} 个角色`,
+        summary: `${modeLabel} · ${config.title}`,
         needsConfig: hasErrors,
       }
     }
     case 'condition': {
       const connectedCount = config.branches.filter((branch) =>
-        canvas.edges.some(
-          (edge) => edge.source === node.id && edge.sourceHandle === branch.id
-        )
+        edgeIndex.connectedHandleKeys.has(`${node.id}::${branch.id}`)
       ).length
       return {
         summary: `${config.branches.length} 条路径 · 已连 ${connectedCount} 条`,
@@ -202,9 +242,7 @@ function getNodeBusinessSummary(
       }
     }
     case 'parallel': {
-      const branchCount = canvas.edges.filter(
-        (edge) => edge.source === node.id
-      ).length
+      const branchCount = edgeIndex.outgoingCountByNode.get(node.id) ?? 0
       return {
         summary:
           branchCount > 0
@@ -214,25 +252,31 @@ function getNodeBusinessSummary(
       }
     }
     case 'join': {
-      const incomingCount = canvas.edges.filter(
-        (edge) => edge.target === node.id
-      ).length
+      const incomingCount = edgeIndex.incomingCountByNode.get(node.id) ?? 0
+      const mappedCount = config.outputMappings?.length ?? 0
+      const base =
+        incomingCount > 0
+          ? `等待全部 ${incomingCount} 条分支`
+          : '等待全部分支完成'
       return {
-        summary:
-          incomingCount > 0
-            ? `等待全部 ${incomingCount} 条分支完成`
-            : '等待全部分支完成',
+        summary: mappedCount > 0 ? `${base} · 汇总 ${mappedCount} 项` : base,
         needsConfig: hasErrors,
       }
     }
-    case 'loop':
+    case 'loop': {
+      const varCount = config.variables?.length ?? 0
+      const outCount = config.outputMappings?.length ?? 0
+      const extras: string[] = [`上限 ${config.maxIterations} 轮`]
+      if (varCount > 0) extras.push(`${varCount} 个跨轮变量`)
+      if (outCount > 0) extras.push(`${outCount} 项输出`)
       return {
         summary:
           config.mode === 'collection'
-            ? `遍历列表 · 上限 ${config.maxIterations} 次`
-            : `条件重复 · 上限 ${config.maxIterations} 次`,
+            ? `遍历列表 · ${extras.join(' · ')}`
+            : `条件迭代 · ${extras.join(' · ')}`,
         needsConfig: hasErrors,
       }
+    }
     case 'supervisor': {
       const missingGoal = !config.goal.trim()
       const validAgents = config.allowedAgents.filter((a) => a.trim().length > 0)
@@ -247,6 +291,54 @@ function getNodeBusinessSummary(
   }
 }
 
+function sameStringArray(a?: string[], b?: string[]): boolean {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function sameSourceHandles(
+  a?: WorkflowFlowNodeData['sourceHandles'],
+  b?: WorkflowFlowNodeData['sourceHandles']
+): boolean {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      a[i].id !== b[i].id ||
+      a[i].label !== b[i].label ||
+      a[i].isDefault !== b[i].isDefault ||
+      a[i].connected !== b[i].connected
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function sameNodeData(
+  a: WorkflowFlowNodeData,
+  b: WorkflowFlowNodeData
+): boolean {
+  return (
+    a.label === b.label &&
+    a.kind === b.kind &&
+    a.summary === b.summary &&
+    a.needsConfig === b.needsConfig &&
+    a.hasPinnedSample === b.hasPinnedSample &&
+    a.status === b.status &&
+    a.loopBox?.width === b.loopBox?.width &&
+    a.loopBox?.height === b.loopBox?.height &&
+    a.loopBox?.childCount === b.loopBox?.childCount &&
+    sameStringArray(a.validationErrors, b.validationErrors) &&
+    sameStringArray(a.validationWarnings, b.validationWarnings) &&
+    sameSourceHandles(a.sourceHandles, b.sourceHandles)
+  )
+}
+
 function toFlowNodes(
   canvas: ReturnType<typeof useWorkflowEditorStore>['canvas'],
   business: ReturnType<typeof useWorkflowEditorStore>['business'],
@@ -254,8 +346,12 @@ function toFlowNodes(
   nodeRunStatuses: ReturnType<typeof useWorkflowEditorStore>['nodeRunStatuses'],
   pinnedSamples: PinnedSamplesMap,
   agentMap: Map<string, WorkbenchAgentSummary>,
-  validationIssues: WorkflowValidationIssue[]
+  validationIssues: WorkflowValidationIssue[],
+  prevNodes?: FlowNode[]
 ): FlowNode[] {
+  const prevById = prevNodes
+    ? new Map(prevNodes.map((item) => [item.id, item]))
+    : null
   const selected = new Set(selectedNodeIds)
   const loopBounds = computeLoopContainerBounds(canvas)
   const childCountByLoop = new Map<string, number>()
@@ -268,12 +364,7 @@ function toFlowNodes(
     }
   }
 
-  const connectedHandleKeys = new Set<string>()
-  for (const edge of canvas.edges) {
-    if (edge.sourceHandle) {
-      connectedHandleKeys.add(`${edge.source}::${edge.sourceHandle}`)
-    }
-  }
+  const edgeIndex = buildEdgeTopologyIndex(canvas.edges)
 
   const errorsByNode = new Map<string, string[]>()
   const warningsByNode = new Map<string, string[]>()
@@ -296,7 +387,7 @@ function toFlowNodes(
     const validationWarnings = warningsByNode.get(node.id) ?? []
     const { summary, needsConfig } = getNodeBusinessSummary(
       node,
-      canvas,
+      edgeIndex,
       business,
       agentMap,
       validationErrors
@@ -307,32 +398,53 @@ function toFlowNodes(
         ? Boolean(pinnedSamples[WORKFLOW_INPUT_PIN_KEY])
         : Boolean(pinnedSamples[node.id])
 
+    const position = bounds ? { x: bounds.x, y: bounds.y } : node.position
+    const isSelected = selected.has(node.id)
+    const zIndex = node.kind === 'loop' ? -1 : 10
+    const nextData: WorkflowFlowNodeData = {
+      label: node.label,
+      kind: node.kind,
+      summary,
+      needsConfig,
+      validationErrors,
+      validationWarnings,
+      hasPinnedSample,
+      status: nodeRunStatuses[node.id],
+      sourceHandles: getSourceHandles(
+        node,
+        business,
+        edgeIndex.connectedHandleKeys
+      ),
+      ...(bounds
+        ? {
+            loopBox: {
+              width: bounds.width,
+              height: bounds.height,
+              childCount: childCountByLoop.get(node.id) ?? 0,
+            },
+          }
+        : {}),
+    }
+
+    const prev = prevById?.get(node.id)
+    if (
+      prev &&
+      prev.position.x === position.x &&
+      prev.position.y === position.y &&
+      Boolean(prev.selected) === isSelected &&
+      prev.zIndex === zIndex &&
+      sameNodeData(prev.data as WorkflowFlowNodeData, nextData)
+    ) {
+      return prev
+    }
+
     return {
       id: node.id,
       type: 'workflow',
-      position: bounds ? { x: bounds.x, y: bounds.y } : node.position,
-      selected: selected.has(node.id),
-      zIndex: node.kind === 'loop' ? -1 : 10,
-      data: {
-        label: node.label,
-        kind: node.kind,
-        summary,
-        needsConfig,
-        validationErrors,
-        validationWarnings,
-        hasPinnedSample,
-        status: nodeRunStatuses[node.id],
-        sourceHandles: getSourceHandles(node, business, connectedHandleKeys),
-        ...(bounds
-          ? {
-              loopBox: {
-                width: bounds.width,
-                height: bounds.height,
-                childCount: childCountByLoop.get(node.id) ?? 0,
-              },
-            }
-          : {}),
-      } satisfies WorkflowFlowNodeData,
+      position,
+      selected: isSelected,
+      zIndex,
+      data: nextData,
     }
   })
 }
@@ -358,7 +470,7 @@ export function WorkflowCanvas() {
     redo,
     addNode,
     addNodeAndConnect,
-    moveNode,
+    moveNodes,
     connectNodes,
     setSelectionFromFlow,
     deleteNode,
@@ -404,7 +516,7 @@ export function WorkflowCanvas() {
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setFlowNodes(
+    setFlowNodes((prevNodes) =>
       toFlowNodes(
         canvas,
         business,
@@ -412,7 +524,8 @@ export function WorkflowCanvas() {
         nodeRunStatuses,
         pinnedSamples,
         agentMap,
-        liveValidation.issues
+        liveValidation.issues,
+        prevNodes
       )
     )
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -429,17 +542,31 @@ export function WorkflowCanvas() {
   useEffect(() => {
     const selected = new Set(selectedEdgeIds)
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setFlowEdges(
-      canvas.edges.map((edge) => ({
-        id: edge.id,
-        type: 'workflow',
-        source: edge.source,
-        target: edge.target,
-        sourceHandle: edge.sourceHandle,
-        selected: selected.has(edge.id),
-        deletable: true,
-      }))
-    )
+    setFlowEdges((prevEdges) => {
+      const prevById = new Map(prevEdges.map((item) => [item.id, item]))
+      return canvas.edges.map((edge) => {
+        const isSelected = selected.has(edge.id)
+        const prev = prevById.get(edge.id)
+        if (
+          prev &&
+          prev.source === edge.source &&
+          prev.target === edge.target &&
+          prev.sourceHandle === edge.sourceHandle &&
+          Boolean(prev.selected) === isSelected
+        ) {
+          return prev
+        }
+        return {
+          id: edge.id,
+          type: 'workflow',
+          source: edge.source,
+          target: edge.target,
+          sourceHandle: edge.sourceHandle,
+          selected: isSelected,
+          deletable: true,
+        }
+      })
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canvas.edges, selectedEdgeIdsKey])
 
@@ -547,14 +674,16 @@ export function WorkflowCanvas() {
 
   const handleNodeDragStop: OnNodeDrag = useCallback(
     (_, node, draggedNodes) => {
-      for (const dragged of draggedNodes ?? [node]) {
-        moveNode(dragged.id, {
+      const moved = (draggedNodes ?? [node]).map((dragged) => ({
+        id: dragged.id,
+        position: {
           x: Math.round(dragged.position.x),
           y: Math.round(dragged.position.y),
-        })
-      }
+        },
+      }))
+      moveNodes(moved)
     },
-    [moveNode]
+    [moveNodes]
   )
 
   const handleNodeClick = useCallback(
@@ -698,12 +827,6 @@ export function WorkflowCanvas() {
       const node = canvas.nodes.find((item) => item.id === id)
       return node && node.kind !== 'start' && node.kind !== 'end'
     })
-  const agentOptions = INSERTABLE_NODE_OPTIONS.filter(
-    (opt) => opt.group === '智能体'
-  )
-  const controlOptions = INSERTABLE_NODE_OPTIONS.filter(
-    (opt) => opt.group === '流程控制'
-  )
 
   return (
     <div
@@ -734,6 +857,7 @@ export function WorkflowCanvas() {
         onNodesDelete={handleNodesDelete}
         onPaneClick={handlePaneClick}
         onSelectionChange={handleSelectionChange}
+        onlyRenderVisibleElements
         proOptions={PRO_OPTIONS}
       >
         <Background />
@@ -761,82 +885,84 @@ export function WorkflowCanvas() {
               添加节点
             </Button>
           </PopoverTrigger>
-          <PopoverContent align='start' className='w-56 p-0' sideOffset={6}>
-            <Command>
-              <CommandInput className='h-8 text-xs' placeholder='搜索节点…' />
-              <CommandList>
-                <CommandEmpty>无匹配节点</CommandEmpty>
-                <CommandGroup heading='智能体'>
-                  {agentOptions.map((option) => {
-                    const Icon = option.icon
-                    return (
-                      <CommandItem
-                        draggable
-                        key={option.kind}
-                        onDragStart={(event) => {
-                          event.dataTransfer.setData(
-                            WORKFLOW_NODE_DRAG_MIME,
-                            option.kind
-                          )
-                          event.dataTransfer.effectAllowed = 'move'
-                        }}
-                        onSelect={() => handleAddNodeAtCenter(option.kind)}
-                        value={`${option.label} ${option.kind}`}
-                      >
-                        <Icon className='text-muted-foreground' />
-                        <span>{option.label}</span>
-                      </CommandItem>
-                    )
-                  })}
-                </CommandGroup>
-                <CommandGroup heading='流程控制'>
-                  {controlOptions.map((option) => {
-                    const Icon = option.icon
-                    return (
-                      <CommandItem
-                        draggable
-                        key={option.kind}
-                        onDragStart={(event) => {
-                          event.dataTransfer.setData(
-                            WORKFLOW_NODE_DRAG_MIME,
-                            option.kind
-                          )
-                          event.dataTransfer.effectAllowed = 'move'
-                        }}
-                        onSelect={() => handleAddNodeAtCenter(option.kind)}
-                        value={`${option.label} ${option.kind}`}
-                      >
-                        <Icon className='text-muted-foreground' />
-                        <span>{option.label}</span>
-                      </CommandItem>
-                    )
-                  })}
-                </CommandGroup>
-                {(!hasStartNode || !hasEndNode) && (
-                  <CommandGroup heading='起止'>
-                    {!hasStartNode && (
-                      <CommandItem
-                        onSelect={() => handleAddNodeAtCenter('start')}
-                        value='开始 start'
-                      >
-                        <PlayCircle className='text-muted-foreground' />
-                        <span>开始</span>
-                      </CommandItem>
-                    )}
-                    {!hasEndNode && (
-                      <CommandItem
-                        onSelect={() => handleAddNodeAtCenter('end')}
-                        value='结束 end'
-                      >
-                        <Square className='text-muted-foreground' />
-                        <span>结束</span>
-                      </CommandItem>
-                    )}
+          {addPopoverOpen && (
+            <PopoverContent align='start' className='w-56 p-0' sideOffset={6}>
+              <Command>
+                <CommandInput className='h-8 text-xs' placeholder='搜索节点…' />
+                <CommandList>
+                  <CommandEmpty>无匹配节点</CommandEmpty>
+                  <CommandGroup heading='智能体'>
+                    {INSERTABLE_AGENT_OPTIONS.map((option) => {
+                      const Icon = option.icon
+                      return (
+                        <CommandItem
+                          draggable
+                          key={option.kind}
+                          onDragStart={(event) => {
+                            event.dataTransfer.setData(
+                              WORKFLOW_NODE_DRAG_MIME,
+                              option.kind
+                            )
+                            event.dataTransfer.effectAllowed = 'move'
+                          }}
+                          onSelect={() => handleAddNodeAtCenter(option.kind)}
+                          value={`${option.label} ${option.kind}`}
+                        >
+                          <Icon className='text-muted-foreground' />
+                          <span>{option.label}</span>
+                        </CommandItem>
+                      )
+                    })}
                   </CommandGroup>
-                )}
-              </CommandList>
-            </Command>
-          </PopoverContent>
+                  <CommandGroup heading='流程控制'>
+                    {INSERTABLE_CONTROL_OPTIONS.map((option) => {
+                      const Icon = option.icon
+                      return (
+                        <CommandItem
+                          draggable
+                          key={option.kind}
+                          onDragStart={(event) => {
+                            event.dataTransfer.setData(
+                              WORKFLOW_NODE_DRAG_MIME,
+                              option.kind
+                            )
+                            event.dataTransfer.effectAllowed = 'move'
+                          }}
+                          onSelect={() => handleAddNodeAtCenter(option.kind)}
+                          value={`${option.label} ${option.kind}`}
+                        >
+                          <Icon className='text-muted-foreground' />
+                          <span>{option.label}</span>
+                        </CommandItem>
+                      )
+                    })}
+                  </CommandGroup>
+                  {(!hasStartNode || !hasEndNode) && (
+                    <CommandGroup heading='起止'>
+                      {!hasStartNode && (
+                        <CommandItem
+                          onSelect={() => handleAddNodeAtCenter('start')}
+                          value='开始 start'
+                        >
+                          <PlayCircle className='text-muted-foreground' />
+                          <span>开始</span>
+                        </CommandItem>
+                      )}
+                      {!hasEndNode && (
+                        <CommandItem
+                          onSelect={() => handleAddNodeAtCenter('end')}
+                          value='结束 end'
+                        >
+                          <Square className='text-muted-foreground' />
+                          <span>结束</span>
+                        </CommandItem>
+                      )}
+                    </CommandGroup>
+                  )}
+                </CommandList>
+              </Command>
+            </PopoverContent>
+          )}
         </Popover>
       </div>
 
@@ -1000,7 +1126,7 @@ export function WorkflowCanvas() {
             <CommandList>
               <CommandEmpty>无匹配节点</CommandEmpty>
               <CommandGroup heading='智能体'>
-                {agentOptions.map((option) => {
+                {INSERTABLE_AGENT_OPTIONS.map((option) => {
                   const Icon = option.icon
                   return (
                     <CommandItem
@@ -1027,7 +1153,7 @@ export function WorkflowCanvas() {
                 })}
               </CommandGroup>
               <CommandGroup heading='流程控制'>
-                {controlOptions.map((option) => {
+                {INSERTABLE_CONTROL_OPTIONS.map((option) => {
                   const Icon = option.icon
                   return (
                     <CommandItem

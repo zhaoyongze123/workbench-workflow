@@ -42,7 +42,7 @@ import {
 } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import {
-  useOptionalWorkflowEditorStore,
+  useOptionalWorkflowEditorActions,
   type NodeRunStatus,
 } from '../store/workflow-editor-store'
 
@@ -178,7 +178,7 @@ function InlineEditableTitle({
   label: string
   className?: string
 }) {
-  const store = useOptionalWorkflowEditorStore()
+  const store = useOptionalWorkflowEditorActions()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(label)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -260,8 +260,8 @@ function NodeQuickToolbar({
   label: string
   selected?: boolean
 }) {
-  const store = useOptionalWorkflowEditorStore()
-  if (!store) return null
+  const store = useOptionalWorkflowEditorActions()
+  if (!selected || !store) return null
 
   const {
     deleteNode,
@@ -396,7 +396,7 @@ function LoopSubCanvasContainer({
   data: WorkflowFlowNodeData
   selected?: boolean
 }) {
-  const store = useOptionalWorkflowEditorStore()
+  const store = useOptionalWorkflowEditorActions()
   const width = data.loopBox?.width ?? 340
   const height = data.loopBox?.height ?? 172
   const childCount = data.loopBox?.childCount ?? 0

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
   ArrowRight,
@@ -38,7 +38,11 @@ import {
   formatRelativeTime,
   sourceLabel,
 } from '@/features/operations/run-status'
-import { CreateWorkflowDialog } from '@/features/workflows/components/create-workflow-dialog'
+const LazyCreateWorkflowDialog = lazy(() =>
+  import('@/features/workflows/components/create-workflow-dialog').then(
+    (module) => ({ default: module.CreateWorkflowDialog })
+  )
+)
 
 const chartConfig = {
   count: {
@@ -51,27 +55,33 @@ const chartConfig = {
 export function Dashboard() {
   const dashboardQuery = useDashboardQuery()
   const workflowsQuery = useWorkflowsQuery()
-  const pendingHumansQuery = useHumanTasksQuery('pending')
 
   const [createOpen, setCreateOpen] = useState(false)
 
   const summary = dashboardQuery.data
+  const pendingHumans = summary?.humanTasks.pending ?? 0
+  const failedRuns = summary?.runs.failed ?? 0
+  const runningRuns = summary?.runs.running ?? 0
+
+  const pendingHumansQuery = useHumanTasksQuery('pending', {
+    enabled: pendingHumans > 0,
+  })
+
   const workflows = workflowsQuery.data ?? []
-  const pendingTaskItems = pendingHumansQuery.data ?? []
+  const pendingTaskItems = pendingHumans > 0 ? (pendingHumansQuery.data ?? []) : []
   const isInitialLoading = dashboardQuery.isLoading && !summary
   const isRefreshing = dashboardQuery.isFetching || workflowsQuery.isFetching
 
   const handleRefresh = () => {
-    void Promise.all([
+    const tasks: Array<Promise<unknown>> = [
       dashboardQuery.refetch(),
       workflowsQuery.refetch(),
-      pendingHumansQuery.refetch(),
-    ])
+    ]
+    if (pendingHumans > 0) {
+      tasks.push(pendingHumansQuery.refetch())
+    }
+    void Promise.all(tasks)
   }
-
-  const pendingHumans = summary?.humanTasks.pending ?? 0
-  const failedRuns = summary?.runs.failed ?? 0
-  const runningRuns = summary?.runs.running ?? 0
 
   return (
     <Main>
@@ -212,10 +222,10 @@ export function Dashboard() {
 
             <Link
               className='group flex flex-col gap-2 border-t px-5 py-4 transition-colors hover:bg-muted/40 sm:border-l xl:border-t-0 xl:border-l-0'
-              to='/capabilities'
+              to='/workflows'
             >
               <div className='flex items-center justify-between text-xs text-muted-foreground'>
-                <span>触发器与能力</span>
+                <span>触发器与开放调用</span>
                 <ArrowRight className='size-3.5 opacity-0 transition-opacity group-hover:opacity-100' />
               </div>
               <div className='flex items-baseline gap-2 tabular-nums'>
@@ -419,7 +429,14 @@ export function Dashboard() {
         </div>
       ) : null}
 
-      <CreateWorkflowDialog onOpenChange={setCreateOpen} open={createOpen} />
+      {createOpen && (
+        <Suspense fallback={null}>
+          <LazyCreateWorkflowDialog
+            onOpenChange={setCreateOpen}
+            open={createOpen}
+          />
+        </Suspense>
+      )}
     </Main>
   )
 }

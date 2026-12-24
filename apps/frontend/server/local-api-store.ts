@@ -1,19 +1,22 @@
 import crypto from 'node:crypto'
 import {
-  CompileValidationError,
-  UnsupportedCompileFeatureError,
+  buildWorkflowExportDocument,
   businessConfigSchema,
+  collectReferencedAgentCodes,
   compileWorkflowDraft,
-  computeVariableVisibility,
   editorCanvasDocumentSchema,
-  findInvalidReferences,
-  validateSchemaDefinition,
+  parseWorkflowImportPayload,
+  sanitizeTriggerConfigForTransfer,
+  validateValueAgainstSchema,
+  validateWorkflowDraft,
   type ConductorTaskDef,
   type ConductorWorkflowDef,
   type EditorCanvasDocument,
   type JsonValue,
   type WorkbenchBusinessConfig,
+  type WorkflowImportWarning,
 } from '@workbench-workflow/contracts'
+import { runCompiledWorkflowLocally } from './local-conductor-runner'
 
 export class LocalApiError extends Error {
   constructor(
@@ -103,6 +106,13 @@ interface StoredRun {
   canvasSnapshot: EditorCanvasDocument
   businessSnapshot: WorkbenchBusinessConfig
   tasks: StoredRunTask[]
+  completedHumanOutputs?: Record<string, Record<string, unknown>>
+  plannedTasks?: StoredRunTask[]
+  plannedOutcome?: {
+    status: string
+    output: Record<string, JsonValue> | null
+    reasonForIncompletion: string | null
+  }
 }
 
 interface StoredTrigger {
@@ -126,28 +136,6 @@ interface StoredTriggerRecord {
   status: 'accepted' | 'rejected'
   reason: string | null
   input: Record<string, unknown> | null
-  createdAt: string
-}
-
-interface StoredShare {
-  id: string
-  workflowId: string
-  workflowName: string
-  name: string
-  version: number
-  token: string
-  enabled: boolean
-  canvas: EditorCanvasDocument
-  business: WorkbenchBusinessConfig
-  triggers: Array<{
-    name: string
-    type: 'manual' | 'schedule' | 'webhook'
-    config: Record<string, unknown>
-  }>
-  manifest: {
-    inputSchema: Array<{ name: string; type: string; required?: boolean }>
-    outputs: Array<{ name: string }>
-  }
   createdAt: string
 }
 
@@ -196,6 +184,44 @@ function extractManifest(business: WorkbenchBusinessConfig): {
     }
   }
   return { inputSchema, outputs }
+}
+
+function diffCapabilityManifests(
+  previous: {
+    inputSchema: Array<{ name: string; type: string; required?: boolean }>
+    outputs: Array<{ name: string }>
+  },
+  latest: {
+    inputSchema: Array<{ name: string; type: string; required?: boolean }>
+    outputs: Array<{ name: string }>
+  }
+): string[] {
+  const differences: string[] = []
+  const latestInputs = new Map(
+    latest.inputSchema.map((field) => [field.name, field])
+  )
+  for (const field of previous.inputSchema) {
+    const next = latestInputs.get(field.name)
+    if (!next) {
+      differences.push(`输入字段 ${field.name} 已在新版本删除`)
+      continue
+    }
+    if (next.type !== field.type) {
+      differences.push(
+        `输入字段 ${field.name} 类型变化: ${field.type} → ${next.type}`
+      )
+    }
+    if (next.required && !field.required) {
+      differences.push(`输入字段 ${field.name} 由可选变为必填`)
+    }
+  }
+  const latestOutputs = new Set(latest.outputs.map((output) => output.name))
+  for (const output of previous.outputs) {
+    if (!latestOutputs.has(output.name)) {
+      differences.push(`输出字段 ${output.name} 已在新版本删除`)
+    }
+  }
+  return differences
 }
 
 function resolveInputTopic(input: Record<string, JsonValue>): string {
@@ -297,247 +323,7 @@ function validateDraft(input: {
   canvas: EditorCanvasDocument
   business: WorkbenchBusinessConfig
 }): WorkflowValidationResponse {
-  const issues: WorkflowValidationIssue[] = []
-
-  const canvasResult = editorCanvasDocumentSchema.safeParse(input.canvas)
-  if (!canvasResult.success) {
-    for (const issue of canvasResult.error.issues) {
-      issues.push({
-        severity: 'error',
-        code: 'INVALID_CANVAS',
-        message: `${issue.path.join('.')}: ${issue.message}`,
-      })
-    }
-    return { valid: false, issues }
-  }
-
-  const businessResult = businessConfigSchema.safeParse(input.business)
-  if (!businessResult.success) {
-    for (const issue of businessResult.error.issues) {
-      issues.push({
-        severity: 'error',
-        code: 'INVALID_BUSINESS_CONFIG',
-        message: `${issue.path.join('.')}: ${issue.message}`,
-      })
-    }
-    return { valid: false, issues }
-  }
-
-  const canvas = canvasResult.data
-  const business = businessResult.data
-  const nodeById = new Map(canvas.nodes.map((node) => [node.id, node]))
-
-  for (const node of canvas.nodes) {
-    const config = business.nodes[node.id]
-    if (!config) {
-      issues.push({
-        severity: 'error',
-        code: 'MISSING_NODE_CONFIG',
-        message: `节点 ${node.label}（${node.id}）缺少业务配置`,
-        nodeId: node.id,
-      })
-      continue
-    }
-    if (config.kind !== node.kind) {
-      issues.push({
-        severity: 'error',
-        code: 'NODE_KIND_MISMATCH',
-        message: `节点 ${node.id} 类型不一致`,
-        nodeId: node.id,
-      })
-    }
-  }
-
-  const startNodes = canvas.nodes.filter((node) => node.kind === 'start')
-  const endNodes = canvas.nodes.filter((node) => node.kind === 'end')
-  if (startNodes.length === 0) {
-    issues.push({
-      severity: 'error',
-      code: 'MISSING_START',
-      message: '工作流必须包含一个 Start 节点',
-    })
-  }
-  if (endNodes.length === 0) {
-    issues.push({
-      severity: 'error',
-      code: 'MISSING_END',
-      message: '工作流必须包含一个 End 节点',
-    })
-  }
-
-  let visibility: ReturnType<typeof computeVariableVisibility> = {}
-  try {
-    visibility = computeVariableVisibility(canvas, business)
-  } catch {
-    // Handled by subsequent validation checks
-  }
-
-  for (const node of canvas.nodes) {
-    const config = business.nodes[node.id]
-    if (!config || config.kind !== node.kind) continue
-
-    if (config.kind === 'start') {
-      for (const issue of validateSchemaDefinition(config.inputSchema)) {
-        issues.push({
-          severity: 'error',
-          code: 'INVALID_INPUT_SCHEMA',
-          message: `Start 输入定义不合法：${issue.path.join('.')}: ${issue.message}`,
-          nodeId: node.id,
-        })
-      }
-      if (config.inputSchema.length === 0) {
-        issues.push({
-          severity: 'warning',
-          code: 'EMPTY_INPUT_SCHEMA',
-          message: 'Start 未声明输入字段，运行时只能传入空输入',
-          nodeId: node.id,
-        })
-      }
-    } else if (config.kind === 'agent') {
-      if (!config.agentCode.trim()) {
-        issues.push({
-          severity: 'error',
-          code: 'MISSING_AGENT_CODE',
-          message: `Agent 节点 ${node.id} 缺少 Agent 引用 (agentCode)`,
-          nodeId: node.id,
-        })
-      }
-      if (!config.instruction.trim()) {
-        issues.push({
-          severity: 'error',
-          code: 'MISSING_INSTRUCTION',
-          message: `Agent 节点 ${node.id} 缺少任务指令`,
-          nodeId: node.id,
-        })
-      }
-      const allowedTokens = (visibility[node.id] ?? []).map((v) => v.token)
-      for (const token of findInvalidReferences(
-        { instruction: config.instruction, inputs: config.inputs ?? {} },
-        allowedTokens
-      )) {
-        issues.push({
-          severity: 'error',
-          code: 'INVALID_VARIABLE_REFERENCE',
-          message: `Agent 节点 ${node.id} 引用了不可见变量: ${token}`,
-          nodeId: node.id,
-        })
-      }
-      if ((config.outputSchema ?? []).length === 0) {
-        issues.push({
-          severity: 'warning',
-          code: 'EMPTY_AGENT_OUTPUT_SCHEMA',
-          message: `Agent 节点 ${node.id} 未声明输出约定，下游节点无法引用其输出`,
-          nodeId: node.id,
-        })
-      }
-    } else if (config.kind === 'human') {
-      if (!config.title.trim()) {
-        issues.push({
-          severity: 'error',
-          code: 'MISSING_HUMAN_TITLE',
-          message: '人工任务缺少标题',
-          nodeId: node.id,
-        })
-      }
-      if (
-        config.assigneeRoles.length === 0 ||
-        config.assigneeRoles.some((role) => !role.trim())
-      ) {
-        issues.push({
-          severity: 'error',
-          code: 'MISSING_HUMAN_ASSIGNEE',
-          message: '人工任务缺少处理角色',
-          nodeId: node.id,
-        })
-      }
-    } else if (config.kind === 'end') {
-      const allowedTokens = (visibility[node.id] ?? []).map((v) => v.token)
-      for (const mapping of config.outputs) {
-        for (const token of findInvalidReferences(mapping.value, allowedTokens)) {
-          issues.push({
-            severity: 'error',
-            code: 'INVALID_VARIABLE_REFERENCE',
-            message: `End 输出 ${mapping.name} 引用了不可见变量: ${token}`,
-            nodeId: node.id,
-          })
-        }
-      }
-      if (config.outputs.length === 0) {
-        issues.push({
-          severity: 'warning',
-          code: 'EMPTY_END_OUTPUTS',
-          message: 'End 未配置输出字段，运行结果仅包含引擎默认输出',
-          nodeId: node.id,
-        })
-      }
-    } else if (config.kind === 'supervisor') {
-      if (!config.goal.trim()) {
-        issues.push({
-          severity: 'error',
-          code: 'MISSING_SUPERVISOR_GOAL',
-          message: 'Supervisor 缺少编排目标',
-          nodeId: node.id,
-        })
-      }
-      if (config.allowedAgents.length === 0) {
-        issues.push({
-          severity: 'error',
-          code: 'MISSING_SUPERVISOR_AGENTS',
-          message: 'Supervisor 缺少允许调用的 Agent',
-          nodeId: node.id,
-        })
-      }
-    }
-  }
-
-  for (const edge of canvas.edges) {
-    if (!nodeById.has(edge.source) || !nodeById.has(edge.target)) {
-      issues.push({
-        severity: 'error',
-        code: 'INVALID_EDGE',
-        message: `连线 ${edge.id} 引用了不存在的节点`,
-        edgeId: edge.id,
-      })
-    }
-  }
-
-  if (!issues.some((issue) => issue.severity === 'error')) {
-    try {
-      compileWorkflowDraft({
-        workflowId: input.workflowId,
-        version: 1,
-        canvas,
-        business,
-      })
-    } catch (error) {
-      if (
-        error instanceof CompileValidationError ||
-        error instanceof UnsupportedCompileFeatureError
-      ) {
-        issues.push({
-          severity: 'error',
-          code: error.code,
-          message: error.message,
-          ...(error.nodeId ? { nodeId: error.nodeId } : {}),
-        })
-      } else {
-        issues.push({
-          severity: 'error',
-          code: 'COMPILE_ERROR',
-          message: error instanceof Error ? error.message : String(error),
-        })
-      }
-    }
-  }
-
-  const sorted = [
-    ...issues.filter((issue) => issue.severity === 'error'),
-    ...issues.filter((issue) => issue.severity === 'warning'),
-  ]
-  return {
-    valid: !sorted.some((issue) => issue.severity === 'error'),
-    issues: sorted,
-  }
+  return validateWorkflowDraft(input)
 }
 
 function orderExecutableNodes(
@@ -575,6 +361,12 @@ function orderExecutableNodes(
 }
 
 const WORKBENCH_AGENT_CATALOG = [
+  {
+    code: 'pricing-calc-agent',
+    name: '报价计算助手',
+    role: '业务核算与方案修订',
+    description: '根据原始参数、上轮测算结果与审核意见动态计算报价、毛利及修订方案',
+  },
   {
     code: 'research-agent',
     name: '信息检索助手',
@@ -660,7 +452,6 @@ export class LocalApiStore {
   private readonly runs = new Map<string, StoredRun>()
   private readonly triggers = new Map<string, StoredTrigger>()
   private readonly triggerRecords: StoredTriggerRecord[] = []
-  private readonly shares = new Map<string, StoredShare>()
   private readonly capabilities = new Map<string, StoredCapability>()
   private readonly runListeners = new Map<
     string,
@@ -722,17 +513,27 @@ export class LocalApiStore {
     return run
   }
 
-  private toWorkflowSummary(workflow: StoredWorkflow) {
-    let latestRun: StoredRun | null = null
-    for (const run of this.runs.values()) {
-      if (run.workflowId !== workflow.id) continue
-      if (!latestRun || run.createdAt > latestRun.createdAt) {
-        latestRun = run
+  private toWorkflowSummary(
+    workflow: StoredWorkflow,
+    precomputed?: {
+      latestRun?: StoredRun | null
+      triggerCount?: number
+    }
+  ) {
+    let latestRun: StoredRun | null = precomputed?.latestRun ?? null
+    if (precomputed?.latestRun === undefined) {
+      for (const run of this.runs.values()) {
+        if (run.workflowId !== workflow.id) continue
+        if (!latestRun || run.createdAt > latestRun.createdAt) {
+          latestRun = run
+        }
       }
     }
-    let triggerCount = 0
-    for (const trigger of this.triggers.values()) {
-      if (trigger.workflowId === workflow.id) triggerCount += 1
+    let triggerCount = precomputed?.triggerCount ?? 0
+    if (precomputed?.triggerCount === undefined) {
+      for (const trigger of this.triggers.values()) {
+        if (trigger.workflowId === workflow.id) triggerCount += 1
+      }
     }
     const agentCount = workflow.canvas.nodes.filter(
       (node) => node.kind === 'agent' || node.kind === 'supervisor'
@@ -1010,11 +811,51 @@ export class LocalApiStore {
         return
       }
 
+      const now = Date.now()
+      if (current.plannedTasks && current.plannedTasks[activeIdx]) {
+        const planned = current.plannedTasks[activeIdx]
+        activeTask.status = planned.status
+        activeTask.endTime = now
+        activeTask.inputData = cloneJson(planned.inputData)
+        activeTask.outputData = planned.outputData
+          ? cloneJson(planned.outputData)
+          : null
+        activeTask.reasonForIncompletion = planned.reasonForIncompletion
+
+        const nextTask = current.tasks[activeIdx + 1]
+        const plannedNext = current.plannedTasks[activeIdx + 1]
+        if (nextTask && plannedNext) {
+          nextTask.status = 'IN_PROGRESS'
+          nextTask.startTime = now
+          nextTask.pollCount = 1
+          nextTask.workerId = plannedNext.workerId ?? 'local-runner'
+          nextTask.inputData = cloneJson(plannedNext.inputData)
+          this.emitRunUpdate(current)
+          if (plannedNext.taskType !== 'HUMAN') {
+            const delay =
+              plannedNext.taskType === 'SIMPLE'
+                ? this.stepDelayMs
+                : Math.min(this.stepDelayMs, 35)
+            setTimeout(advance, delay)
+          }
+        } else {
+          const outcome = current.plannedOutcome
+          current.status = outcome?.status ?? 'COMPLETED'
+          current.endTime = now
+          current.output = outcome ? cloneJson(outcome.output) : null
+          current.reasonForIncompletion =
+            outcome?.reasonForIncompletion ?? null
+          current.plannedTasks = undefined
+          current.plannedOutcome = undefined
+          this.emitRunUpdate(current)
+        }
+        return
+      }
+
       const node = current.canvasSnapshot.nodes.find(
         (n) => n.id === activeTask.nodeId
       )
       const config = current.businessSnapshot.nodes[activeTask.nodeId]
-      const now = Date.now()
       const taskOutput = node
         ? buildRichNodeOutput(node, config, current.input)
         : { summary: '已完成执行' }
@@ -1068,36 +909,116 @@ export class LocalApiStore {
     const createdAt = new Date().toISOString()
     const startTime = Date.now()
     const progressive = this.stepDelayMs > 0
-    const execution = this.buildRunTasks(
-      runId,
-      params.canvas,
-      params.business,
-      params.input,
-      params.testNodeId,
-      progressive
-    )
-    const run: StoredRun = {
-      runId,
-      workflowId: params.workflow.id,
-      workflowVersion: params.version,
-      kind: params.kind,
-      testNodeId: params.testNodeId,
-      source: params.source,
-      triggerId: params.triggerId,
-      conductorWorkflowId: `local-${runId.slice(0, 8)}`,
-      status: execution.status,
-      input: cloneJson(params.input),
-      output: execution.output,
-      reasonForIncompletion: null,
-      startTime,
-      endTime: execution.endTime,
-      createdAt,
-      canvasSnapshot: cloneJson(params.canvas),
-      businessSnapshot: cloneJson(params.business),
-      tasks: execution.tasks,
+
+    // 非单节点测试时，优先通过真实编译器 + 本地 Conductor 执行器运行，完整支持 DO_WHILE / SET_VARIABLE / INLINE / SWITCH / TERMINATE / FORK_JOIN / JOIN / HUMAN
+    const compiledSnapshot = !params.testNodeId
+      ? runCompiledWorkflowLocally({
+          runId,
+          workflowId: params.workflow.id,
+          version: params.version,
+          canvas: params.canvas,
+          business: params.business,
+          input: params.input,
+        })
+      : null
+
+    let run: StoredRun
+    if (compiledSnapshot) {
+      if (progressive && compiledSnapshot.tasks.length > 0) {
+        const plannedTasks = cloneJson(compiledSnapshot.tasks)
+        const progressiveTasks: StoredRunTask[] = plannedTasks.map((task, idx) => ({
+          ...cloneJson(task),
+          status: idx === 0 ? 'IN_PROGRESS' : 'SCHEDULED',
+          outputData: null,
+          reasonForIncompletion: null,
+          startTime: idx === 0 ? startTime : null,
+          endTime: null,
+          pollCount: idx === 0 ? 1 : 0,
+        }))
+        run = {
+          runId,
+          workflowId: params.workflow.id,
+          workflowVersion: params.version,
+          kind: params.kind,
+          testNodeId: params.testNodeId,
+          source: params.source,
+          triggerId: params.triggerId,
+          conductorWorkflowId: `local-${runId.slice(0, 8)}`,
+          status: 'RUNNING',
+          input: cloneJson(params.input),
+          output: null,
+          reasonForIncompletion: null,
+          startTime,
+          endTime: null,
+          createdAt,
+          canvasSnapshot: cloneJson(params.canvas),
+          businessSnapshot: cloneJson(params.business),
+          tasks: progressiveTasks,
+          completedHumanOutputs: {},
+          plannedTasks,
+          plannedOutcome: {
+            status: compiledSnapshot.status,
+            output: cloneJson(compiledSnapshot.output),
+            reasonForIncompletion: compiledSnapshot.reasonForIncompletion,
+          },
+        }
+      } else {
+        run = {
+          runId,
+          workflowId: params.workflow.id,
+          workflowVersion: params.version,
+          kind: params.kind,
+          testNodeId: params.testNodeId,
+          source: params.source,
+          triggerId: params.triggerId,
+          conductorWorkflowId: `local-${runId.slice(0, 8)}`,
+          status: compiledSnapshot.status,
+          input: cloneJson(params.input),
+          output: cloneJson(compiledSnapshot.output),
+          reasonForIncompletion: compiledSnapshot.reasonForIncompletion,
+          startTime,
+          endTime: compiledSnapshot.endTime,
+          createdAt,
+          canvasSnapshot: cloneJson(params.canvas),
+          businessSnapshot: cloneJson(params.business),
+          tasks: compiledSnapshot.tasks,
+          completedHumanOutputs: {},
+        }
+      }
+    } else {
+      const execution = this.buildRunTasks(
+        runId,
+        params.canvas,
+        params.business,
+        params.input,
+        params.testNodeId,
+        progressive
+      )
+      run = {
+        runId,
+        workflowId: params.workflow.id,
+        workflowVersion: params.version,
+        kind: params.kind,
+        testNodeId: params.testNodeId,
+        source: params.source,
+        triggerId: params.triggerId,
+        conductorWorkflowId: `local-${runId.slice(0, 8)}`,
+        status: execution.status,
+        input: cloneJson(params.input),
+        output: execution.output,
+        reasonForIncompletion: null,
+        startTime,
+        endTime: execution.endTime,
+        createdAt,
+        canvasSnapshot: cloneJson(params.canvas),
+        businessSnapshot: cloneJson(params.business),
+        tasks: execution.tasks,
+        completedHumanOutputs: {},
+      }
     }
+
     this.runs.set(runId, run)
-    if (progressive) {
+    if (progressive && run.status === 'RUNNING') {
       this.scheduleProgressiveRun(run)
     }
     return run
@@ -1146,11 +1067,168 @@ export class LocalApiStore {
       return { status: 200, body: WORKBENCH_AGENT_CATALOG }
     }
 
+    if (upperMethod === 'GET' && pathname === '/api/workbench/manifest') {
+      return {
+        status: 200,
+        body: {
+          appId: 'workbench-workflow',
+          name: 'Workbench Workflow',
+          version: '1.0.0',
+          scopes: [
+            {
+              scope: 'workflows:read',
+              description: '读取工作流草稿、发布版本与运行状态',
+            },
+            {
+              scope: 'workflows:write',
+              description: '创建、更新与发布工作流定义',
+            },
+            {
+              scope: 'workflows:execute',
+              description: '触发已发布工作流或调用开放能力',
+            },
+            {
+              scope: 'human_tasks:complete',
+              description: '查看并提交人工审批或信息补充任务',
+            },
+          ],
+          openApis: [
+            {
+              method: 'GET',
+              path: '/api/open/capabilities/:key',
+              scope: 'workflows:read',
+              description: '查询工作流开放能力契约与输入输出定义',
+            },
+            {
+              method: 'POST',
+              path: '/api/open/capabilities/:key/invoke',
+              scope: 'workflows:execute',
+              description: '按发布版本调用工作流开放能力并创建运行实例',
+            },
+            {
+              method: 'POST',
+              path: '/api/webhooks/:triggerId',
+              scope: 'workflows:execute',
+              description: '通过 Webhook 事件触发已发布工作流',
+            },
+            {
+              method: 'GET',
+              path: '/api/runs/:runId',
+              scope: 'workflows:read',
+              description: '查询运行状态、轮次轨迹与最终结果',
+            },
+          ],
+        },
+      }
+    }
+
+    if (upperMethod === 'GET' && pathname === '/api/workbench/status') {
+      return {
+        status: 200,
+        body: {
+          sdkPackage: '@basilos-ai/workbench-sdk',
+          mode: 'local-in-memory',
+          configured: {
+            platformBaseUrl: false,
+            appCredentials: false,
+            gatewayAuthEnabled: false,
+          },
+          capabilities: [
+            {
+              key: 'sso.verify',
+              category: 'sdk_ready',
+              status: 'available',
+              note: '已对接 Workbench SDK 兼容的 SSO 用户态校验与请求头解析契约',
+            },
+            {
+              key: 'gateway.hmac',
+              category: 'sdk_ready',
+              status: 'available',
+              note: '已内置 HMAC-SHA256 签名与 5 分钟防重放窗口验证',
+            },
+            {
+              key: 'users.sync',
+              category: 'sdk_ready',
+              status: 'available',
+              note: '支持接收平台同步的用户主体信息并维护本地缓存',
+            },
+            {
+              key: 'app.token',
+              category: 'sdk_ready',
+              status: 'available',
+              note: '支持 OAuth2 client_credentials Token 缓存与自动续期',
+            },
+            {
+              key: 'open_api.manifest',
+              category: 'sdk_ready',
+              status: 'available',
+              note: '已提供 /api/workbench/manifest 声明 Scope 与开放接口元数据',
+            },
+            {
+              key: 'apps.capabilities',
+              category: 'sdk_ready',
+              status: 'available',
+              note: '已内置跨应用能力发现与调用适配入口',
+            },
+            {
+              key: 'agent.list',
+              category: 'platform_unopened',
+              status: 'unsupported',
+              note: 'Workbench 平台尚未正式开放 Agent 目录接口（后端调用显式抛出 UnsupportedCapabilityError）',
+            },
+            {
+              key: 'agent.execution.cancel',
+              category: 'platform_unopened',
+              status: 'unsupported',
+              note: 'Workbench 平台尚未开放运行中 Agent 任务取消接口',
+            },
+            {
+              key: 'directory.users_roles',
+              category: 'platform_unopened',
+              status: 'unsupported',
+              note: 'Workbench 平台尚未开放组织用户/角色选择器接口，人工节点先支持标识录入与服务端校验',
+            },
+            {
+              key: 'auth.delegation.offline',
+              category: 'platform_unopened',
+              status: 'unsupported',
+              note: 'Workbench 平台尚未开放离线用户态委派，定时/Webhook 触发统一采用应用态身份',
+            },
+            {
+              key: 'events.inbox',
+              category: 'platform_unopened',
+              status: 'unsupported',
+              note: 'Workbench 平台尚未开放统一事件中心与站内信通知接口',
+            },
+          ],
+        },
+      }
+    }
+
     // Workflows
     if (upperMethod === 'GET' && pathname === '/api/workflows') {
+      const latestRunByWorkflow = new Map<string, StoredRun>()
+      for (const run of this.runs.values()) {
+        const current = latestRunByWorkflow.get(run.workflowId)
+        if (!current || run.createdAt > current.createdAt) {
+          latestRunByWorkflow.set(run.workflowId, run)
+        }
+      }
+      const triggerCountByWorkflow = new Map<string, number>()
+      for (const trigger of this.triggers.values()) {
+        triggerCountByWorkflow.set(
+          trigger.workflowId,
+          (triggerCountByWorkflow.get(trigger.workflowId) ?? 0) + 1
+        )
+      }
       const list = Array.from(this.workflows.values())
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-        .map((workflow) => this.toWorkflowSummary(workflow))
+        .map((workflow) =>
+          this.toWorkflowSummary(workflow, {
+            latestRun: latestRunByWorkflow.get(workflow.id) ?? null,
+            triggerCount: triggerCountByWorkflow.get(workflow.id) ?? 0,
+          })
+        )
       return { status: 200, body: list }
     }
 
@@ -1181,7 +1259,149 @@ export class LocalApiStore {
       return { status: 201, body: this.toWorkflowDraft(workflow) }
     }
 
+    if (upperMethod === 'POST' && pathname === '/api/workflows/import') {
+      const parsed = parseWorkflowImportPayload(body)
+      if (!parsed.success) {
+        throw new LocalApiError(
+          400,
+          '工作流 JSON 文件格式不合法，请确认导出来源完整',
+          parsed.issues,
+          'INVALID_WORKFLOW_IMPORT'
+        )
+      }
+      const { definition, nameOverride } = parsed
+      const existingNames = new Set(
+        Array.from(this.workflows.values()).map((item) => item.name)
+      )
+      const baseName = (nameOverride ?? definition.workflow.name).trim()
+      let finalName = baseName
+      if (!nameOverride && existingNames.has(finalName)) {
+        let suffix = 1
+        while (
+          existingNames.has(
+            suffix === 1
+              ? `${baseName}（导入）`
+              : `${baseName}（导入 ${suffix}）`
+          )
+        ) {
+          suffix += 1
+        }
+        finalName =
+          suffix === 1
+            ? `${baseName}（导入）`
+            : `${baseName}（导入 ${suffix}）`
+      }
+
+      const now = new Date().toISOString()
+      const workflow: StoredWorkflow = {
+        id: crypto.randomUUID(),
+        name: finalName,
+        canvas: cloneJson(definition.workflow.canvas),
+        business: cloneJson(definition.workflow.business),
+        draftRevision: 1,
+        publishedVersion: null,
+        publishedDefinition: null,
+        enabled: true,
+        concurrencyPolicy: 'allow',
+        versions: [],
+        createdAt: now,
+        updatedAt: now,
+      }
+      this.workflows.set(workflow.id, workflow)
+
+      const warnings: WorkflowImportWarning[] = []
+      const availableAgentCodes = new Set<string>(
+        WORKBENCH_AGENT_CATALOG.map((agent) => agent.code)
+      )
+      const seenMissing = new Set<string>()
+      for (const ref of collectReferencedAgentCodes(workflow.business)) {
+        const dedupKey = `${ref.nodeId}:${ref.agentCode}`
+        if (
+          !availableAgentCodes.has(ref.agentCode) &&
+          !seenMissing.has(dedupKey)
+        ) {
+          seenMissing.add(dedupKey)
+          warnings.push({
+            code: 'MISSING_AGENT_REFERENCE',
+            nodeId: ref.nodeId,
+            message: `节点引用的智能体「${ref.agentCode}」在当前环境中不存在，请重新选择`,
+          })
+        }
+      }
+
+      const importedTriggers = definition.triggers.map((item) => {
+        const trigger: StoredTrigger = {
+          id: crypto.randomUUID(),
+          workflowId: workflow.id,
+          name: item.name,
+          type: item.type,
+          config: sanitizeTriggerConfigForTransfer(item.config),
+          enabled: false,
+          createdAt: now,
+          updatedAt: now,
+        }
+        this.triggers.set(trigger.id, trigger)
+        return {
+          id: trigger.id,
+          name: trigger.name,
+          type: trigger.type,
+          enabled: trigger.enabled,
+        }
+      })
+
+      if (importedTriggers.length > 0) {
+        warnings.push({
+          code: 'TRIGGER_DISABLED_BY_DEFAULT',
+          message: `已导入 ${importedTriggers.length} 个触发器并默认停用，请确认配置后按需启用`,
+        })
+        if (importedTriggers.some((trigger) => trigger.type === 'webhook')) {
+          warnings.push({
+            code: 'TRIGGER_SECRET_REQUIRED',
+            message:
+              'Webhook 触发器的校验密钥不包含在导出文件中，启用前请重新配置',
+          })
+        }
+      }
+
+      const validation = validateDraft({
+        workflowId: workflow.id,
+        canvas: workflow.canvas,
+        business: workflow.business,
+      })
+
+      return {
+        status: 201,
+        body: {
+          workflow: this.toWorkflowDraft(workflow),
+          triggers: importedTriggers,
+          warnings,
+          validation,
+        },
+      }
+    }
+
     let match: RegExpMatchArray | null
+
+    if (
+      upperMethod === 'GET' &&
+      (match = pathname.match(/^\/api\/workflows\/([^/]+)\/export$/))
+    ) {
+      const workflow = this.getWorkflowOrThrow(decodeURIComponent(match[1]))
+      const triggers = Array.from(this.triggers.values())
+        .filter((trigger) => trigger.workflowId === workflow.id)
+        .map((trigger) => ({
+          name: trigger.name,
+          type: trigger.type,
+          config: trigger.config,
+        }))
+      const exported = buildWorkflowExportDocument({
+        name: workflow.name,
+        canvas: workflow.canvas,
+        business: workflow.business,
+        triggers,
+      })
+      return { status: 200, body: exported }
+    }
 
     if ((match = pathname.match(/^\/api\/workflows\/([^/]+)$/))) {
       const id = decodeURIComponent(match[1])
@@ -1206,6 +1426,23 @@ export class LocalApiStore {
       if (upperMethod === 'DELETE') {
         this.getWorkflowOrThrow(id)
         this.workflows.delete(id)
+        for (const [triggerId, trigger] of this.triggers.entries()) {
+          if (trigger.workflowId === id) this.triggers.delete(triggerId)
+        }
+        for (const [capId, cap] of this.capabilities.entries()) {
+          if (cap.workflowId === id) this.capabilities.delete(capId)
+        }
+        for (const [runId, run] of this.runs.entries()) {
+          if (run.workflowId === id) {
+            this.runs.delete(runId)
+            this.runListeners.delete(runId)
+          }
+        }
+        for (let i = this.triggerRecords.length - 1; i >= 0; i -= 1) {
+          if (this.triggerRecords[i].workflowId === id) {
+            this.triggerRecords.splice(i, 1)
+          }
+        }
         return { status: 204, body: undefined }
       }
     }
@@ -1608,8 +1845,11 @@ export class LocalApiStore {
               nodeCfg?.kind === 'human' ? nodeCfg.title : task.taskDefName,
             description:
               nodeCfg?.kind === 'human' ? (nodeCfg.description ?? '') : '',
+            mode: nodeCfg?.kind === 'human' ? (nodeCfg.mode ?? 'approval') : 'approval',
             assigneeRoles:
               nodeCfg?.kind === 'human' ? nodeCfg.assigneeRoles : [],
+            assigneeUsers:
+              nodeCfg?.kind === 'human' ? (nodeCfg.assigneeUsers ?? []) : [],
             outputSchema:
               nodeCfg?.kind === 'human' ? (nodeCfg.outputSchema ?? []) : [],
             status: task.status,
@@ -1640,8 +1880,84 @@ export class LocalApiStore {
       const payload = asRecord(body)
       const now = Date.now()
       const task = run.tasks[taskIndex]
+      const nodeCfg = run.businessSnapshot.nodes[task.nodeId]
+      const submittedOutput = asRecord(payload.output)
+
+      // 服务端强校验人工表单输出是否满足节点 outputSchema
+      if (nodeCfg?.kind === 'human' && nodeCfg.outputSchema && nodeCfg.outputSchema.length > 0) {
+        const schemaIssues = validateValueAgainstSchema(
+          submittedOutput,
+          nodeCfg.outputSchema
+        )
+        if (schemaIssues.length > 0) {
+          const messages = schemaIssues.map((issue) =>
+            issue.path.length > 0
+              ? `${issue.path.join('.')}: ${issue.message}`
+              : issue.message
+          )
+          throw new LocalApiError(
+            400,
+            `人工处理提交结果不符合输出结构约定：${messages.join('；')}`,
+            messages,
+            'HUMAN_TASK_OUTPUT_SCHEMA_MISMATCH'
+          )
+        }
+      }
+
+      const rawUserId = headers['x-workbench-user-id']
+      const rawUserName = headers['x-workbench-user-name']
+      const handlerId =
+        typeof rawUserId === 'string' && rawUserId.trim()
+          ? rawUserId.trim()
+          : 'local-operator'
+      const handlerName =
+        typeof rawUserName === 'string' && rawUserName.trim()
+          ? rawUserName.trim()
+          : '本地操作员'
+
+      const outputWithAudit: Record<string, unknown> = {
+        ...submittedOutput,
+        _audit: {
+          handlerId,
+          handlerName,
+          completedAt: new Date(now).toISOString(),
+        },
+      }
+
+      if (!run.completedHumanOutputs) {
+        run.completedHumanOutputs = {}
+      }
+      const humanKey = `${task.referenceTaskName}:${task.iteration ?? 0}`
+      run.completedHumanOutputs[humanKey] = cloneJson(outputWithAudit)
+
+      // 通过真实编译器重新推进后续节点（确保条件分支按真实人工结果走 approved / rejected 路径）
+      const resumed = runCompiledWorkflowLocally({
+        runId: run.runId,
+        workflowId: run.workflowId,
+        version: run.workflowVersion,
+        canvas: run.canvasSnapshot,
+        business: run.businessSnapshot,
+        input: run.input,
+        completedHumanOutputs: new Map(
+          Object.entries(run.completedHumanOutputs)
+        ),
+      })
+
+      if (resumed) {
+        run.tasks = resumed.tasks
+        run.status = resumed.status
+        run.output = resumed.output
+        run.reasonForIncompletion = resumed.reasonForIncompletion
+        run.endTime = resumed.endTime
+        run.plannedTasks = undefined
+        run.plannedOutcome = undefined
+        this.emitRunUpdate(run)
+        return { status: 200, body: this.toRunView(run) }
+      }
+
+      // 降级路径（无法编译的旧格式测试草稿）
       task.status = 'COMPLETED'
-      task.outputData = asRecord(payload.output)
+      task.outputData = outputWithAudit
       task.endTime = now
 
       let stillPending = false
@@ -1820,6 +2136,9 @@ export class LocalApiStore {
           input,
           createdAt: new Date().toISOString(),
         })
+        if (this.triggerRecords.length > 1000) {
+          this.triggerRecords.length = 1000
+        }
         throw new LocalApiError(400, rejection)
       }
 
@@ -1849,6 +2168,9 @@ export class LocalApiStore {
         input,
         createdAt: new Date().toISOString(),
       })
+      if (this.triggerRecords.length > 1000) {
+        this.triggerRecords.length = 1000
+      }
       return {
         status: 201,
         body: {
@@ -1875,211 +2197,6 @@ export class LocalApiStore {
           workflowName: this.workflows.get(record.workflowId)?.name ?? null,
         }))
       return { status: 200, body: records }
-    }
-
-    // Shares
-    if (upperMethod === 'GET' && pathname === '/api/shares') {
-      const items = Array.from(this.shares.values())
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .map((share) => ({
-          id: share.id,
-          workflowId: share.workflowId,
-          workflowName:
-            this.workflows.get(share.workflowId)?.name ?? share.workflowName,
-          name: share.name,
-          version: share.version,
-          token: share.token,
-          enabled: share.enabled,
-          triggerCount: share.triggers.length,
-          createdAt: share.createdAt,
-        }))
-      return { status: 200, body: items }
-    }
-
-    if ((match = pathname.match(/^\/api\/workflows\/([^/]+)\/shares$/))) {
-      const workflow = this.getWorkflowOrThrow(decodeURIComponent(match[1]))
-      if (upperMethod === 'GET') {
-        const items = Array.from(this.shares.values())
-          .filter((share) => share.workflowId === workflow.id)
-          .map((share) => ({
-            id: share.id,
-            workflowId: share.workflowId,
-            workflowName: workflow.name,
-            name: share.name,
-            version: share.version,
-            token: share.token,
-            enabled: share.enabled,
-            triggerCount: share.triggers.length,
-            createdAt: share.createdAt,
-          }))
-        return { status: 200, body: items }
-      }
-      if (upperMethod === 'POST') {
-        if (workflow.publishedVersion === null) {
-          throw new LocalApiError(400, '请先发布工作流后再创建分享')
-        }
-        const versionRecord = workflow.versions.find(
-          (item) => item.version === workflow.publishedVersion
-        )
-        const payload = asRecord(body)
-        const shareName =
-          typeof payload.name === 'string' && payload.name.trim()
-            ? payload.name.trim()
-            : `${workflow.name} v${workflow.publishedVersion}`
-        const workflowTriggers = Array.from(this.triggers.values())
-          .filter((t) => t.workflowId === workflow.id)
-          .map((t) => ({ name: t.name, type: t.type, config: cloneJson(t.config) }))
-        const business = versionRecord?.business ?? workflow.business
-        const share: StoredShare = {
-          id: crypto.randomUUID(),
-          workflowId: workflow.id,
-          workflowName: workflow.name,
-          name: shareName,
-          version: workflow.publishedVersion,
-          token: `shr_${crypto.randomBytes(8).toString('hex')}`,
-          enabled: true,
-          canvas: cloneJson(versionRecord?.canvas ?? workflow.canvas),
-          business: cloneJson(business),
-          triggers: workflowTriggers,
-          manifest: extractManifest(business),
-          createdAt: new Date().toISOString(),
-        }
-        this.shares.set(share.id, share)
-        return {
-          status: 201,
-          body: {
-            id: share.id,
-            workflowId: share.workflowId,
-            workflowName: workflow.name,
-            name: share.name,
-            version: share.version,
-            token: share.token,
-            enabled: share.enabled,
-            triggerCount: share.triggers.length,
-            createdAt: share.createdAt,
-          },
-        }
-      }
-    }
-
-    if (
-      upperMethod === 'DELETE' &&
-      (match = pathname.match(/^\/api\/shares\/([^/]+)$/))
-    ) {
-      const share = this.shares.get(decodeURIComponent(match[1]))
-      if (!share) throw new LocalApiError(404, '未找到分享记录')
-      share.enabled = false
-      return {
-        status: 200,
-        body: {
-          id: share.id,
-          workflowId: share.workflowId,
-          workflowName:
-            this.workflows.get(share.workflowId)?.name ?? share.workflowName,
-          name: share.name,
-          version: share.version,
-          token: share.token,
-          enabled: share.enabled,
-          triggerCount: share.triggers.length,
-          createdAt: share.createdAt,
-        },
-      }
-    }
-
-    if (
-      upperMethod === 'GET' &&
-      (match = pathname.match(/^\/api\/shares\/token\/([^/]+)$/))
-    ) {
-      const token = decodeURIComponent(match[1])
-      const share = Array.from(this.shares.values()).find(
-        (item) => item.token === token
-      )
-      if (!share || !share.enabled) {
-        throw new LocalApiError(404, '分享口令无效或已撤销')
-      }
-      return {
-        status: 200,
-        body: {
-          id: share.id,
-          name: share.name,
-          workflowName: share.workflowName,
-          version: share.version,
-          enabled: share.enabled,
-          triggerCount: share.triggers.length,
-          manifest: share.manifest,
-          createdAt: share.createdAt,
-        },
-      }
-    }
-
-    if (
-      upperMethod === 'POST' &&
-      (match = pathname.match(/^\/api\/shares\/token\/([^/]+)\/import$/))
-    ) {
-      const token = decodeURIComponent(match[1])
-      const share = Array.from(this.shares.values()).find(
-        (item) => item.token === token
-      )
-      if (!share || !share.enabled) {
-        throw new LocalApiError(404, '分享口令无效或已撤销')
-      }
-      const payload = asRecord(body)
-      const now = new Date().toISOString()
-      const importedName =
-        typeof payload.name === 'string' && payload.name.trim()
-          ? payload.name.trim()
-          : `${share.workflowName}（导入）`
-      const workflow: StoredWorkflow = {
-        id: crypto.randomUUID(),
-        name: importedName,
-        canvas: cloneJson(share.canvas),
-        business: cloneJson(share.business),
-        draftRevision: 1,
-        publishedVersion: null,
-        publishedDefinition: null,
-        enabled: true,
-        concurrencyPolicy: 'allow',
-        versions: [],
-        createdAt: now,
-        updatedAt: now,
-      }
-      this.workflows.set(workflow.id, workflow)
-      const importedTriggers = share.triggers.map((t) => {
-        const trigger: StoredTrigger = {
-          id: crypto.randomUUID(),
-          workflowId: workflow.id,
-          name: t.name,
-          type: t.type,
-          config: cloneJson(t.config),
-          enabled: false,
-          createdAt: now,
-          updatedAt: now,
-        }
-        this.triggers.set(trigger.id, trigger)
-        return {
-          id: trigger.id,
-          name: trigger.name,
-          type: trigger.type,
-          enabled: trigger.enabled,
-        }
-      })
-      const validation = validateDraft({
-        workflowId: workflow.id,
-        canvas: workflow.canvas,
-        business: workflow.business,
-      })
-      return {
-        status: 201,
-        body: {
-          workflow: {
-            id: workflow.id,
-            name: workflow.name,
-            enabled: workflow.enabled,
-          },
-          triggers: importedTriggers,
-          validation,
-        },
-      }
     }
 
     // Capabilities
@@ -2167,8 +2284,27 @@ export class LocalApiStore {
       if (!cap) throw new LocalApiError(404, '未找到能力配置')
       const workflow = this.workflows.get(cap.workflowId)
       const currentVersion = workflow?.publishedVersion ?? null
-      const needsUpgrade =
-        currentVersion !== null && currentVersion > cap.version
+      if (!workflow || currentVersion === null) {
+        return {
+          status: 200,
+          body: {
+            capabilityId: cap.id,
+            key: cap.key,
+            capabilityVersion: cap.version,
+            currentVersion: null,
+            compatible: false,
+            needsUpgrade: true,
+            differences: ['工作流当前没有已发布版本'],
+          },
+        }
+      }
+      const versionRecord = workflow.versions.find(
+        (item) => item.version === currentVersion
+      )
+      const latestManifest = extractManifest(
+        versionRecord?.business ?? workflow.business
+      )
+      const differences = diffCapabilityManifests(cap.manifest, latestManifest)
       return {
         status: 200,
         body: {
@@ -2176,9 +2312,9 @@ export class LocalApiStore {
           key: cap.key,
           capabilityVersion: cap.version,
           currentVersion,
-          compatible: true,
-          needsUpgrade,
-          differences: [],
+          compatible: differences.length === 0,
+          needsUpgrade: currentVersion !== cap.version,
+          differences,
         },
       }
     }
@@ -2196,8 +2332,20 @@ export class LocalApiStore {
       const versionRecord = workflow.versions.find(
         (item) => item.version === workflow.publishedVersion
       )
+      const latestManifest = extractManifest(
+        versionRecord?.business ?? workflow.business
+      )
+      const differences = diffCapabilityManifests(cap.manifest, latestManifest)
+      if (differences.length > 0) {
+        throw new LocalApiError(
+          400,
+          `新版本与能力契约不兼容：${differences.join('；')}`,
+          differences,
+          'CAPABILITY_INCOMPATIBLE'
+        )
+      }
       cap.version = workflow.publishedVersion
-      cap.manifest = extractManifest(versionRecord?.business ?? workflow.business)
+      cap.manifest = latestManifest
       cap.updatedAt = new Date().toISOString()
       return {
         status: 200,
@@ -2262,7 +2410,6 @@ export class LocalApiStore {
     )
     const triggerList = Array.from(this.triggers.values())
     const capabilityList = Array.from(this.capabilities.values())
-    const shareList = Array.from(this.shares.values())
 
     const now = Date.now()
     const recentWindow = runList.slice(0, 100)
@@ -2334,10 +2481,6 @@ export class LocalApiStore {
       capabilities: {
         total: capabilityList.length,
         enabled: capabilityList.filter((c) => c.enabled).length,
-      },
-      shares: {
-        total: shareList.length,
-        active: shareList.filter((s) => s.enabled).length,
       },
       dailyRuns,
       recentRuns: recentWindow.slice(0, 8).map((run) => ({

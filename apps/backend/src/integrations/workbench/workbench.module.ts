@@ -1,17 +1,32 @@
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DeepSeekAgentAdapter } from './deepseek.adapter.js';
+import { WorkbenchAuthGuard } from './workbench-auth.guard.js';
+import { WorkbenchController } from './workbench.controller.js';
 import { WorkbenchPlatformAdapter } from './workbench-platform.adapter.js';
-import { WORKBENCH_PORT, type WorkbenchPort } from './workbench.port.js';
+import { WorkbenchSdkBridge } from './workbench-sdk.bridge.js';
+import {
+  WORKBENCH_PLATFORM_PORT,
+  WORKBENCH_PORT,
+  type WorkbenchPort,
+} from './workbench.port.js';
 
 /**
- * 适配器选择：默认使用 Workbench 平台入口 A；
- * 仅在显式配置 AGENT_PROVIDER=deepseek 时使用本地真实 LLM 提供方做闭环验证，不做静默降级。
+ * Workbench 统一集成模块：
+ * - WORKBENCH_PLATFORM_PORT：统一提供 SSO 身份识别、网关鉴权、用户同步、应用 Token、Open API 声明与能力调用；
+ * - WORKBENCH_PORT：默认使用 Workbench 平台入口 A；仅在显式配置 AGENT_PROVIDER=deepseek 时启用本地 LLM 闭环验证。
  */
 @Module({
+  controllers: [WorkbenchController],
   providers: [
+    WorkbenchSdkBridge,
+    WorkbenchAuthGuard,
     WorkbenchPlatformAdapter,
     DeepSeekAgentAdapter,
+    {
+      provide: WORKBENCH_PLATFORM_PORT,
+      useExisting: WorkbenchSdkBridge,
+    },
     {
       provide: WORKBENCH_PORT,
       inject: [ConfigService, WorkbenchPlatformAdapter, DeepSeekAgentAdapter],
@@ -25,6 +40,11 @@ import { WORKBENCH_PORT, type WorkbenchPort } from './workbench.port.js';
       },
     },
   ],
-  exports: [WORKBENCH_PORT],
+  exports: [
+    WORKBENCH_PORT,
+    WORKBENCH_PLATFORM_PORT,
+    WorkbenchSdkBridge,
+    WorkbenchAuthGuard,
+  ],
 })
 export class WorkbenchModule {}

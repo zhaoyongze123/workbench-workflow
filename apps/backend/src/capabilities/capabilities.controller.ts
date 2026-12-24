@@ -1,50 +1,11 @@
-import { Body, Controller, Delete, Get, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CapabilitiesService } from './capabilities.service.js';
 
-@ApiTags('sharing-capabilities')
+@ApiTags('capabilities')
 @Controller()
 export class CapabilitiesController {
   constructor(private readonly capabilities: CapabilitiesService) {}
-
-  @Get('shares')
-  @ApiOperation({ summary: '列出全部分享快照' })
-  listShares() {
-    return this.capabilities.listSharesGlobal();
-  }
-
-  @Get('workflows/:workflowId/shares')
-  @ApiOperation({ summary: '列出工作流分享快照' })
-  listSharesForWorkflow(@Param('workflowId') workflowId: string) {
-    return this.capabilities.listSharesForWorkflow(workflowId);
-  }
-
-  @Post('workflows/:workflowId/shares')
-  @ApiOperation({ summary: '基于当前发布版本创建分享快照' })
-  createShare(
-    @Param('workflowId') workflowId: string,
-    @Body() body: unknown,
-  ) {
-    return this.capabilities.createShare(workflowId, body);
-  }
-
-  @Delete('shares/:shareId')
-  @ApiOperation({ summary: '撤销分享快照' })
-  revokeShare(@Param('shareId') shareId: string) {
-    return this.capabilities.revokeShare(shareId);
-  }
-
-  @Get('shares/token/:token')
-  @ApiOperation({ summary: '按分享 token 查询分享快照概要' })
-  getShare(@Param('token') token: string) {
-    return this.capabilities.getShareByToken(token);
-  }
-
-  @Post('shares/token/:token/import')
-  @ApiOperation({ summary: '导入分享为新工作流草稿（触发器默认停用）' })
-  importShare(@Param('token') token: string, @Body() body: unknown) {
-    return this.capabilities.importShareByToken(token, body);
-  }
 
   @Get('capabilities')
   @ApiOperation({ summary: '列出全部能力开放配置' })

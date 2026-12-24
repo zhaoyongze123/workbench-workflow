@@ -16,7 +16,7 @@ import {
   Users,
   type LucideIcon,
 } from 'lucide-react'
-import { useEffect, useRef, useState, type MutableRefObject } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { toast } from 'sonner'
 import type { EditorProps } from '@monaco-editor/react'
 import type {
@@ -32,7 +32,6 @@ import {
 } from '@/components/ui/accordion'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { CodeEditor } from '@/components/ui/code-editor'
 import {
   Dialog,
   DialogContent,
@@ -62,6 +61,7 @@ import { NodeDataFlowBar } from './components/node-data-flow-bar'
 import { NodePinPanel } from './components/node-pin-panel'
 import { SchemaBuilder } from './components/schema-builder'
 import { TemplateBadgeTextarea } from './components/template-badge-textarea'
+import { WorkflowCapabilitySection } from './components/workflow-capability-section'
 import { AgentInputsEditor } from './config/agent-inputs-editor'
 import { ConditionBranchesEditor } from './config/condition-branches-editor'
 import { EndOutputsEditor } from './config/end-outputs-editor'
@@ -77,6 +77,12 @@ import { WorkflowRuns } from './workflow-runs'
 import { WorkflowVersionsPanel } from './workflow-versions'
 
 export type NodeConfigPanelTab = 'properties' | 'runs' | 'versions'
+
+const LazyCodeEditor = lazy(() =>
+  import('@/components/ui/code-editor').then((module) => ({
+    default: module.CodeEditor,
+  }))
+)
 
 const READONLY_EDITOR_OPTIONS: EditorProps['options'] = {
   readOnly: true,
@@ -241,12 +247,20 @@ function CodeBlock({ title, data }: { title: string; data: unknown }) {
         </Button>
       </div>
       <div className='overflow-hidden rounded-md border'>
-        <CodeEditor
-          height='260px'
-          language='json'
-          options={READONLY_EDITOR_OPTIONS}
-          value={text}
-        />
+        <Suspense
+          fallback={
+            <div className='flex h-[260px] items-center justify-center text-xs text-muted-foreground'>
+              正在加载代码视图…
+            </div>
+          }
+        >
+          <LazyCodeEditor
+            height='260px'
+            language='json'
+            options={READONLY_EDITOR_OPTIONS}
+            value={text}
+          />
+        </Suspense>
       </div>
     </div>
   )
@@ -668,20 +682,29 @@ export function NodeConfigPanel({
             </Field>
           </FieldGroup>
 
-          <div className='flex flex-wrap items-center gap-2 text-xs tabular-nums'>
-            <Badge
+          <div className='flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums'>
+            <span
               className={
                 publishedVersion !== null
-                  ? 'border-emerald-500/40 text-emerald-700 dark:text-emerald-400'
-                  : ''
+                  ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                  : 'font-medium text-foreground'
               }
-              variant={publishedVersion !== null ? 'outline' : 'secondary'}
             >
-              {publishedVersion !== null ? `v${publishedVersion}` : '草稿'}
-            </Badge>
-            <Badge variant='secondary'>{canvas.nodes.length} 节点</Badge>
-            <Badge variant='secondary'>{canvas.edges.length} 连线</Badge>
+              {publishedVersion !== null ? `已发布 v${publishedVersion}` : '草稿'}
+            </span>
+            <span>·</span>
+            <span>{canvas.nodes.length} 个节点</span>
+            <span>·</span>
+            <span>{canvas.edges.length} 条连线</span>
           </div>
+
+          <Separator />
+
+          <WorkflowCapabilitySection
+            publishedVersion={publishedVersion}
+            workflowId={workflowId}
+            workflowName={workflowName}
+          />
 
           <Separator />
 
@@ -925,6 +948,7 @@ export function NodeConfigPanel({
         >
           <WorkflowVersionsPanel
             currentVersion={publishedVersion}
+            isActive={activeTab === 'versions'}
             onRollbackVersion={onRollbackVersion}
             refreshKey={publishedVersion}
             workflowId={workflowId}
@@ -943,22 +967,24 @@ export function NodeConfigPanel({
               只读定义快照，包含最新已发布版本与当前草稿。
             </DialogDescription>
           </DialogHeader>
-          <div className='flex flex-col gap-4'>
-            {publishedDefinition ? (
+          {showDefinitionDialog && (
+            <div className='flex flex-col gap-4'>
+              {publishedDefinition ? (
+                <CodeBlock
+                  data={publishedDefinition}
+                  title={`已发布引擎定义（v${publishedDefinition.version}）`}
+                />
+              ) : (
+                <div className='rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground'>
+                  尚未发布版本
+                </div>
+              )}
               <CodeBlock
-                data={publishedDefinition}
-                title={`已发布引擎定义（v${publishedDefinition.version}）`}
+                data={{ canvas, business }}
+                title='当前草稿快照'
               />
-            ) : (
-              <div className='rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground'>
-                尚未发布版本
-              </div>
-            )}
-            <CodeBlock
-              data={{ canvas, business }}
-              title='当前草稿快照'
-            />
-          </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </div>

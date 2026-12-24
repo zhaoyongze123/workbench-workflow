@@ -21,8 +21,13 @@ import {
   type ConditionRule,
   type ValueExpr,
 } from './refs.js';
-import { validateSchemaDefinition, type EntityId, type JsonValue, type SchemaField } from './schema.js';
-import { computeVariableVisibility } from './visibility.js';
+import { validateSchemaDefinition, type EntityId, type JsonValue, type SchemaField, type SchemaFieldType } from './schema.js';
+import {
+  computeVariableVisibility,
+  getConditionBranchVariables,
+  getJoinBranchVariables,
+  getLoopBodyVariables,
+} from './visibility.js';
 
 // ---------------------------------------------------------------------------
 // 编译层：把「编辑器画布 + Workbench 业务配置」编译为 Conductor 原生 WorkflowDef。
@@ -77,7 +82,41 @@ type WorkflowTask = Record<string, unknown>;
 type CanvasNode = EditorCanvasDocument['nodes'][number];
 type CanvasEdge = EditorCanvasDocument['edges'][number];
 
-const MAX_ITERATIONS = 1000;
+function sanitizeLoopVarSegment(segment: string): string {
+  return segment.replace(/[^a-zA-Z0-9_]/g, '_');
+}
+
+/** Conductor workflow.variables 中保存循环跨轮变量的键名 */
+export function toLoopVariableKey(loopNodeId: string, varName: string): string {
+  return `loop_${sanitizeLoopVarSegment(loopNodeId)}_${sanitizeLoopVarSegment(varName)}`;
+}
+
+/** Conductor workflow.variables 中保存循环输出映射的键名 */
+export function toLoopOutputVariableKey(loopNodeId: string, outputName: string): string {
+  return `loop_out_${sanitizeLoopVarSegment(loopNodeId)}_${sanitizeLoopVarSegment(outputName)}`;
+}
+
+/** Conductor workflow.variables 中保存循环退出条件命中标记的键名 */
+export function toLoopExitMetVariableKey(loopNodeId: string): string {
+  return `loop_exit_met_${sanitizeLoopVarSegment(loopNodeId)}`;
+}
+
+/** Conductor workflow.variables 中保存并行汇聚（Join）输出映射的键名 */
+export function toJoinOutputVariableKey(joinNodeId: string, outputName: string): string {
+  return `join_out_${sanitizeLoopVarSegment(joinNodeId)}_${sanitizeLoopVarSegment(outputName)}`;
+}
+
+/** Conductor workflow.variables 中保存条件分支（Condition）归一化输出的键名 */
+export function toConditionOutputVariableKey(conditionNodeId: string, outputName: string): string {
+  return `cond_out_${sanitizeLoopVarSegment(conditionNodeId)}_${sanitizeLoopVarSegment(outputName)}`;
+}
+
+interface LoopTokenRewrites {
+  /** `${loopId}.vars.${varName}` -> `workflow.variables.${key}` */
+  varMap: Map<string, string>;
+  /** `${nodeId}.output.${outName}` -> `workflow.variables.${key}` (Loop / Join / Condition) */
+  outputMap: Map<string, string>;
+}
 
 export function compileWorkflowDraft(input: CompileWorkflowInput): CompiledWorkflow {
   const canvasResult = editorCanvasDocumentSchema.safeParse(input.canvas);
@@ -147,14 +186,18 @@ export function compileWorkflowDraft(input: CompileWorkflowInput): CompiledWorkf
     throw new CompileValidationError('工作流至少需要一个可执行任务（Start 与 End 之间不能为空）', [], startNode.id);
   }
 
+  const rewrites = compiler.getTokenRewrites();
+  const rewrittenTasks = rewriteLoopTokensInValue(tasks, rewrites) as WorkflowTask[];
+  const rewrittenOutputs = rewriteLoopTokensInValue(outputParameters, rewrites) as Record<string, JsonValue>;
+
   const workflowDef = conductorWorkflowDefSchema.parse({
     name: toConductorWorkflowName(input.workflowId),
     version: input.version,
     schemaVersion: CONDUCTOR_SCHEMA_VERSION,
     description: `Workbench Workflow ${input.workflowId} v${input.version}`,
-    tasks,
+    tasks: rewrittenTasks,
     inputParameters: startConfig.inputSchema.map((field) => field.name),
-    outputParameters,
+    outputParameters: rewrittenOutputs,
   });
 
   const agentTaskDef = conductorTaskDefSchema.parse({
@@ -202,6 +245,14 @@ class DraftCompiler {
   private readonly startId: EntityId;
   private readonly endId: EntityId;
   private postDominatorsCache: Map<EntityId, Set<EntityId>> | null = null;
+  private readonly tokenRewrites: LoopTokenRewrites = {
+    varMap: new Map<string, string>(),
+    outputMap: new Map<string, string>(),
+  };
+
+  getTokenRewrites(): LoopTokenRewrites {
+    return this.tokenRewrites;
+  }
 
   constructor(
     private readonly canvas: EditorCanvasDocument,
@@ -344,7 +395,7 @@ class DraftCompiler {
       if (node.kind === 'loop' && config.kind === 'loop') {
         this.visited.add(node.id);
         const compiled = this.compileLoop(node, config);
-        tasks.push(compiled.task);
+        tasks.push(...compiled.tasks);
         currentId = compiled.nextNodeId;
         continue;
       }
@@ -392,6 +443,7 @@ class DraftCompiler {
         instruction: config.instruction,
         inputs: toJsonValue(config.inputs ?? {}),
         outputSchema: toJsonValue(config.outputSchema ?? []),
+        session: config.session ?? 'isolated',
       },
       ...(config.execution?.retryCount !== undefined
         ? { retryCount: config.execution.retryCount }
@@ -417,8 +469,14 @@ class DraftCompiler {
     if (!config.title.trim()) {
       throw new CompileValidationError(`Human 节点 ${node.id} 缺少任务标题`, [], node.id);
     }
-    if (config.assigneeRoles.length === 0 || config.assigneeRoles.some((role) => !role.trim())) {
-      throw new CompileValidationError(`Human 节点 ${node.id} 缺少处理角色`, [], node.id);
+    const validRoles = config.assigneeRoles.filter((role) => role.trim().length > 0);
+    const validUsers = (config.assigneeUsers ?? []).filter((user) => user.trim().length > 0);
+    if (
+      (validRoles.length === 0 && validUsers.length === 0) ||
+      validRoles.length !== config.assigneeRoles.length ||
+      validUsers.length !== (config.assigneeUsers ?? []).length
+    ) {
+      throw new CompileValidationError(`Human 节点 ${node.id} 至少需要配置处理角色或指定处理人`, [], node.id);
     }
     const invalid = findInvalidReferences(
       { description: config.description ?? '' },
@@ -437,9 +495,11 @@ class DraftCompiler {
       type: 'HUMAN',
       description: node.label,
       inputParameters: toJsonValue({
+        mode: config.mode ?? 'approval',
         title: config.title,
         description: config.description ?? '',
-        assigneeRoles: config.assigneeRoles,
+        assigneeRoles: validRoles,
+        assigneeUsers: validUsers,
         outputSchema: config.outputSchema ?? [],
       }),
     };
@@ -560,57 +620,53 @@ class DraftCompiler {
           node.id,
         );
       }
-      branchTasks.set(branch.id, compiledBranch.tasks);
+      const branchTaskList = [...compiledBranch.tasks];
+      const branchMappings = branch.outputMappings ?? [];
+      if (branchMappings.length > 0) {
+        const branchAllowedTokens = getConditionBranchVariables(
+          this.canvas,
+          this.business,
+          node.id,
+          branch.id,
+        ).map((variable) => variable.token);
+        const setVarInputs: Record<string, JsonValue> = {};
+        const seenNames = new Set<string>();
+        for (const mapping of branchMappings) {
+          if (seenNames.has(mapping.name)) {
+            throw new CompileValidationError(
+              `Condition 分支「${branch.label}」存在重复归一化输出字段: ${mapping.name}`,
+              [],
+              node.id,
+            );
+          }
+          seenNames.add(mapping.name);
+          const invalidMappingRefs = findInvalidReferences(mapping.value, branchAllowedTokens);
+          if (invalidMappingRefs.length > 0) {
+            throw new CompileValidationError(
+              `Condition 分支「${branch.label}」输出映射 ${mapping.name} 引用了不可见变量: ${invalidMappingRefs.join(', ')}`,
+              invalidMappingRefs,
+              node.id,
+            );
+          }
+          const varKey = toConditionOutputVariableKey(node.id, mapping.name);
+          setVarInputs[varKey] = toJsonValue(mapping.value);
+          this.tokenRewrites.outputMap.set(
+            `${node.id}.output.${mapping.name}`,
+            `workflow.variables.${varKey}`,
+          );
+        }
+        branchTaskList.push({
+          name: `${node.id}__${branch.id}__outputs`,
+          taskReferenceName: `${node.id}__${branch.id}__outputs`,
+          type: 'SET_VARIABLE',
+          description: `${node.label} · ${branch.label} 输出归一化`,
+          inputParameters: setVarInputs,
+        });
+      }
+      branchTasks.set(branch.id, branchTaskList);
     }
 
-    const inputParameters: Record<string, JsonValue> = {};
-    const tokenKey = new Map<string, string>();
-    const operandJs = (expr: ValueExpr): string => {
-      if (expr.kind === 'literal') {
-        return JSON.stringify(expr.value);
-      }
-      const token = compileStructuredRef(expr);
-      const existing = tokenKey.get(token);
-      if (existing) return `$.${existing}`;
-      const key = `p${tokenKey.size}`;
-      tokenKey.set(token, key);
-      inputParameters[key] = token;
-      return `$.${key}`;
-    };
-    const opJs = (operand: ConditionOperand): string => {
-      const left = operandJs(operand.left);
-      const right = operand.right ? operandJs(operand.right) : '';
-      switch (operand.operator) {
-        case 'eq':
-          return `(${left} === ${right})`;
-        case 'neq':
-          return `(${left} !== ${right})`;
-        case 'gt':
-          return `(${left} > ${right})`;
-        case 'gte':
-          return `(${left} >= ${right})`;
-        case 'lt':
-          return `(${left} < ${right})`;
-        case 'lte':
-          return `(${left} <= ${right})`;
-        case 'contains':
-          return `((Array.isArray(${left}) && ${left}.indexOf(${right}) >= 0) || (typeof ${left} === 'string' && ${left}.indexOf(${right}) >= 0))`;
-        case 'notContains':
-          return `!((Array.isArray(${left}) && ${left}.indexOf(${right}) >= 0) || (typeof ${left} === 'string' && ${left}.indexOf(${right}) >= 0))`;
-        case 'isEmpty':
-          return `(${left} === null || ${left} === undefined || ${left} === '' || (Array.isArray(${left}) && ${left}.length === 0) || (typeof ${left} === 'object' && !Array.isArray(${left}) && Object.keys(${left}).length === 0))`;
-        case 'isNotEmpty':
-          return `!(${left} === null || ${left} === undefined || ${left} === '' || (Array.isArray(${left}) && ${left}.length === 0) || (typeof ${left} === 'object' && !Array.isArray(${left}) && Object.keys(${left}).length === 0))`;
-        case 'in':
-          return `(Array.isArray(${right}) && ${right}.indexOf(${left}) >= 0)`;
-        case 'notIn':
-          return `!(Array.isArray(${right}) && ${right}.indexOf(${left}) >= 0)`;
-      }
-    };
-    const ruleJs = (rule: ConditionRule): string => {
-      const parts = rule.conditions.map((condition) => opJs(condition));
-      return rule.combinator === 'all' ? `(${parts.join(' && ')})` : `(${parts.join(' || ')})`;
-    };
+    const { inputParameters, ruleJs } = this.createRuleCompiler();
 
     const defaultBranch = config.defaultBranchId
       ? config.branches.find((branch) => branch.id === config.defaultBranchId)
@@ -692,6 +748,41 @@ class DraftCompiler {
         joinId,
       );
     }
+    const joinMappings = joinConfig.outputMappings ?? [];
+    const joinSetVarInputs: Record<string, JsonValue> = {};
+    if (joinMappings.length > 0) {
+      const joinAllowedTokens = getJoinBranchVariables(
+        this.canvas,
+        this.business,
+        joinId,
+      ).map((variable) => variable.token);
+      const seenJoinNames = new Set<string>();
+      for (const mapping of joinMappings) {
+        if (seenJoinNames.has(mapping.name)) {
+          throw new CompileValidationError(
+            `Join 节点 ${joinId} 存在重复汇聚输出字段: ${mapping.name}`,
+            [],
+            joinId,
+          );
+        }
+        seenJoinNames.add(mapping.name);
+        const invalidRefs = findInvalidReferences(mapping.value, joinAllowedTokens);
+        if (invalidRefs.length > 0) {
+          throw new CompileValidationError(
+            `Join 节点 ${joinId} 汇聚输出 ${mapping.name} 引用了不可见变量: ${invalidRefs.join(', ')}`,
+            invalidRefs,
+            joinId,
+          );
+        }
+        const varKey = toJoinOutputVariableKey(joinId, mapping.name);
+        joinSetVarInputs[varKey] = toJsonValue(mapping.value);
+        this.tokenRewrites.outputMap.set(
+          `${joinId}.output.${mapping.name}`,
+          `workflow.variables.${varKey}`,
+        );
+      }
+    }
+
     this.visited.add(joinId);
     const joinOn = branchTasks.map((tasks) => String(tasks[tasks.length - 1].taskReferenceName));
     const forkTask: WorkflowTask = {
@@ -708,14 +799,79 @@ class DraftCompiler {
       description: joinNode.label,
       joinOn,
     };
+    const emitted: WorkflowTask[] = [forkTask, joinTask];
+    if (Object.keys(joinSetVarInputs).length > 0) {
+      emitted.push({
+        name: `${joinNode.id}__merge_outputs`,
+        taskReferenceName: `${joinNode.id}__merge_outputs`,
+        type: 'SET_VARIABLE',
+        description: `${joinNode.label} · 汇聚输出映射`,
+        inputParameters: joinSetVarInputs,
+      });
+    }
     const afterId = this.singleSuccessor(joinId, 'Join');
-    return { tasks: [forkTask, joinTask], nextNodeId: afterId };
+    return { tasks: emitted, nextNodeId: afterId };
+  }
+
+  private createRuleCompiler(): {
+    inputParameters: Record<string, JsonValue>;
+    ruleJs: (rule: ConditionRule) => string;
+  } {
+    const inputParameters: Record<string, JsonValue> = {};
+    const tokenKey = new Map<string, string>();
+    const operandJs = (expr: ValueExpr): string => {
+      if (expr.kind === 'literal') {
+        return JSON.stringify(expr.value);
+      }
+      const token = compileStructuredRef(expr);
+      const existing = tokenKey.get(token);
+      if (existing) return `$.${existing}`;
+      const key = `p${tokenKey.size}`;
+      tokenKey.set(token, key);
+      inputParameters[key] = token;
+      return `$.${key}`;
+    };
+    const opJs = (operand: ConditionOperand): string => {
+      const left = operandJs(operand.left);
+      const right = operand.right ? operandJs(operand.right) : '';
+      switch (operand.operator) {
+        case 'eq':
+          return `(${left} === ${right})`;
+        case 'neq':
+          return `(${left} !== ${right})`;
+        case 'gt':
+          return `(${left} > ${right})`;
+        case 'gte':
+          return `(${left} >= ${right})`;
+        case 'lt':
+          return `(${left} < ${right})`;
+        case 'lte':
+          return `(${left} <= ${right})`;
+        case 'contains':
+          return `((Array.isArray(${left}) && ${left}.indexOf(${right}) >= 0) || (typeof ${left} === 'string' && ${left}.indexOf(${right}) >= 0))`;
+        case 'notContains':
+          return `!((Array.isArray(${left}) && ${left}.indexOf(${right}) >= 0) || (typeof ${left} === 'string' && ${left}.indexOf(${right}) >= 0))`;
+        case 'isEmpty':
+          return `(${left} === null || ${left} === undefined || ${left} === '' || (Array.isArray(${left}) && ${left}.length === 0) || (typeof ${left} === 'object' && !Array.isArray(${left}) && Object.keys(${left}).length === 0))`;
+        case 'isNotEmpty':
+          return `!(${left} === null || ${left} === undefined || ${left} === '' || (Array.isArray(${left}) && ${left}.length === 0) || (typeof ${left} === 'object' && !Array.isArray(${left}) && Object.keys(${left}).length === 0))`;
+        case 'in':
+          return `(Array.isArray(${right}) && ${right}.indexOf(${left}) >= 0)`;
+        case 'notIn':
+          return `!(Array.isArray(${right}) && ${right}.indexOf(${left}) >= 0)`;
+      }
+    };
+    const ruleJs = (rule: ConditionRule): string => {
+      const parts = rule.conditions.map((condition) => opJs(condition));
+      return rule.combinator === 'all' ? `(${parts.join(' && ')})` : `(${parts.join(' || ')})`;
+    };
+    return { inputParameters, ruleJs };
   }
 
   private compileLoop(
     node: CanvasNode,
     config: Extract<BusinessNodeConfig, { kind: 'loop' }>,
-  ): { task: WorkflowTask; nextNodeId: EntityId | null } {
+  ): { tasks: WorkflowTask[]; nextNodeId: EntityId | null } {
     const edges = this.outgoing.get(node.id) ?? [];
     const bodyEdges: CanvasEdge[] = [];
     const exitEdges: CanvasEdge[] = [];
@@ -765,13 +921,89 @@ class DraftCompiler {
       );
     }
 
+    const upstreamAllowedTokens = this.allowedTokens(node.id);
+    const bodyAllowedTokens = getLoopBodyVariables(this.canvas, this.business, node.id).map(
+      (variable) => variable.token,
+    );
+
+    const loopVariables = config.variables ?? [];
+    const varNames = new Set<string>();
+    for (const variable of loopVariables) {
+      if (varNames.has(variable.name)) {
+        throw new CompileValidationError(
+          `Loop 节点 ${node.id} 存在重复循环变量名: ${variable.name}`,
+          [],
+          node.id,
+        );
+      }
+      varNames.add(variable.name);
+      if (variable.initialValue !== undefined) {
+        const invalid = findInvalidReferences(variable.initialValue, upstreamAllowedTokens);
+        if (invalid.length > 0) {
+          throw new CompileValidationError(
+            `Loop 节点 ${node.id} 变量 ${variable.name} 的初始值引用了不可见变量: ${invalid.join(', ')}`,
+            invalid,
+            node.id,
+          );
+        }
+      }
+      if (variable.updateValue !== undefined) {
+        const invalid = findInvalidReferences(variable.updateValue, bodyAllowedTokens);
+        if (invalid.length > 0) {
+          throw new CompileValidationError(
+            `Loop 节点 ${node.id} 变量 ${variable.name} 的更新来源引用了不可见变量: ${invalid.join(', ')}`,
+            invalid,
+            node.id,
+          );
+        }
+      }
+      this.tokenRewrites.varMap.set(
+        `${node.id}.vars.${variable.name}`,
+        `workflow.variables.${toLoopVariableKey(node.id, variable.name)}`,
+      );
+    }
+
+    const outputMappings = config.outputMappings ?? [];
+    const outputNames = new Set<string>();
+    for (const mapping of outputMappings) {
+      if (outputNames.has(mapping.name)) {
+        throw new CompileValidationError(
+          `Loop 节点 ${node.id} 存在重复输出映射字段: ${mapping.name}`,
+          [],
+          node.id,
+        );
+      }
+      outputNames.add(mapping.name);
+      const invalid = findInvalidReferences(mapping.value, bodyAllowedTokens);
+      if (invalid.length > 0) {
+        throw new CompileValidationError(
+          `Loop 节点 ${node.id} 输出映射 ${mapping.name} 引用了不可见变量: ${invalid.join(', ')}`,
+          invalid,
+          node.id,
+        );
+      }
+      this.tokenRewrites.outputMap.set(
+        `${node.id}.output.${mapping.name}`,
+        `workflow.variables.${toLoopOutputVariableKey(node.id, mapping.name)}`,
+      );
+    }
+
+    const hasVariables = loopVariables.length > 0;
+    const hasOutputMappings = outputMappings.length > 0;
+    const hasStructuredExit = config.mode === 'condition' && config.exitCondition !== undefined;
+    const failOnExceed = hasStructuredExit && (config.onMaxIterationsExceeded ?? 'fail') === 'fail';
+    const evalTaskRef = `${node.id}__eval_exit`;
+    const exitMetVarKey = toLoopExitMetVariableKey(node.id);
+
     let loopCondition: string;
     let items: string | undefined;
+    let evalExitTask: WorkflowTask | null = null;
+
     if (config.mode === 'collection') {
       if (!config.collection || !config.collection.trim()) {
         throw new CompileValidationError(`Loop 节点 ${node.id} 的集合遍历模式缺少集合输入`, [], node.id);
       }
-      const invalid = findInvalidReferences(config.collection, this.allowedTokens(node.id));
+      const invalid = findInvalidReferences(config.collection, upstreamAllowedTokens);
       if (invalid.length > 0) {
         throw new CompileValidationError(
           `Loop 节点 ${node.id} 的集合输入引用了不可见变量: ${invalid.join(', ')}`,
@@ -781,11 +1013,33 @@ class DraftCompiler {
       }
       items = config.collection;
       loopCondition = `(function () { return $.${node.id}['iteration'] < ${config.maxIterations}; })()`;
+    } else if (hasStructuredExit && config.exitCondition) {
+      const invalid = findInvalidReferences(config.exitCondition, bodyAllowedTokens);
+      if (invalid.length > 0) {
+        throw new CompileValidationError(
+          `Loop 节点 ${node.id} 的退出条件引用了不可见变量: ${invalid.join(', ')}`,
+          invalid,
+          node.id,
+        );
+      }
+      const { inputParameters: evalInputs, ruleJs } = this.createRuleCompiler();
+      const predicateJs = ruleJs(config.exitCondition);
+      evalExitTask = {
+        name: evalTaskRef,
+        taskReferenceName: evalTaskRef,
+        type: 'INLINE',
+        description: `${node.label} · 退出条件判断`,
+        inputParameters: {
+          evaluatorType: 'graaljs',
+          expression: `(function () { return { exitMet: Boolean(${predicateJs}) }; })()`,
+          ...evalInputs,
+        },
+      };
+      loopCondition = `(function () { if ($.${node.id}['iteration'] >= ${config.maxIterations}) { return false; } return !Boolean($.${evalTaskRef}['result']['exitMet']); })()`;
     } else {
       if (!config.condition || !config.condition.trim()) {
-        throw new CompileValidationError(`Loop 节点 ${node.id} 的条件循环模式缺少继续条件`, [], node.id);
+        throw new CompileValidationError(`Loop 节点 ${node.id} 的条件循环模式缺少退出条件`, [], node.id);
       }
-      // 用户条件是 Conductor loopCondition 语义的 JavaScript 表达式，外层叠加 maxIterations 次数边界
       loopCondition = `(function () { if ($.${node.id}['iteration'] >= ${config.maxIterations}) { return false; } return Boolean(${config.condition}); })()`;
     }
 
@@ -801,16 +1055,106 @@ class DraftCompiler {
       throw new CompileValidationError(`Loop 节点 ${node.id} 的循环体不能为空`, [], node.id);
     }
 
-    const task: WorkflowTask = {
+    const emittedTasks: WorkflowTask[] = [];
+
+    // 1. 进入循环前通过原生 SET_VARIABLE 初始化循环变量、输出槽位与退出标记
+    if (hasVariables || hasOutputMappings || hasStructuredExit) {
+      const initInputs: Record<string, JsonValue> = {};
+      for (const variable of loopVariables) {
+        initInputs[toLoopVariableKey(node.id, variable.name)] =
+          variable.initialValue !== undefined
+            ? toJsonValue(variable.initialValue)
+            : defaultInitialValueForType(variable.type);
+      }
+      for (const mapping of outputMappings) {
+        initInputs[toLoopOutputVariableKey(node.id, mapping.name)] = null;
+      }
+      if (hasStructuredExit) {
+        initInputs[exitMetVarKey] = false;
+      }
+      emittedTasks.push({
+        name: `${node.id}__init_vars`,
+        taskReferenceName: `${node.id}__init_vars`,
+        type: 'SET_VARIABLE',
+        description: `${node.label} · 初始化循环变量`,
+        inputParameters: initInputs,
+      });
+    }
+
+    // 2. 循环体任务 + 退出条件评估（INLINE）+ 每轮变量与输出更新（SET_VARIABLE）
+    const loopOverTasks: WorkflowTask[] = [...compiledBody.tasks];
+    if (evalExitTask) {
+      loopOverTasks.push(evalExitTask);
+    }
+    if (hasVariables || hasOutputMappings || hasStructuredExit) {
+      const updateInputs: Record<string, JsonValue> = {};
+      for (const variable of loopVariables) {
+        if (variable.updateValue !== undefined) {
+          updateInputs[toLoopVariableKey(node.id, variable.name)] = toJsonValue(
+            variable.updateValue,
+          );
+        }
+      }
+      for (const mapping of outputMappings) {
+        updateInputs[toLoopOutputVariableKey(node.id, mapping.name)] = toJsonValue(mapping.value);
+      }
+      if (hasStructuredExit) {
+        updateInputs[exitMetVarKey] = `\${${evalTaskRef}.output.result.exitMet}`;
+      }
+      if (Object.keys(updateInputs).length > 0) {
+        loopOverTasks.push({
+          name: `${node.id}__update_vars`,
+          taskReferenceName: `${node.id}__update_vars`,
+          type: 'SET_VARIABLE',
+          description: `${node.label} · 更新跨轮变量与输出`,
+          inputParameters: updateInputs,
+        });
+      }
+    }
+
+    const doWhileTask: WorkflowTask = {
       name: node.id,
       taskReferenceName: node.id,
       type: 'DO_WHILE',
       description: node.label,
       loopCondition,
-      loopOver: compiledBody.tasks,
+      loopOver: loopOverTasks,
       ...(items !== undefined ? { items } : {}),
     };
-    return { task, nextNodeId: exitEdges[0].target };
+    emittedTasks.push(doWhileTask);
+
+    // 3. 达到最大次数仍未满足退出条件时，通过 Conductor 原生 SWITCH + TERMINATE 终止并标记失败
+    if (failOnExceed) {
+      emittedTasks.push({
+        name: `${node.id}__max_guard`,
+        taskReferenceName: `${node.id}__max_guard`,
+        type: 'SWITCH',
+        description: `${node.label} · 退出条件校验`,
+        evaluatorType: 'javascript',
+        inputParameters: {
+          exitMet: `\${workflow.variables.${exitMetVarKey}}`,
+        },
+        expression: "(function () { return $.exitMet === true ? 'passed' : 'exceeded'; })()",
+        decisionCases: {
+          passed: [],
+          exceeded: [
+            {
+              name: `${node.id}__max_exceeded`,
+              taskReferenceName: `${node.id}__max_exceeded`,
+              type: 'TERMINATE',
+              description: `${node.label} · 达到最大循环次数未通过`,
+              inputParameters: {
+                terminationStatus: 'FAILED',
+                terminationReason: `循环「${node.label}」达到最大次数（${config.maxIterations} 轮）仍未满足退出条件，流程已终止`,
+              },
+            },
+          ],
+        },
+        defaultCase: [],
+      });
+    }
+
+    return { tasks: emittedTasks, nextNodeId: exitEdges[0].target };
   }
 
   private singleSuccessor(nodeId: EntityId, label: string): EntityId {
@@ -992,6 +1336,65 @@ function validateDraftAlignment(
       throw new CompileValidationError(`业务配置引用了不存在的节点: ${nodeId}`, [], nodeId);
     }
   }
+}
+
+function defaultInitialValueForType(type: SchemaFieldType): JsonValue {
+  switch (type) {
+    case 'number':
+      return 0;
+    case 'boolean':
+      return false;
+    case 'array':
+      return [];
+    case 'object':
+      return {};
+    default:
+      return '';
+  }
+}
+
+const TEMPLATE_TOKEN_PATTERN = /\$\{([^}]+)\}/g;
+
+function rewriteLoopTokensInString(input: string, rewrites: LoopTokenRewrites): string {
+  if (rewrites.varMap.size === 0 && rewrites.outputMap.size === 0) {
+    return input;
+  }
+  return input.replace(TEMPLATE_TOKEN_PATTERN, (fullMatch, rawInner: string) => {
+    const expr = rawInner.trim();
+    for (const [prefix, target] of rewrites.varMap.entries()) {
+      if (expr === prefix) return `\${${target}}`;
+      if (expr.startsWith(`${prefix}.`)) {
+        return `\${${target}${expr.slice(prefix.length)}}`;
+      }
+    }
+    for (const [prefix, target] of rewrites.outputMap.entries()) {
+      if (expr === prefix) return `\${${target}}`;
+      if (expr.startsWith(`${prefix}.`)) {
+        return `\${${target}${expr.slice(prefix.length)}}`;
+      }
+    }
+    return fullMatch;
+  });
+}
+
+function rewriteLoopTokensInValue(value: unknown, rewrites: LoopTokenRewrites): unknown {
+  if (rewrites.varMap.size === 0 && rewrites.outputMap.size === 0) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    return rewriteLoopTokensInString(value, rewrites);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => rewriteLoopTokensInValue(item, rewrites));
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = rewriteLoopTokensInValue(entry, rewrites);
+    }
+    return out;
+  }
+  return value;
 }
 
 /** 保证进入 Conductor 定义的值严格可 JSON 序列化，剔除 undefined */

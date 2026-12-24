@@ -5,36 +5,26 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { desc, eq } from 'drizzle-orm';
-import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { jsonValueSchema, type JsonValue } from '@workbench-workflow/contracts';
+import { jsonValueSchema } from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
   workflowCapabilities,
-  workflowShares,
-  workflowTriggers,
   workflows,
   type CapabilityManifest,
   type PublishedWorkflowSnapshot,
-  type TriggerType,
 } from '../common/database/schema.js';
 import { ExecutionsService } from '../executions/executions.service.js';
-import { validateWorkflowDraft } from '../workflows/workflow-validation.js';
 import { WorkflowsService } from '../workflows/workflows.service.js';
 
 const capabilityKeySchema = z
   .string()
   .min(2)
   .max(120)
-  .regex(/^[a-z][a-z0-9-_]*$/, '能力标识需小写字母开头，仅包含小写字母、数字、-、_');
-
-const createShareSchema = z
-  .object({ name: z.string().min(1).max(200).optional() })
-  .strict();
-
-const importShareSchema = z
-  .object({ name: z.string().min(1).max(200).optional() })
-  .strict();
+  .regex(
+    /^[a-z][a-z0-9-_]*$/,
+    '能力标识需小写字母开头，仅包含小写字母、数字、-、_',
+  );
 
 const createCapabilitySchema = z
   .object({
@@ -48,18 +38,6 @@ const invokeSchema = z
     input: z.record(z.string(), jsonValueSchema).default({}),
   })
   .strict();
-
-export interface ShareView {
-  id: string;
-  workflowId: string;
-  workflowName: string | null;
-  name: string;
-  version: number;
-  token: string;
-  enabled: boolean;
-  triggerCount: number;
-  createdAt: Date;
-}
 
 export interface CapabilityView {
   id: string;
@@ -85,9 +63,8 @@ export interface CapabilityCompatibilityView {
 }
 
 /**
- * 分享与能力开放：
- * - 分享固定发布版本快照与触发器配置，导入生成独立草稿且触发器默认停用；
- * - 能力开放用稳定 key 指向固定发布版本，支持关闭/重新开放与版本兼容检查/升级；
+ * 能力开放：
+ * - 用稳定 key 指向固定发布版本，支持关闭/重新开放与版本兼容检查/升级；
  * - 外部调用能力按开放时版本启动，统一走 ExecutionsService 的投影与触发记录。
  */
 @Injectable()
@@ -98,176 +75,24 @@ export class CapabilitiesService {
     private readonly executions: ExecutionsService,
   ) {}
 
-  async listSharesGlobal(): Promise<ShareView[]> {
-    const rows = await this.db
-      .select({ share: workflowShares, workflowName: workflows.name })
-      .from(workflowShares)
-      .innerJoin(workflows, eq(workflowShares.workflowId, workflows.id))
-      .orderBy(desc(workflowShares.createdAt));
-    return rows.map((row) => this.toShareView(row.share, row.workflowName));
-  }
-
-  async listSharesForWorkflow(workflowId: string): Promise<ShareView[]> {
-    const workflow = await this.workflows.requireRow(workflowId);
-    const rows = await this.db
-      .select()
-      .from(workflowShares)
-      .where(eq(workflowShares.workflowId, workflow.id))
-      .orderBy(desc(workflowShares.createdAt));
-    return rows.map((row) => this.toShareView(row, workflow.name));
-  }
-
-  async createShare(workflowId: string, body: unknown): Promise<ShareView> {
-    const workflow = await this.workflows.requireRow(workflowId);
-    const parsed = createShareSchema.safeParse(body ?? {});
-    if (!parsed.success) {
-      throw new BadRequestException('分享参数不合法');
-    }
-    if (workflow.publishedVersion === null || !workflow.publishedSnapshot) {
-      throw new BadRequestException({
-        code: 'WORKFLOW_NOT_PUBLISHED',
-        message: '工作流尚未发布，无法分享定义快照',
-      });
-    }
-    const triggers = await this.db
-      .select()
-      .from(workflowTriggers)
-      .where(eq(workflowTriggers.workflowId, workflow.id));
-    const triggerSnapshot = triggers.map((trigger) => ({
-      name: trigger.name,
-      type: trigger.type as TriggerType,
-      config: sanitizeTriggerConfig(trigger.config),
-    }));
-    const token = randomBytes(24).toString('hex');
-    const [row] = await this.db
-      .insert(workflowShares)
-      .values({
-        workflowId: workflow.id,
-        name:
-          parsed.data.name ??
-          `${workflow.name} v${workflow.publishedVersion} 分享`,
-        version: workflow.publishedVersion,
-        token,
-        snapshot: workflow.publishedSnapshot,
-        triggerSnapshot,
-      })
-      .returning();
-    return this.toShareView(row, workflow.name);
-  }
-
-  async revokeShare(shareId: string): Promise<ShareView> {
-    const parsedId = z.string().uuid().safeParse(shareId);
-    if (!parsedId.success) throw new BadRequestException('无效的分享 ID');
-    const [row] = await this.db
-      .update(workflowShares)
-      .set({ enabled: false })
-      .where(eq(workflowShares.id, parsedId.data))
-      .returning();
-    if (!row) throw new NotFoundException(`分享不存在: ${shareId}`);
-    const workflow = await this.workflows.requireRow(row.workflowId);
-    return this.toShareView(row, workflow.name);
-  }
-
-  async getShareByToken(token: string): Promise<{
-    id: string;
-    name: string;
-    workflowName: string;
-    version: number;
-    enabled: boolean;
-    triggerCount: number;
-    manifest: CapabilityManifest;
-    createdAt: Date;
-  }> {
-    const { share, workflowName } = await this.requireShareByToken(token);
-    return {
-      id: share.id,
-      name: share.name,
-      workflowName,
-      version: share.version,
-      enabled: share.enabled,
-      triggerCount: share.triggerSnapshot.length,
-      manifest: buildManifest(share.snapshot),
-      createdAt: share.createdAt,
-    };
-  }
-
-  /**
-   * 导入分享：以分享快照创建独立的新工作流草稿，默认停用并返回校验问题；
-   * 分享中的触发器一并导入但默认停用，需重新绑定校验后手动启用。
-   */
-  async importShareByToken(token: string, body: unknown): Promise<{
-    workflow: Awaited<ReturnType<WorkflowsService['create']>>;
-    triggers: Array<{
-      id: string;
-      name: string;
-      type: TriggerType;
-      enabled: boolean;
-    }>;
-    validation: ReturnType<typeof validateWorkflowDraft>;
-  }> {
-    const parsed = importShareSchema.safeParse(body ?? {});
-    if (!parsed.success) throw new BadRequestException('导入参数不合法');
-    const { share, workflowName } = await this.requireShareByToken(token);
-    if (!share.enabled) {
-      throw new BadRequestException({
-        code: 'SHARE_DISABLED',
-        message: '该分享已撤销，无法导入',
-      });
-    }
-    const validation = validateWorkflowDraft({
-      workflowId: share.workflowId,
-      canvas: share.snapshot.canvas,
-      business: share.snapshot.business,
-    });
-    const workflow = await this.workflows.create({
-      name: parsed.data.name ?? `${workflowName}（导入）`,
-      canvas: share.snapshot.canvas,
-      business: share.snapshot.business,
-    });
-    // 导入草稿默认停用，避免未校验绑定前被触发
-    await this.db
-      .update(workflows)
-      .set({ enabled: false, updatedAt: new Date() })
-      .where(eq(workflows.id, workflow.id));
-    const triggerRows =
-      share.triggerSnapshot.length > 0
-        ? await this.db
-            .insert(workflowTriggers)
-            .values(
-              share.triggerSnapshot.map((item) => ({
-                workflowId: workflow.id,
-                name: item.name,
-                type: item.type,
-                config: item.config,
-                enabled: false,
-              })),
-            )
-            .returning()
-        : [];
-    return {
-      workflow: { ...workflow, enabled: false },
-      triggers: triggerRows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        type: row.type,
-        enabled: row.enabled,
-      })),
-      validation,
-    };
-  }
-
   async listCapabilitiesGlobal(): Promise<CapabilityView[]> {
     const rows = await this.db
       .select({
-        capability: workflowCapabilities,
+        id: workflowCapabilities.id,
+        workflowId: workflowCapabilities.workflowId,
         workflowName: workflows.name,
+        key: workflowCapabilities.key,
+        name: workflowCapabilities.name,
+        version: workflowCapabilities.version,
+        enabled: workflowCapabilities.enabled,
+        manifest: workflowCapabilities.manifest,
+        createdAt: workflowCapabilities.createdAt,
+        updatedAt: workflowCapabilities.updatedAt,
       })
       .from(workflowCapabilities)
       .innerJoin(workflows, eq(workflowCapabilities.workflowId, workflows.id))
       .orderBy(desc(workflowCapabilities.updatedAt));
-    return rows.map((row) =>
-      this.toCapabilityView(row.capability, row.workflowName),
-    );
+    return rows;
   }
 
   async listCapabilitiesForWorkflow(
@@ -275,11 +100,21 @@ export class CapabilitiesService {
   ): Promise<CapabilityView[]> {
     const workflow = await this.workflows.requireRow(workflowId);
     const rows = await this.db
-      .select()
+      .select({
+        id: workflowCapabilities.id,
+        workflowId: workflowCapabilities.workflowId,
+        key: workflowCapabilities.key,
+        name: workflowCapabilities.name,
+        version: workflowCapabilities.version,
+        enabled: workflowCapabilities.enabled,
+        manifest: workflowCapabilities.manifest,
+        createdAt: workflowCapabilities.createdAt,
+        updatedAt: workflowCapabilities.updatedAt,
+      })
       .from(workflowCapabilities)
       .where(eq(workflowCapabilities.workflowId, workflow.id))
       .orderBy(desc(workflowCapabilities.updatedAt));
-    return rows.map((row) => this.toCapabilityView(row, workflow.name));
+    return rows.map((row) => ({ ...row, workflowName: workflow.name }));
   }
 
   async openCapability(
@@ -352,8 +187,14 @@ export class CapabilitiesService {
   /** 升级能力到当前发布版本：仅当新旧输入/输出契约兼容时允许，保证调用方不被破坏 */
   async upgradeCapability(capabilityId: string): Promise<CapabilityView> {
     const existing = await this.requireCapability(capabilityId);
-    const compatibility = await this.computeCompatibility(existing.capability);
-    if (compatibility.currentVersion === null) {
+    const workflow = await this.workflows.requireRow(
+      existing.capability.workflowId,
+    );
+    const compatibility = this.computeCompatibilityWithWorkflow(
+      existing.capability,
+      workflow,
+    );
+    if (compatibility.currentVersion === null || !workflow.publishedSnapshot) {
       throw new BadRequestException({
         code: 'CAPABILITY_WORKFLOW_NOT_PUBLISHED',
         message: '工作流当前没有已发布版本，无法升级能力',
@@ -365,10 +206,6 @@ export class CapabilitiesService {
         message: `新版本与能力契约不兼容: ${compatibility.differences.join('；')}`,
         issues: compatibility.differences,
       });
-    }
-    const workflow = await this.workflows.requireRow(existing.capability.workflowId);
-    if (!workflow.publishedSnapshot) {
-      throw new BadRequestException('工作流缺少已发布快照');
     }
     const [row] = await this.db
       .update(workflowCapabilities)
@@ -428,13 +265,24 @@ export class CapabilitiesService {
       parsed.data.input,
       { source: 'capability' },
     );
-    return { capabilityKey: capability.key, version: capability.version, ...result };
+    return {
+      capabilityKey: capability.key,
+      version: capability.version,
+      ...result,
+    };
   }
 
   private async computeCompatibility(
     capability: typeof workflowCapabilities.$inferSelect,
   ): Promise<CapabilityCompatibilityView> {
     const workflow = await this.workflows.requireRow(capability.workflowId);
+    return this.computeCompatibilityWithWorkflow(capability, workflow);
+  }
+
+  private computeCompatibilityWithWorkflow(
+    capability: typeof workflowCapabilities.$inferSelect,
+    workflow: Awaited<ReturnType<WorkflowsService['requireRow']>>,
+  ): CapabilityCompatibilityView {
     if (workflow.publishedVersion === null || !workflow.publishedSnapshot) {
       return {
         capabilityId: capability.id,
@@ -457,17 +305,6 @@ export class CapabilitiesService {
       needsUpgrade: workflow.publishedVersion !== capability.version,
       differences,
     };
-  }
-
-  private async requireShareByToken(token: string) {
-    const [row] = await this.db
-      .select({ share: workflowShares, workflowName: workflows.name })
-      .from(workflowShares)
-      .innerJoin(workflows, eq(workflowShares.workflowId, workflows.id))
-      .where(eq(workflowShares.token, token))
-      .limit(1);
-    if (!row) throw new NotFoundException('分享不存在或链接无效');
-    return row;
   }
 
   private async requireCapability(capabilityId: string) {
@@ -495,23 +332,6 @@ export class CapabilitiesService {
     return row;
   }
 
-  private toShareView(
-    row: typeof workflowShares.$inferSelect,
-    workflowName: string | null,
-  ): ShareView {
-    return {
-      id: row.id,
-      workflowId: row.workflowId,
-      workflowName,
-      name: row.name,
-      version: row.version,
-      token: row.token,
-      enabled: row.enabled,
-      triggerCount: row.triggerSnapshot.length,
-      createdAt: row.createdAt,
-    };
-  }
-
   private toCapabilityView(
     row: typeof workflowCapabilities.$inferSelect,
     workflowName: string | null,
@@ -529,16 +349,6 @@ export class CapabilitiesService {
       updatedAt: row.updatedAt,
     };
   }
-}
-
-/** 分享导入时移除 Webhook 密钥等敏感配置，导入后需重新配置 */
-function sanitizeTriggerConfig(
-  config: Record<string, JsonValue>,
-): Record<string, JsonValue> {
-  if (!('secret' in config)) return config;
-  const cloned = { ...config };
-  delete cloned.secret;
-  return cloned;
 }
 
 function buildManifest(
@@ -566,7 +376,7 @@ function buildManifest(
   };
 }
 
-/** 兼容检查：已有输入字段不可删除或改类型；必填字段不可放宽为可选？放宽兼容，收紧不兼容；已有输出不可删除 */
+/** 兼容检查：已有输入字段不可删除或改类型；可选变必填不兼容；已有输出不可删除 */
 function diffManifests(
   previous: CapabilityManifest,
   latest: CapabilityManifest,
@@ -582,7 +392,9 @@ function diffManifests(
       continue;
     }
     if (next.type !== field.type) {
-      differences.push(`输入字段 ${field.name} 类型变化: ${field.type} → ${next.type}`);
+      differences.push(
+        `输入字段 ${field.name} 类型变化: ${field.type} → ${next.type}`,
+      );
     }
     if (next.required && !field.required) {
       differences.push(`输入字段 ${field.name} 由可选变为必填`);

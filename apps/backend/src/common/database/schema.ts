@@ -1,5 +1,6 @@
 import {
   boolean,
+  index,
   integer,
   jsonb,
   pgTable,
@@ -30,23 +31,27 @@ export type WorkflowConcurrencyPolicy = 'allow' | 'reject';
  * 草稿与正式版本严格分离：正式运行只读取 publishedSnapshot 与 publishedVersion。
  * enabled 为独立启停状态，与发布版本解耦；concurrencyPolicy 控制正式运行并发策略。
  */
-export const workflows = pgTable('workflows', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  name: varchar('name', { length: 200 }).notNull(),
-  canvas: jsonb('canvas').$type<EditorCanvasDocument>().notNull(),
-  businessConfig: jsonb('business_config').$type<WorkbenchBusinessConfig>().notNull(),
-  draftRevision: integer('draft_revision').notNull().default(1),
-  publishedVersion: integer('published_version'),
-  publishedDefinition: jsonb('published_definition').$type<ConductorWorkflowDef>(),
-  publishedSnapshot: jsonb('published_snapshot').$type<PublishedWorkflowSnapshot>(),
-  enabled: boolean('enabled').notNull().default(true),
-  concurrencyPolicy: varchar('concurrency_policy', { length: 16 })
-    .$type<WorkflowConcurrencyPolicy>()
-    .notNull()
-    .default('allow'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const workflows = pgTable(
+  'workflows',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: varchar('name', { length: 200 }).notNull(),
+    canvas: jsonb('canvas').$type<EditorCanvasDocument>().notNull(),
+    businessConfig: jsonb('business_config').$type<WorkbenchBusinessConfig>().notNull(),
+    draftRevision: integer('draft_revision').notNull().default(1),
+    publishedVersion: integer('published_version'),
+    publishedDefinition: jsonb('published_definition').$type<ConductorWorkflowDef>(),
+    publishedSnapshot: jsonb('published_snapshot').$type<PublishedWorkflowSnapshot>(),
+    enabled: boolean('enabled').notNull().default(true),
+    concurrencyPolicy: varchar('concurrency_policy', { length: 16 })
+      .$type<WorkflowConcurrencyPolicy>()
+      .notNull()
+      .default('allow'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('workflows_updated_at_idx').on(table.updatedAt)],
+);
 
 /**
  * 发布版本历史：每次正式发布保存一份不可变快照，
@@ -92,95 +97,108 @@ export type TriggerInputMapping = Record<
  * 工作流触发器：手动、定时、Webhook。
  * config 保存各类型专属配置（inputMapping/staticInput/cronExpression/zoneId/secret 等）。
  */
-export const workflowTriggers = pgTable('workflow_triggers', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  workflowId: uuid('workflow_id')
-    .notNull()
-    .references(() => workflows.id),
-  name: varchar('name', { length: 200 }).notNull(),
-  type: varchar('type', { length: 16 }).$type<TriggerType>().notNull(),
-  config: jsonb('config').$type<Record<string, JsonValue>>().notNull().default({}),
-  enabled: boolean('enabled').notNull().default(true),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const workflowTriggers = pgTable(
+  'workflow_triggers',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .references(() => workflows.id),
+    name: varchar('name', { length: 200 }).notNull(),
+    type: varchar('type', { length: 16 }).$type<TriggerType>().notNull(),
+    config: jsonb('config').$type<Record<string, JsonValue>>().notNull().default({}),
+    enabled: boolean('enabled').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('workflow_triggers_workflow_updated_idx').on(
+      table.workflowId,
+      table.updatedAt,
+    ),
+    index('workflow_triggers_type_enabled_idx').on(table.type, table.enabled),
+  ],
+);
 
 /**
  * 触发记录：记录手动/触发器/定时/重跑/能力调用的受理与拒绝原因，
  * runId 关联 workflow_runs，拒绝记录不产生 Run。
  */
-export const triggerRecords = pgTable('trigger_records', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  workflowId: uuid('workflow_id')
-    .notNull()
-    .references(() => workflows.id),
-  triggerId: uuid('trigger_id').references(() => workflowTriggers.id, {
-    onDelete: 'set null',
-  }),
-  runId: uuid('run_id'),
-  source: varchar('source', { length: 24 }).$type<WorkflowRunSource>().notNull(),
-  status: varchar('status', { length: 16 })
-    .$type<'accepted' | 'rejected'>()
-    .notNull(),
-  reason: varchar('reason', { length: 1000 }),
-  input: jsonb('input').$type<Record<string, JsonValue>>(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const triggerRecords = pgTable(
+  'trigger_records',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .references(() => workflows.id),
+    triggerId: uuid('trigger_id').references(() => workflowTriggers.id, {
+      onDelete: 'set null',
+    }),
+    runId: uuid('run_id'),
+    source: varchar('source', { length: 24 }).$type<WorkflowRunSource>().notNull(),
+    status: varchar('status', { length: 16 })
+      .$type<'accepted' | 'rejected'>()
+      .notNull(),
+    reason: varchar('reason', { length: 1000 }),
+    input: jsonb('input').$type<Record<string, JsonValue>>(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('trigger_records_created_at_idx').on(table.createdAt),
+    index('trigger_records_workflow_created_idx').on(
+      table.workflowId,
+      table.createdAt,
+    ),
+    index('trigger_records_trigger_created_idx').on(
+      table.triggerId,
+      table.createdAt,
+    ),
+  ],
+);
 
 /**
  * 运行元数据投影：只保存业务关联与 Conductor workflowId，
  * 运行状态与任务输入输出以 Conductor 为唯一事实源，实时查询不落库竞争状态。
  * kind/testNodeId 用于区分正式运行与草稿测试（测试使用独立 Conductor 定义，不影响发布版本）。
  */
-export const workflowRuns = pgTable('workflow_runs', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  workflowId: uuid('workflow_id')
-    .notNull()
-    .references(() => workflows.id),
-  workflowVersion: integer('workflow_version').notNull(),
-  kind: varchar('kind', { length: 16 })
-    .$type<WorkflowRunKind>()
-    .notNull()
-    .default('production'),
-  testNodeId: varchar('test_node_id', { length: 120 }),
-  source: varchar('source', { length: 24 })
-    .$type<WorkflowRunSource>()
-    .notNull()
-    .default('manual'),
-  triggerId: uuid('trigger_id').references(() => workflowTriggers.id, {
-    onDelete: 'set null',
-  }),
-  conductorWorkflowId: varchar('conductor_workflow_id', { length: 120 }).notNull(),
-  input: jsonb('input').$type<Record<string, JsonValue>>().notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
-
-/**
- * 分享快照：固定某个发布版本的画布、业务配置定义，以及导入时需重建的触发器配置。
- * 分享记录本身不可变，导入生成独立的新工作流草稿。
- */
-export const workflowShares = pgTable('workflow_shares', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  workflowId: uuid('workflow_id')
-    .notNull()
-    .references(() => workflows.id),
-  name: varchar('name', { length: 200 }).notNull(),
-  version: integer('version').notNull(),
-  token: varchar('token', { length: 64 }).notNull().unique(),
-  snapshot: jsonb('snapshot').$type<PublishedWorkflowSnapshot>().notNull(),
-  triggerSnapshot: jsonb('trigger_snapshot')
-    .$type<
-      Array<{
-        name: string;
-        type: TriggerType;
-        config: Record<string, JsonValue>;
-      }>
-    >()
-    .notNull()
-    .default([]),
-  enabled: boolean('enabled').notNull().default(true),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const workflowRuns = pgTable(
+  'workflow_runs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .references(() => workflows.id),
+    workflowVersion: integer('workflow_version').notNull(),
+    kind: varchar('kind', { length: 16 })
+      .$type<WorkflowRunKind>()
+      .notNull()
+      .default('production'),
+    testNodeId: varchar('test_node_id', { length: 120 }),
+    source: varchar('source', { length: 24 })
+      .$type<WorkflowRunSource>()
+      .notNull()
+      .default('manual'),
+    triggerId: uuid('trigger_id').references(() => workflowTriggers.id, {
+      onDelete: 'set null',
+    }),
+    conductorWorkflowId: varchar('conductor_workflow_id', { length: 120 }).notNull(),
+    input: jsonb('input').$type<Record<string, JsonValue>>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('workflow_runs_created_at_idx').on(table.createdAt),
+    index('workflow_runs_workflow_created_idx').on(
+      table.workflowId,
+      table.createdAt,
+    ),
+    index('workflow_runs_workflow_kind_created_idx').on(
+      table.workflowId,
+      table.kind,
+      table.createdAt,
+    ),
+    index('workflow_runs_conductor_id_idx').on(table.conductorWorkflowId),
+  ],
+);
 
 export type CapabilityManifest = {
   inputSchema: Array<{ name: string; type: string; required?: boolean }>;
@@ -191,17 +209,26 @@ export type CapabilityManifest = {
  * 能力开放：以稳定的 capabilityKey 对外暴露某个固定发布版本。
  * manifest 记录开放时的输入/输出契约，用于版本升级时做兼容检查。
  */
-export const workflowCapabilities = pgTable('workflow_capabilities', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  workflowId: uuid('workflow_id')
-    .notNull()
-    .references(() => workflows.id),
-  key: varchar('key', { length: 120 }).notNull().unique(),
-  name: varchar('name', { length: 200 }).notNull(),
-  version: integer('version').notNull(),
-  enabled: boolean('enabled').notNull().default(true),
-  snapshot: jsonb('snapshot').$type<PublishedWorkflowSnapshot>().notNull(),
-  manifest: jsonb('manifest').$type<CapabilityManifest>().notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const workflowCapabilities = pgTable(
+  'workflow_capabilities',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .references(() => workflows.id),
+    key: varchar('key', { length: 120 }).notNull().unique(),
+    name: varchar('name', { length: 200 }).notNull(),
+    version: integer('version').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    snapshot: jsonb('snapshot').$type<PublishedWorkflowSnapshot>().notNull(),
+    manifest: jsonb('manifest').$type<CapabilityManifest>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('workflow_capabilities_workflow_updated_idx').on(
+      table.workflowId,
+      table.updatedAt,
+    ),
+  ],
+);

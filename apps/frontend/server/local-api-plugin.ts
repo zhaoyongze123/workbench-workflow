@@ -1,13 +1,27 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
+import { MAX_WORKFLOW_IMPORT_BYTES } from '@workbench-workflow/contracts'
 import { LocalApiError, LocalApiStore } from './local-api-store'
 
-const TERMINAL_RUN_STATUSES = new Set(['COMPLETED', 'FAILED', 'TERMINATED'])
+const TERMINAL_RUN_STATUSES = new Set([
+  'COMPLETED',
+  'FAILED',
+  'TERMINATED',
+  'TIMED_OUT',
+  'CANCELLED',
+  'CANCELED',
+])
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = []
+  let totalBytes = 0
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    totalBytes += buf.byteLength
+    if (totalBytes > MAX_WORKFLOW_IMPORT_BYTES) {
+      throw new LocalApiError(413, '请求体超过 2 MB 大小限制')
+    }
+    chunks.push(buf)
   }
   if (chunks.length === 0) return undefined
   const raw = Buffer.concat(chunks).toString('utf-8').trim()

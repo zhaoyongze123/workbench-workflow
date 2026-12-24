@@ -32,6 +32,14 @@ export interface LoopIndexRef {
   loopNodeId: string;
 }
 
+/** 循环跨轮次变量（${loopId.vars.<name>}），仅在该 Loop 的作用域内有效 */
+export interface LoopVariableRef {
+  kind: 'loopVariable';
+  loopNodeId: string;
+  name: string;
+  path?: string[];
+}
+
 export interface LiteralExpr {
   kind: 'literal';
   value: JsonValue;
@@ -41,7 +49,8 @@ export type StructuredValueRef =
   | WorkflowInputRef
   | NodeOutputRef
   | LoopItemRef
-  | LoopIndexRef;
+  | LoopIndexRef
+  | LoopVariableRef;
 
 export type ValueExpr = LiteralExpr | StructuredValueRef;
 
@@ -77,11 +86,21 @@ export const loopIndexRefSchema = z
   })
   .strict();
 
+export const loopVariableRefSchema = z
+  .object({
+    kind: z.literal('loopVariable'),
+    loopNodeId: z.string().min(1),
+    name: z.string().regex(FIELD_NAME_PATTERN),
+    path: fieldPathSchema.optional(),
+  })
+  .strict();
+
 export const structuredValueRefSchema: z.ZodType<StructuredValueRef> = z.union([
   workflowInputRefSchema,
   nodeOutputRefSchema,
   loopItemRefSchema,
   loopIndexRefSchema,
+  loopVariableRefSchema,
 ]);
 
 export const valueExprSchema: z.ZodType<ValueExpr> = z.union([
@@ -100,6 +119,8 @@ export function compileStructuredRef(ref: StructuredValueRef): string {
       return compileExpressionPath([ref.loopNodeId, 'output', 'loopItem', ...ref.path]);
     case 'loopIndex':
       return compileExpressionPath([ref.loopNodeId, 'output', 'loopIndex']);
+    case 'loopVariable':
+      return compileExpressionPath([ref.loopNodeId, 'vars', ref.name, ...(ref.path ?? [])]);
   }
 }
 
@@ -119,6 +140,7 @@ export type ParsedReferenceKind =
   | 'nodeOutput'
   | 'loopItem'
   | 'loopIndex'
+  | 'loopVariable'
   | 'unknown';
 
 export interface ParsedReference {
@@ -127,9 +149,9 @@ export interface ParsedReference {
   /** 括号内表达式，例如 agent_a.output.result */
   expression: string;
   kind: ParsedReferenceKind;
-  /** 对 nodeOutput / loopItem / loopIndex 为节点标识 */
+  /** 对 nodeOutput / loopItem / loopIndex / loopVariable 为节点标识 */
   nodeId?: string;
-  /** 对 workflowInput，nodeId 为空 */
+  /** 对 workflowInput，nodeId 为空；对 loopVariable，首段为变量名 */
   path: string[];
 }
 
@@ -149,6 +171,16 @@ export function parseReferenceExpression(expression: string, raw?: string): Pars
       raw: templateRaw,
       expression: trimmed,
       kind: 'workflowInput',
+      path: segments.slice(2),
+    };
+  }
+
+  if (segments.length >= 3 && segments[1] === 'vars') {
+    return {
+      raw: templateRaw,
+      expression: trimmed,
+      kind: 'loopVariable',
+      nodeId: segments[0],
       path: segments.slice(2),
     };
   }
@@ -227,7 +259,8 @@ function isStructuredRefLike(value: object): boolean {
     kind === 'workflowInput' ||
     kind === 'nodeOutput' ||
     kind === 'loopItem' ||
-    kind === 'loopIndex'
+    kind === 'loopIndex' ||
+    kind === 'loopVariable'
   );
 }
 
@@ -318,3 +351,92 @@ export const conditionRuleSchema: z.ZodType<ConditionRule> = z
     conditions: z.array(conditionOperandSchema).min(1),
   })
   .strict();
+
+function isConditionValueEmpty(value: unknown): boolean {
+  if (value === null || value === undefined || value === '') return true;
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === 'object') return Object.keys(value as Record<string, unknown>).length === 0;
+  return false;
+}
+
+export function evaluateConditionOperand(
+  operand: ConditionOperand,
+  resolveExpr: (expr: ValueExpr) => unknown,
+): { matched: boolean; leftValue: unknown; rightValue: unknown } {
+  const leftValue = resolveExpr(operand.left);
+  const rightValue = operand.right !== undefined ? resolveExpr(operand.right) : undefined;
+  let matched = false;
+  switch (operand.operator) {
+    case 'eq':
+      matched = leftValue === rightValue;
+      break;
+    case 'neq':
+      matched = leftValue !== rightValue;
+      break;
+    case 'gt':
+      matched = Number(leftValue) > Number(rightValue) && leftValue !== null && leftValue !== undefined && rightValue !== null && rightValue !== undefined;
+      break;
+    case 'gte':
+      matched = Number(leftValue) >= Number(rightValue) && leftValue !== null && leftValue !== undefined && rightValue !== null && rightValue !== undefined;
+      break;
+    case 'lt':
+      matched = Number(leftValue) < Number(rightValue) && leftValue !== null && leftValue !== undefined && rightValue !== null && rightValue !== undefined;
+      break;
+    case 'lte':
+      matched = Number(leftValue) <= Number(rightValue) && leftValue !== null && leftValue !== undefined && rightValue !== null && rightValue !== undefined;
+      break;
+    case 'contains':
+      matched =
+        (Array.isArray(leftValue) && leftValue.includes(rightValue)) ||
+        (typeof leftValue === 'string' && typeof rightValue === 'string' && leftValue.includes(rightValue));
+      break;
+    case 'notContains':
+      matched = !(
+        (Array.isArray(leftValue) && leftValue.includes(rightValue)) ||
+        (typeof leftValue === 'string' && typeof rightValue === 'string' && leftValue.includes(rightValue))
+      );
+      break;
+    case 'isEmpty':
+      matched = isConditionValueEmpty(leftValue);
+      break;
+    case 'isNotEmpty':
+      matched = !isConditionValueEmpty(leftValue);
+      break;
+    case 'in':
+      matched = Array.isArray(rightValue) && rightValue.includes(leftValue);
+      break;
+    case 'notIn':
+      matched = !(Array.isArray(rightValue) && rightValue.includes(leftValue));
+      break;
+  }
+  return { matched, leftValue, rightValue };
+}
+
+/** 安全求值结构化条件规则（与 Conductor 编译后的 JS 规则语义完全一致，无需 eval） */
+export function evaluateConditionRule(
+  rule: ConditionRule,
+  resolveExpr: (expr: ValueExpr) => unknown,
+): {
+  matched: boolean;
+  details: Array<{
+    operator: ComparisonOperator;
+    leftValue: unknown;
+    rightValue: unknown;
+    matched: boolean;
+  }>;
+} {
+  const details = rule.conditions.map((operand) => {
+    const res = evaluateConditionOperand(operand, resolveExpr);
+    return {
+      operator: operand.operator,
+      leftValue: res.leftValue,
+      rightValue: res.rightValue,
+      matched: res.matched,
+    };
+  });
+  const matched =
+    rule.combinator === 'all'
+      ? details.every((item) => item.matched)
+      : details.some((item) => item.matched);
+  return { matched, details };
+}

@@ -62,6 +62,10 @@ export function formatVariableLabel(variable: VisibleVariable): string {
       variable.path.length > 0 ? `.${variable.path.join('.')}` : ''
     }`
   }
+  if (variable.source === 'loopVariable') {
+    const varTitle = variable.description?.trim() || variable.path.join('.')
+    return `${variable.nodeLabel}.变量.${varTitle}`
+  }
   if (variable.source === 'loopItem') {
     return `${variable.nodeLabel}.当前元素${
       variable.path.length > 0 ? `.${variable.path.join('.')}` : ''
@@ -89,13 +93,17 @@ export function groupVisibleVariables(
     const key =
       variable.source === 'workflowInput'
         ? 'workflowInput'
-        : `${variable.source === 'nodeOutput' ? 'nodeOutput' : 'loop'}:${variable.nodeId ?? ''}`
+        : variable.source === 'loopVariable'
+          ? `loopVar:${variable.nodeId ?? ''}`
+          : `${variable.source === 'nodeOutput' ? 'nodeOutput' : 'loop'}:${variable.nodeId ?? ''}`
     const label =
       variable.source === 'workflowInput'
         ? '工作流输入'
-        : variable.source === 'nodeOutput'
-          ? `${variable.nodeLabel} 输出`
-          : `${variable.nodeLabel}（循环）`
+        : variable.source === 'loopVariable'
+          ? `${variable.nodeLabel}（跨轮变量）`
+          : variable.source === 'nodeOutput'
+            ? `${variable.nodeLabel} 输出`
+            : `${variable.nodeLabel}（循环）`
     const existing = groups.get(key)
     if (existing) {
       existing.variables.push(variable)

@@ -19,10 +19,22 @@ export class WorkflowsController {
     return this.workflows.create(body);
   }
 
+  @Post('import')
+  @ApiOperation({ summary: '导入工作流定义 JSON 为独立新工作流（触发器默认停用）' })
+  importDefinition(@Body() body: unknown) {
+    return this.workflows.importDefinition(body);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: '读取工作流草稿（画布 + 业务配置）' })
   get(@Param('id') id: string) {
     return this.workflows.get(id);
+  }
+
+  @Get(':id/export')
+  @ApiOperation({ summary: '导出工作流定义 JSON（草稿亦可导出，自动脱敏）' })
+  exportDefinition(@Param('id') id: string) {
+    return this.workflows.exportDefinition(id);
   }
 
   @Put(':id')

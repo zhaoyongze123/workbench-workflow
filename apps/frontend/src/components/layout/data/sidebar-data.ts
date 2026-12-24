@@ -1,6 +1,5 @@
 import {
   Activity,
-  Boxes,
   LayoutDashboard,
   Monitor,
   Palette,
@@ -46,16 +45,6 @@ export const sidebarData: SidebarData = {
           title: '人工协同',
           url: '/human-tasks',
           icon: UserCheck,
-        },
-      ],
-    },
-    {
-      title: '集成与复用',
-      items: [
-        {
-          title: '能力开放与分享',
-          url: '/capabilities',
-          icon: Boxes,
         },
       ],
     },

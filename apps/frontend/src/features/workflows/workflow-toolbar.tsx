@@ -3,6 +3,8 @@ import {
   AlertCircle,
   Check,
   ChevronDown,
+  Copy,
+  Download,
   FlaskConical,
   Loader2,
   MoreHorizontal,
@@ -10,6 +12,7 @@ import {
   Play,
   Save,
   ShieldCheck,
+  Trash2,
 } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
@@ -74,12 +77,16 @@ interface WorkflowToolbarProps {
   publishedVersion: number | null
   isSaving: boolean
   isPublishing: boolean
+  isExporting?: boolean
   autoSaveStatus?: AutoSaveStatus
   lastSavedAt?: string | null
   validationSummary?: { errors: number; warnings: number } | null
   onSave: () => void | Promise<void>
   onValidate: () => void | Promise<void>
   onPublish: () => void | Promise<void>
+  onExport: () => void | Promise<void>
+  onDuplicate: () => void | Promise<void>
+  onDelete: () => void | Promise<void>
   onRun: (input: Record<string, JsonValue>) => Promise<void>
   onTestRun: (
     input: Record<string, JsonValue>,
@@ -242,12 +249,16 @@ export function WorkflowToolbar({
   publishedVersion,
   isSaving,
   isPublishing,
+  isExporting = false,
   autoSaveStatus = 'idle',
   lastSavedAt = null,
   validationSummary,
   onSave,
   onValidate,
   onPublish,
+  onExport,
+  onDuplicate,
+  onDelete,
   onRun,
   onTestRun,
   onSwitchWorkflow,
@@ -270,6 +281,7 @@ export function WorkflowToolbar({
     clearSelection,
   } = useWorkflowEditorStore()
   const [showPublishAlert, setShowPublishAlert] = useState(false)
+  const [showDeleteAlert, setShowDeleteAlert] = useState(false)
   const [runDialog, setRunDialog] = useState<{
     open: boolean
     mode: RunDialogMode
@@ -608,6 +620,7 @@ export function WorkflowToolbar({
             <DropdownMenuTrigger asChild>
               <Button
                 aria-label='更多操作'
+                data-testid='toolbar-more-button'
                 size='icon-sm'
                 type='button'
                 variant='ghost'
@@ -615,7 +628,7 @@ export function WorkflowToolbar({
                 <MoreHorizontal />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align='end' className='w-44'>
+            <DropdownMenuContent align='end' className='w-48'>
               <DropdownMenuGroup>
                 <DropdownMenuItem
                   disabled={isSaving}
@@ -632,8 +645,35 @@ export function WorkflowToolbar({
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
               <DropdownMenuGroup>
+                <DropdownMenuItem
+                  data-testid='toolbar-duplicate-workflow'
+                  disabled={isExporting}
+                  onSelect={() => void onDuplicate()}
+                >
+                  <Copy />
+                  复制工作流
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-testid='toolbar-export-workflow'
+                  disabled={isExporting}
+                  onSelect={() => void onExport()}
+                >
+                  <Download />
+                  导出工作流
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
                 <DropdownMenuItem onSelect={onBackToList}>
                   返回流程中心
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  className='text-destructive focus:text-destructive'
+                  data-testid='toolbar-delete-workflow'
+                  onSelect={() => setShowDeleteAlert(true)}
+                >
+                  <Trash2 />
+                  删除工作流
                 </DropdownMenuItem>
               </DropdownMenuGroup>
             </DropdownMenuContent>
@@ -700,6 +740,29 @@ export function WorkflowToolbar({
               }}
             >
               确认发布
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog onOpenChange={setShowDeleteAlert} open={showDeleteAlert}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>删除「{workflowName}」？</AlertDialogTitle>
+            <AlertDialogDescription>
+              删除后该工作流的草稿、已发布版本和关联配置将被清除，且不可撤销。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              className='bg-destructive text-destructive-foreground hover:bg-destructive/90'
+              onClick={() => {
+                setShowDeleteAlert(false)
+                void onDelete()
+              }}
+            >
+              确认删除
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

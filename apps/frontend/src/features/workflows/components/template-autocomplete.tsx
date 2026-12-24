@@ -29,6 +29,9 @@ function describeVariable(variable: VisibleVariable): string {
   if (variable.source === 'workflowInput') {
     return `工作流输入.${variable.path.join('.')}`
   }
+  if (variable.source === 'loopVariable') {
+    return `${variable.nodeLabel}.变量.${variable.description || variable.path.join('.')}`
+  }
   if (variable.source === 'loopItem') {
     return `${variable.nodeLabel}.当前元素${
       variable.path.length > 0 ? `.${variable.path.join('.')}` : ''

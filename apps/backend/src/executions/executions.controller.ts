@@ -6,7 +6,9 @@ import {
   Param,
   Post,
   Query,
+  Req,
   Sse,
+  UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Observable } from 'rxjs';
@@ -14,9 +16,20 @@ import type {
   WorkflowRunKind,
   WorkflowRunSource,
 } from '../common/database/schema.js';
+import {
+  WorkbenchAuthGuard,
+  type WorkbenchAuthenticatedRequest,
+} from '../integrations/workbench/workbench-auth.guard.js';
 import { ExecutionsService } from './executions.service.js';
 
-const TERMINAL_RUN_STATUSES = new Set(['COMPLETED', 'FAILED', 'TERMINATED']);
+const TERMINAL_RUN_STATUSES = new Set([
+  'COMPLETED',
+  'FAILED',
+  'TERMINATED',
+  'TIMED_OUT',
+  'CANCELLED',
+  'CANCELED',
+]);
 
 @ApiTags('executions')
 @Controller()
@@ -135,11 +148,15 @@ export class ExecutionsController {
       let stopped = false;
       let timer: NodeJS.Timeout | undefined;
       let lastDigest = '';
+      let cachedMeta: Awaited<ReturnType<ExecutionsService['getRunMeta']>> | null = null;
 
       const tick = async () => {
         if (stopped) return;
         try {
-          const run = await this.executions.getRun(runId);
+          // 仅建连时查一次 PostgreSQL 获取 Run 元数据，后续轮询直接读 Conductor，大幅减轻 DB 负载
+          cachedMeta ??= await this.executions.getRunMeta(runId);
+          if (stopped) return;
+          const run = await this.executions.buildRunViewFromMeta(cachedMeta);
           if (stopped) return;
           const digest = JSON.stringify({
             status: run.status,
@@ -158,7 +175,13 @@ export class ExecutionsController {
             subscriber.complete();
             return;
           }
-          timer = setTimeout(() => void tick(), 500);
+          const waitingHuman = run.tasks.some(
+            (task) =>
+              task.taskType === 'HUMAN' &&
+              (task.status === 'IN_PROGRESS' || task.status === 'SCHEDULED'),
+          );
+          const nextDelay = run.status === 'PAUSED' || waitingHuman ? 1500 : 500;
+          timer = setTimeout(() => void tick(), nextDelay);
         } catch (error) {
           if (!stopped) {
             subscriber.error(error);
@@ -176,12 +199,19 @@ export class ExecutionsController {
   }
 
   @Post('runs/:runId/human-tasks/:taskId/complete')
-  @ApiOperation({ summary: '提交人工任务输出并推进 Conductor HUMAN 任务完成' })
+  @UseGuards(WorkbenchAuthGuard)
+  @ApiOperation({ summary: '提交人工任务输出并推进 Conductor HUMAN 任务完成（含输出 Schema 校验与权限审计）' })
   completeHumanTask(
     @Param('runId') runId: string,
     @Param('taskId') taskId: string,
     @Body() body: unknown,
+    @Req() req: WorkbenchAuthenticatedRequest,
   ) {
-    return this.executions.completeHumanTask(runId, taskId, body);
+    return this.executions.completeHumanTask(
+      runId,
+      taskId,
+      body,
+      req.workbenchUser,
+    );
   }
 }

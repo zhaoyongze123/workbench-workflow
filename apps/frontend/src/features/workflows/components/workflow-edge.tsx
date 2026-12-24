@@ -32,7 +32,7 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
-import { useWorkflowEditorStore } from '../store/workflow-editor-store'
+import { useWorkflowEditorActions } from '../store/workflow-editor-store'
 
 export type WorkflowFlowEdgeData = {
   label?: string
@@ -55,6 +55,13 @@ export const INSERTABLE_NODE_OPTIONS: Array<{
   { kind: 'loop', label: '循环执行', group: '流程控制', icon: CircleDashed },
 ]
 
+export const INSERTABLE_AGENT_OPTIONS = INSERTABLE_NODE_OPTIONS.filter(
+  (opt) => opt.group === '智能体'
+)
+export const INSERTABLE_CONTROL_OPTIONS = INSERTABLE_NODE_OPTIONS.filter(
+  (opt) => opt.group === '流程控制'
+)
+
 /**
  * 自定义连线：中点提供官方 Popover + Command 快捷插步面板，键盘与鼠标均可即时筛选插入。
  */
@@ -71,7 +78,7 @@ export const WorkflowEdge = memo(
     markerEnd,
     style,
   }: EdgeProps<WorkflowFlowEdge>) => {
-    const { insertNodeOnEdge } = useWorkflowEditorStore()
+    const { insertNodeOnEdge } = useWorkflowEditorActions()
     const [open, setOpen] = useState(false)
     const [hovered, setHovered] = useState(false)
 
@@ -83,13 +90,6 @@ export const WorkflowEdge = memo(
       targetY,
       targetPosition,
     })
-
-    const agentOptions = INSERTABLE_NODE_OPTIONS.filter(
-      (opt) => opt.group === '智能体'
-    )
-    const controlOptions = INSERTABLE_NODE_OPTIONS.filter(
-      (opt) => opt.group === '流程控制'
-    )
 
     return (
       <g
@@ -137,57 +137,59 @@ export const WorkflowEdge = memo(
                   <Plus className='size-3.5' />
                 </button>
               </PopoverTrigger>
-              <PopoverContent
-                align='center'
-                className='w-52 p-0'
-                onClick={(event) => event.stopPropagation()}
-                side='bottom'
-              >
-                <Command>
-                  <CommandInput className='h-8 text-xs' placeholder='搜索节点…' />
-                  <CommandList>
-                    <CommandEmpty>无匹配节点</CommandEmpty>
-                    <CommandGroup heading='智能体'>
-                      {agentOptions.map((option) => {
-                        const Icon = option.icon
-                        return (
-                          <CommandItem
-                            data-testid={`edge-insert-option-${option.kind}`}
-                            key={option.kind}
-                            onSelect={() => {
-                              insertNodeOnEdge(id, option.kind)
-                              setOpen(false)
-                            }}
-                            value={`${option.label} ${option.kind}`}
-                          >
-                            <Icon className='text-muted-foreground' />
-                            <span>{option.label}</span>
-                          </CommandItem>
-                        )
-                      })}
-                    </CommandGroup>
-                    <CommandGroup heading='流程控制'>
-                      {controlOptions.map((option) => {
-                        const Icon = option.icon
-                        return (
-                          <CommandItem
-                            data-testid={`edge-insert-option-${option.kind}`}
-                            key={option.kind}
-                            onSelect={() => {
-                              insertNodeOnEdge(id, option.kind)
-                              setOpen(false)
-                            }}
-                            value={`${option.label} ${option.kind}`}
-                          >
-                            <Icon className='text-muted-foreground' />
-                            <span>{option.label}</span>
-                          </CommandItem>
-                        )
-                      })}
-                    </CommandGroup>
-                  </CommandList>
-                </Command>
-              </PopoverContent>
+              {open && (
+                <PopoverContent
+                  align='center'
+                  className='w-52 p-0'
+                  onClick={(event) => event.stopPropagation()}
+                  side='bottom'
+                >
+                  <Command>
+                    <CommandInput className='h-8 text-xs' placeholder='搜索节点…' />
+                    <CommandList>
+                      <CommandEmpty>无匹配节点</CommandEmpty>
+                      <CommandGroup heading='智能体'>
+                        {INSERTABLE_AGENT_OPTIONS.map((option) => {
+                          const Icon = option.icon
+                          return (
+                            <CommandItem
+                              data-testid={`edge-insert-option-${option.kind}`}
+                              key={option.kind}
+                              onSelect={() => {
+                                insertNodeOnEdge(id, option.kind)
+                                setOpen(false)
+                              }}
+                              value={`${option.label} ${option.kind}`}
+                            >
+                              <Icon className='text-muted-foreground' />
+                              <span>{option.label}</span>
+                            </CommandItem>
+                          )
+                        })}
+                      </CommandGroup>
+                      <CommandGroup heading='流程控制'>
+                        {INSERTABLE_CONTROL_OPTIONS.map((option) => {
+                          const Icon = option.icon
+                          return (
+                            <CommandItem
+                              data-testid={`edge-insert-option-${option.kind}`}
+                              key={option.kind}
+                              onSelect={() => {
+                                insertNodeOnEdge(id, option.kind)
+                                setOpen(false)
+                              }}
+                              value={`${option.label} ${option.kind}`}
+                            >
+                              <Icon className='text-muted-foreground' />
+                              <span>{option.label}</span>
+                            </CommandItem>
+                          )
+                        })}
+                      </CommandGroup>
+                    </CommandList>
+                  </Command>
+                </PopoverContent>
+              )}
             </Popover>
           </div>
         </EdgeLabelRenderer>

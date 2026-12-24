@@ -1,6 +1,7 @@
 import {
   BadGatewayException,
   BadRequestException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
@@ -15,8 +16,10 @@ import {
   conductorWorkflowDefSchema,
   editorCanvasDocumentSchema,
   jsonValueSchema,
+  schemaFieldSchema,
   toConductorWorkflowName,
   validateStartInput,
+  validateValueAgainstSchema,
   type EditorCanvasDocument,
   type JsonValue,
   type SchemaField,
@@ -35,6 +38,7 @@ import {
   ConductorAdapter,
   ConductorRequestError,
 } from '../integrations/conductor/conductor.adapter.js';
+import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.port.js';
 import { WorkflowsService } from '../workflows/workflows.service.js';
 
 const runIdSchema = z.string().uuid();
@@ -451,7 +455,7 @@ export class ExecutionsService {
   /** 判断工作流是否存在进行中的正式运行（实时读取 Conductor 状态） */
   private async hasActiveProductionRun(workflowId: string): Promise<boolean> {
     const rows = await this.db
-      .select()
+      .select({ conductorWorkflowId: workflowRuns.conductorWorkflowId })
       .from(workflowRuns)
       .where(
         and(
@@ -461,25 +465,26 @@ export class ExecutionsService {
       )
       .orderBy(desc(workflowRuns.createdAt))
       .limit(10);
-    for (const row of rows) {
+    if (rows.length === 0) return false;
+    const statuses = await mapWithConcurrency(rows, 5, async (row) => {
       try {
         const execution = await this.conductor.getWorkflowExecution(
           row.conductorWorkflowId,
         );
-        const status =
-          typeof execution.status === 'string' ? execution.status : 'UNKNOWN';
-        if (ACTIVE_RUN_STATUSES.has(status)) return true;
+        return typeof execution.status === 'string'
+          ? execution.status
+          : 'UNKNOWN';
       } catch (error) {
         if (
           error instanceof ConductorRequestError &&
           (error.status === 404 || error.status === 500)
         ) {
-          continue;
+          return 'NOT_FOUND';
         }
         throw error;
       }
-    }
-    return false;
+    });
+    return statuses.some((status) => ACTIVE_RUN_STATUSES.has(status));
   }
 
   /**
@@ -579,9 +584,11 @@ export class ExecutionsService {
         ...compiled.workflowDef,
         name: testName,
       });
-      for (const taskDef of compiled.taskDefs) {
-        await this.conductor.ensureTaskDef(taskDef);
-      }
+      await Promise.all(
+        compiled.taskDefs.map((taskDef) =>
+          this.conductor.ensureTaskDef(taskDef),
+        ),
+      );
       await this.conductor.registerWorkflow(workflowDef);
     } catch (error) {
       if (error instanceof CompileValidationError) {
@@ -649,12 +656,13 @@ export class ExecutionsService {
 
   /**
    * 提交人工任务输出：校验任务确实属于该运行且为待处理 HUMAN 任务，
-   * 通过 Conductor 原生任务回写推进流程，不伪造人工处理结果。
+   * 执行服务端角色/人员权限校验与输出 Schema 校验，记录处理人审计并通过 Conductor 原生任务回写推进流程。
    */
   async completeHumanTask(
     runId: string,
     taskId: string,
     body: unknown,
+    currentUser?: WorkbenchUserIdentity,
   ): Promise<RunView> {
     if (!runIdSchema.safeParse(runId).success) {
       throw new BadRequestException('runId 不合法');
@@ -673,14 +681,8 @@ export class ExecutionsService {
         ),
       });
     }
-    const [run] = await this.db
-      .select()
-      .from(workflowRuns)
-      .where(eq(workflowRuns.id, runId))
-      .limit(1);
-    if (!run) {
-      throw new NotFoundException('运行不存在');
-    }
+    const row = await this.requireRunRow(runId);
+    const run = row.run;
 
     let execution: Record<string, unknown>;
     try {
@@ -727,6 +729,62 @@ export class ExecutionsService {
         message: `人工任务当前状态为 ${status || '未知'}，不能重复提交`,
       });
     }
+
+    // 1. 服务端权限校验（当携带已校验的 Workbench 身份时按指定处理人或授权角色校验）
+    const taskInput = isRecord(task.inputData) ? task.inputData : {};
+    const assigneeRoles = Array.isArray(taskInput.assigneeRoles)
+      ? taskInput.assigneeRoles.filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+      : [];
+    const assigneeUsers = Array.isArray(taskInput.assigneeUsers)
+      ? taskInput.assigneeUsers.filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+      : [];
+    if (currentUser && (assigneeRoles.length > 0 || assigneeUsers.length > 0)) {
+      const userMatched =
+        assigneeUsers.includes(currentUser.userId) ||
+        assigneeUsers.includes(currentUser.username);
+      const roleMatched = currentUser.roles.some((role) =>
+        assigneeRoles.includes(role),
+      );
+      if (!userMatched && !roleMatched) {
+        throw new ForbiddenException({
+          code: 'HUMAN_TASK_UNAUTHORIZED',
+          message: `当前用户（${currentUser.username}）不在该人工任务的授权角色或指定处理人范围内`,
+        });
+      }
+    }
+
+    // 2. 服务端按节点声明的 outputSchema 严格校验提交内容
+    const parsedOutputSchema = z
+      .array(schemaFieldSchema)
+      .safeParse(taskInput.outputSchema);
+    if (parsedOutputSchema.success && parsedOutputSchema.data.length > 0) {
+      const schemaIssues = validateValueAgainstSchema(
+        parsed.data.output,
+        parsedOutputSchema.data,
+      );
+      if (schemaIssues.length > 0) {
+        throw new BadRequestException({
+          code: 'HUMAN_TASK_OUTPUT_SCHEMA_MISMATCH',
+          message: `人工任务提交内容不满足字段约定：${schemaIssues
+            .map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`)
+            .join('；')}`,
+          issues: schemaIssues.map(
+            (i) => `${i.path.join('.') || '(root)'}: ${i.message}`,
+          ),
+        });
+      }
+    }
+
+    // 3. 记录实际处理人审计信息并回写 Conductor
+    const outputWithAudit: Record<string, JsonValue> = {
+      ...parsed.data.output,
+      _audit: {
+        completedBy: currentUser?.userId ?? 'local-operator',
+        completedByName: currentUser?.displayName ?? currentUser?.username ?? '本地操作人',
+        authSource: currentUser?.authSource ?? 'local',
+        completedAt: new Date().toISOString(),
+      },
+    };
     const workflowInstanceId =
       typeof task.workflowInstanceId === 'string'
         ? task.workflowInstanceId
@@ -736,8 +794,10 @@ export class ExecutionsService {
         workflowInstanceId,
         taskId,
         status: 'COMPLETED',
-        outputData: parsed.data.output,
-        workerId: 'workbench-human-api',
+        outputData: outputWithAudit,
+        workerId: currentUser
+          ? `workbench-user:${currentUser.userId}`
+          : 'workbench-human-api',
       });
     } catch (error) {
       if (error instanceof ConductorRequestError) {
@@ -748,7 +808,21 @@ export class ExecutionsService {
       }
       throw error;
     }
-    return this.getRun(runId);
+    return this.buildRunView(row.run, row.workflowName);
+  }
+
+  async getRunMeta(runId: string): Promise<{
+    run: typeof workflowRuns.$inferSelect;
+    workflowName: string | null;
+  }> {
+    return this.requireRunRow(runId);
+  }
+
+  async buildRunViewFromMeta(meta: {
+    run: typeof workflowRuns.$inferSelect;
+    workflowName: string | null;
+  }): Promise<RunView> {
+    return this.buildRunView(meta.run, meta.workflowName);
   }
 
   async getRun(runId: string): Promise<RunView> {
@@ -765,14 +839,14 @@ export class ExecutionsService {
       .where(eq(workflowRuns.workflowId, workflow.id))
       .orderBy(desc(workflowRuns.createdAt))
       .limit(20);
-    return Promise.all(
-      rows.map((run) => this.buildRunView(run, workflow.name)),
+    return mapWithConcurrency(rows, 10, (run) =>
+      this.buildRunView(run, workflow.name),
     );
   }
 
   /**
    * 全局运行列表：支持工作流/状态/类型/来源/时间筛选与分页。
-   * 状态以 Conductor 实时查询为准，因此先取最近候选实时投影后再按状态过滤与分页。
+   * 无状态筛选时直接在数据库分页并仅对当前页请求 Conductor；有状态筛选时以有界并发拉取候选后过滤。
    */
   async listRunsGlobal(query: RunListQuery = {}): Promise<RunListResult> {
     const limit = Math.min(Math.max(query.limit ?? 20, 1), 100);
@@ -796,19 +870,45 @@ export class ExecutionsService {
     if (query.to) {
       conditions.push(lte(workflowRuns.createdAt, query.to));
     }
+    const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+
+    if (!query.status) {
+      const [countRows, rows] = await Promise.all([
+        this.db
+          .select({ total: sql<number>`count(*)::int` })
+          .from(workflowRuns)
+          .where(whereClause),
+        this.db
+          .select({ run: workflowRuns, workflowName: workflows.name })
+          .from(workflowRuns)
+          .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
+          .where(whereClause)
+          .orderBy(desc(workflowRuns.createdAt))
+          .limit(limit)
+          .offset(offset),
+      ]);
+      const items = await mapWithConcurrency(rows, 12, (row) =>
+        this.buildRunView(row.run, row.workflowName),
+      );
+      return {
+        items,
+        total: countRows[0]?.total ?? items.length,
+        limit,
+        offset,
+      };
+    }
+
     const rows = await this.db
       .select({ run: workflowRuns, workflowName: workflows.name })
       .from(workflowRuns)
       .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
-      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .where(whereClause)
       .orderBy(desc(workflowRuns.createdAt))
       .limit(200);
-    const views = await Promise.all(
-      rows.map((row) => this.buildRunView(row.run, row.workflowName)),
+    const views = await mapWithConcurrency(rows, 12, (row) =>
+      this.buildRunView(row.run, row.workflowName),
     );
-    const filtered = query.status
-      ? views.filter((view) => view.status === query.status)
-      : views;
+    const filtered = views.filter((view) => view.status === query.status);
     return {
       items: filtered.slice(offset, offset + limit),
       total: filtered.length,
@@ -817,7 +917,7 @@ export class ExecutionsService {
     };
   }
 
-  /** 供 Dashboard / 人工任务中心复用的最近运行投影（限制上限避免逐条查询过多） */
+  /** 供 Dashboard / 人工任务中心复用的最近运行投影（限制上限且有界并发避免雪崩） */
   async listRecentRunViews(limit = 80): Promise<RunView[]> {
     const safeLimit = Math.min(Math.max(limit, 1), 200);
     const rows = await this.db
@@ -826,8 +926,8 @@ export class ExecutionsService {
       .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
       .orderBy(desc(workflowRuns.createdAt))
       .limit(safeLimit);
-    return Promise.all(
-      rows.map((row) => this.buildRunView(row.run, row.workflowName)),
+    return mapWithConcurrency(rows, 12, (row) =>
+      this.buildRunView(row.run, row.workflowName),
     );
   }
 
@@ -938,63 +1038,71 @@ export class ExecutionsService {
     const statusFilter = params.status ?? 'pending';
     const limit = Math.min(Math.max(params.limit ?? 50, 1), 100);
     const runs = await this.listRecentRunViews(80);
-    const workflowIds = [...new Set(runs.map((run) => run.workflowId))];
-    const workflowRows =
-      workflowIds.length > 0
-        ? await this.db
-            .select()
-            .from(workflows)
-            .where(inArray(workflows.id, workflowIds))
-        : [];
-    const workflowById = new Map(workflowRows.map((row) => [row.id, row]));
-    const items: HumanTaskView[] = [];
+    const matchingPairs: Array<{ run: RunView; task: RunTaskView }> = [];
     for (const run of runs) {
-      const workflowRow = workflowById.get(run.workflowId);
-      const business =
-        workflowRow?.publishedSnapshot?.business ?? workflowRow?.businessConfig;
       for (const task of run.tasks) {
         if (task.taskType !== 'HUMAN' || !task.taskId) continue;
         const taskStatus = task.status ?? '';
         const isPending =
           taskStatus === 'IN_PROGRESS' || taskStatus === 'SCHEDULED';
         if (statusFilter === 'pending' && !isPending) continue;
-        const nodeId = task.referenceTaskName
-          ? task.referenceTaskName.replace(/(__\d+)+$/, '')
-          : null;
-        const nodeConfig = nodeId ? business?.nodes[nodeId] : undefined;
-        const humanConfig =
-          nodeConfig && nodeConfig.kind === 'human' ? nodeConfig : undefined;
-        items.push({
-          runId: run.runId,
-          workflowId: run.workflowId,
-          workflowName: run.workflowName,
-          runStatus: run.status,
-          runKind: run.kind,
-          workflowVersion: run.workflowVersion,
-          taskId: task.taskId,
-          referenceTaskName: task.referenceTaskName,
-          nodeId,
-          title:
-            humanConfig?.title ??
-            (typeof task.inputData.title === 'string'
-              ? task.inputData.title
-              : '人工任务'),
-          description:
-            humanConfig?.description ??
-            (typeof task.inputData.description === 'string'
-              ? task.inputData.description
-              : ''),
-          assigneeRoles: humanConfig?.assigneeRoles ?? [],
-          outputSchema: humanConfig?.outputSchema ?? [],
-          status: taskStatus,
-          inputData: task.inputData,
-          outputData: task.outputData,
-          iteration: task.iteration,
-          startTime: task.startTime,
-          endTime: task.endTime,
-          createdAt: run.createdAt,
-        });
+        matchingPairs.push({ run, task });
       }
+    }
+    if (matchingPairs.length === 0) return [];
+
+    const workflowIds = [...new Set(matchingPairs.map((item) => item.run.workflowId))];
+    const workflowRows = await this.db
+      .select({
+        id: workflows.id,
+        businessConfig: workflows.businessConfig,
+        publishedSnapshot: workflows.publishedSnapshot,
+      })
+      .from(workflows)
+      .where(inArray(workflows.id, workflowIds));
+    const workflowById = new Map(workflowRows.map((row) => [row.id, row]));
+    const items: HumanTaskView[] = [];
+    for (const { run, task } of matchingPairs) {
+      const workflowRow = workflowById.get(run.workflowId);
+      const business =
+        workflowRow?.publishedSnapshot?.business ?? workflowRow?.businessConfig;
+      const taskStatus = task.status ?? '';
+      const nodeId = task.referenceTaskName
+        ? task.referenceTaskName.replace(/(__\d+)+$/, '')
+        : null;
+      const nodeConfig = nodeId ? business?.nodes[nodeId] : undefined;
+      const humanConfig =
+        nodeConfig && nodeConfig.kind === 'human' ? nodeConfig : undefined;
+      items.push({
+        runId: run.runId,
+        workflowId: run.workflowId,
+        workflowName: run.workflowName,
+        runStatus: run.status,
+        runKind: run.kind,
+        workflowVersion: run.workflowVersion,
+        taskId: task.taskId!,
+        referenceTaskName: task.referenceTaskName,
+        nodeId,
+        title:
+          humanConfig?.title ??
+          (typeof task.inputData.title === 'string'
+            ? task.inputData.title
+            : '人工任务'),
+        description:
+          humanConfig?.description ??
+          (typeof task.inputData.description === 'string'
+            ? task.inputData.description
+            : ''),
+        assigneeRoles: humanConfig?.assigneeRoles ?? [],
+        outputSchema: humanConfig?.outputSchema ?? [],
+        status: taskStatus,
+        inputData: task.inputData,
+        outputData: task.outputData,
+        iteration: task.iteration,
+        startTime: task.startTime,
+        endTime: task.endTime,
+        createdAt: run.createdAt,
+      });
     }
     items.sort((a, b) => (b.startTime ?? 0) - (a.startTime ?? 0));
     return items.slice(0, limit);
@@ -1037,7 +1145,7 @@ export class ExecutionsService {
       }
       throw error;
     }
-    return this.getRun(runId);
+    return this.buildRunView(row.run, row.workflowName);
   }
 
   private async buildRunView(
@@ -1241,4 +1349,25 @@ function mapTask(task: Record<string, unknown>): RunTaskView {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  mapper: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  let nextIndex = 0;
+  const runWorker = async (): Promise<void> => {
+    while (true) {
+      const current = nextIndex;
+      nextIndex += 1;
+      if (current >= items.length) return;
+      results[current] = await mapper(items[current], current);
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return results;
 }

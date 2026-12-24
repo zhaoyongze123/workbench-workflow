@@ -20,6 +20,7 @@ export interface ConductorPendingTask {
   referenceTaskName?: string;
   inputData?: Record<string, unknown>;
   attempt?: number;
+  iteration?: number;
 }
 
 export class ConductorRequestError extends Error {
@@ -33,6 +34,18 @@ export class ConductorRequestError extends Error {
   }
 }
 
+const TERMINAL_EXECUTION_STATUSES = new Set([
+  'COMPLETED',
+  'FAILED',
+  'TERMINATED',
+  'TIMED_OUT',
+  'CANCELLED',
+  'CANCELED',
+]);
+const TASK_DEF_CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_TASK_DEF_CACHE_ENTRIES = 200;
+const MAX_TERMINAL_EXECUTION_CACHE = 500;
+
 /**
  * Conductor 引擎适配口。
  * 流程定义的注册、启动、状态查询、任务轮询与回写集中在此层，业务模块不直接拼装引擎请求。
@@ -40,11 +53,29 @@ export class ConductorRequestError extends Error {
 @Injectable()
 export class ConductorAdapter {
   private clientPromise?: Promise<ConductorClientInstance>;
+  private readonly taskDefCache = new Map<
+    string,
+    { serialized: string; expiresAt: number }
+  >();
+  private readonly terminalExecutionCache = new Map<
+    string,
+    Record<string, unknown>
+  >();
+  private readonly inflightExecutions = new Map<
+    string,
+    Promise<Record<string, unknown>>
+  >();
+  private batchPollSupported = true;
 
   constructor(private readonly config: ConfigService) {}
 
   get serverUrl(): string {
     return this.config.get<string>('CONDUCTOR_URL') ?? 'http://localhost:8080';
+  }
+
+  private get requestTimeoutMs(): number {
+    const raw = Number(this.config.get<string>('CONDUCTOR_TIMEOUT_MS') ?? '15000');
+    return Number.isFinite(raw) && raw > 0 ? raw : 15000;
   }
 
   getClient(): Promise<ConductorClientInstance> {
@@ -57,7 +88,9 @@ export class ConductorAdapter {
 
   async isHealthy(): Promise<boolean> {
     try {
-      const response = await fetch(`${this.serverUrl}/health`);
+      const response = await fetch(`${this.serverUrl}/health`, {
+        signal: AbortSignal.timeout(5000),
+      });
       if (!response.ok) {
         return false;
       }
@@ -81,6 +114,7 @@ export class ConductorAdapter {
         Accept: 'application/json',
       },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
     });
     const text = await response.text();
     if (!response.ok) {
@@ -99,22 +133,37 @@ export class ConductorAdapter {
     }
   }
 
-  /** 任务定义不存在则创建，已存在则更新，保证 Worker 与发布流程使用同一份定义 */
+  /** 任务定义不存在则创建，已存在则更新，保证 Worker 与发布流程使用同一份定义（带短时缓存避免重复注册） */
   async ensureTaskDef(taskDef: ConductorTaskDef): Promise<void> {
+    const serialized = JSON.stringify(taskDef);
+    const cached = this.taskDefCache.get(taskDef.name);
+    const now = Date.now();
+    if (cached && cached.serialized === serialized && cached.expiresAt > now) {
+      return;
+    }
     const path = `/api/metadata/taskdefs/${encodeURIComponent(taskDef.name)}`;
-    const response = await fetch(`${this.serverUrl}${path}`);
+    const response = await fetch(`${this.serverUrl}${path}`, {
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
+    });
     await response.text();
     if (response.ok) {
       // Conductor 更新任务定义接口接收单个 TaskDef 对象（创建接口才接收数组）
       await this.request<unknown>('PUT', '/api/metadata/taskdefs', taskDef, true);
-      return;
-    }
-    if (response.status === 404 || response.status === 500) {
+    } else if (response.status === 404 || response.status === 500) {
       // Conductor 在任务定义不存在时可能返回 404 或空结果，统一走创建
       await this.request<unknown>('POST', '/api/metadata/taskdefs', [taskDef], true);
-      return;
+    } else {
+      throw new ConductorRequestError(response.status, path, 'check task def failed');
     }
-    throw new ConductorRequestError(response.status, path, 'check task def failed');
+
+    if (this.taskDefCache.size >= MAX_TASK_DEF_CACHE_ENTRIES) {
+      const oldestKey = this.taskDefCache.keys().next().value;
+      if (oldestKey !== undefined) this.taskDefCache.delete(oldestKey);
+    }
+    this.taskDefCache.set(taskDef.name, {
+      serialized,
+      expiresAt: now + TASK_DEF_CACHE_TTL_MS,
+    });
   }
 
   async registerWorkflow(workflowDef: ConductorWorkflowDef): Promise<void> {
@@ -178,11 +227,58 @@ export class ConductorAdapter {
     return workflowId;
   }
 
+  /** 主动失效执行缓存（在暂停/恢复/重试/取消或任务回写后调用） */
+  invalidateExecution(workflowId: string): void {
+    this.terminalExecutionCache.delete(workflowId);
+  }
+
   async getWorkflowExecution(workflowId: string): Promise<Record<string, unknown>> {
-    return this.request<Record<string, unknown>>(
+    const cached = this.terminalExecutionCache.get(workflowId);
+    if (cached) {
+      // LRU refresh
+      this.terminalExecutionCache.delete(workflowId);
+      this.terminalExecutionCache.set(workflowId, cached);
+      return cached;
+    }
+    const inflight = this.inflightExecutions.get(workflowId);
+    if (inflight) {
+      return inflight;
+    }
+    const promise = this.request<Record<string, unknown>>(
       'GET',
       `/api/workflow/${encodeURIComponent(workflowId)}?includeTasks=true`,
-    );
+    )
+      .then((execution) => {
+        const status =
+          execution && typeof execution.status === 'string'
+            ? execution.status
+            : '';
+        if (TERMINAL_EXECUTION_STATUSES.has(status)) {
+          this.setTerminalExecutionCache(workflowId, execution);
+        }
+        return execution;
+      })
+      .finally(() => {
+        this.inflightExecutions.delete(workflowId);
+      });
+
+    this.inflightExecutions.set(workflowId, promise);
+    return promise;
+  }
+
+  private setTerminalExecutionCache(
+    workflowId: string,
+    execution: Record<string, unknown>,
+  ): void {
+    if (this.terminalExecutionCache.has(workflowId)) {
+      this.terminalExecutionCache.delete(workflowId);
+    } else if (this.terminalExecutionCache.size >= MAX_TERMINAL_EXECUTION_CACHE) {
+      const oldestKey = this.terminalExecutionCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.terminalExecutionCache.delete(oldestKey);
+      }
+    }
+    this.terminalExecutionCache.set(workflowId, execution);
   }
 
   /** 终止运行（Conductor 原生 terminate 接口，用于用户取消） */
@@ -194,6 +290,7 @@ export class ConductorAdapter {
       undefined,
       true,
     );
+    this.invalidateExecution(workflowId);
   }
 
   /** 暂停运行：引擎侧挂起后续任务调度，便于人工介入 */
@@ -204,6 +301,7 @@ export class ConductorAdapter {
       undefined,
       true,
     );
+    this.invalidateExecution(workflowId);
   }
 
   /** 恢复已暂停的运行 */
@@ -214,6 +312,7 @@ export class ConductorAdapter {
       undefined,
       true,
     );
+    this.invalidateExecution(workflowId);
   }
 
   /** 重试最近失败的任务（Conductor 原生 retry 接口） */
@@ -224,12 +323,16 @@ export class ConductorAdapter {
       undefined,
       true,
     );
+    this.invalidateExecution(workflowId);
   }
 
   async pollTask(taskType: string, workerId: string): Promise<ConductorPendingTask | null> {
     const response = await fetch(
       `${this.serverUrl}/api/tasks/poll/${encodeURIComponent(taskType)}?workerid=${encodeURIComponent(workerId)}`,
-      { headers: { Accept: 'application/json' } },
+      {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(this.requestTimeoutMs),
+      },
     );
     if (response.status === 204 || response.status === 404) {
       await response.text();
@@ -249,6 +352,51 @@ export class ConductorAdapter {
     return JSON.parse(text) as ConductorPendingTask;
   }
 
+  /** 批量拉取待执行任务（支持并发 Worker）；若旧版引擎不支持 batch 接口则自动退回单次拉取 */
+  async pollTasksBatch(
+    taskType: string,
+    workerId: string,
+    count: number,
+  ): Promise<ConductorPendingTask[]> {
+    const safeCount = Math.min(Math.max(Math.floor(count), 1), 32);
+    if (!this.batchPollSupported || safeCount === 1) {
+      const task = await this.pollTask(taskType, workerId);
+      return task ? [task] : [];
+    }
+    const path = `/api/tasks/poll/batch/${encodeURIComponent(taskType)}?workerid=${encodeURIComponent(workerId)}&count=${safeCount}&timeout=100`;
+    const response = await fetch(`${this.serverUrl}${path}`, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
+    });
+    if (response.status === 404 || response.status === 405) {
+      await response.text();
+      this.batchPollSupported = false;
+      const task = await this.pollTask(taskType, workerId);
+      return task ? [task] : [];
+    }
+    if (response.status === 204) {
+      await response.text();
+      return [];
+    }
+    const text = await response.text();
+    if (!response.ok) {
+      throw new ConductorRequestError(response.status, path, text);
+    }
+    if (text.trim().length === 0) {
+      return [];
+    }
+    const parsed = JSON.parse(text) as unknown;
+    if (Array.isArray(parsed)) {
+      return parsed.filter(
+        (item): item is ConductorPendingTask =>
+          item !== null &&
+          typeof item === 'object' &&
+          typeof (item as { taskId?: unknown }).taskId === 'string',
+      );
+    }
+    return [];
+  }
+
   async updateTask(
     result: Omit<ConductorTaskResult, 'status'> & { status?: string },
   ): Promise<void> {
@@ -257,5 +405,8 @@ export class ConductorAdapter {
       status: conductorTaskResultStatusSchema.parse(result.status ?? 'COMPLETED'),
     };
     await this.request<unknown>('POST', '/api/tasks', payload, true);
+    if (result.workflowInstanceId) {
+      this.invalidateExecution(result.workflowInstanceId);
+    }
   }
 }

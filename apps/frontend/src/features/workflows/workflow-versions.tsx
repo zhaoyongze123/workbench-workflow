@@ -1,5 +1,5 @@
 import { History, RefreshCw, RotateCcw } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api/workflows-api'
 import {
   AlertDialog,
@@ -18,6 +18,8 @@ import { Spinner } from '@/components/ui/spinner'
 interface WorkflowVersionsPanelProps {
   workflowId: string
   currentVersion: number | null
+  /** 面板是否可见，避免在未切换到版本标签时发起冗余请求 */
+  isActive?: boolean
   /** 发布/回滚后变化，触发历史列表重新加载 */
   refreshKey: number | null
   onRollbackVersion: (version: number) => Promise<void>
@@ -26,6 +28,7 @@ interface WorkflowVersionsPanelProps {
 export function WorkflowVersionsPanel({
   workflowId,
   currentVersion,
+  isActive = true,
   refreshKey,
   onRollbackVersion,
 }: WorkflowVersionsPanelProps) {
@@ -34,26 +37,38 @@ export function WorkflowVersionsPanel({
   const [error, setError] = useState<string | null>(null)
   const [confirmVersion, setConfirmVersion] = useState<number | null>(null)
   const [rollingBack, setRollingBack] = useState(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const load = useCallback(
     async (showLoading = true) => {
-      if (showLoading) setLoading(true)
+      if (showLoading && mountedRef.current) setLoading(true)
       try {
-        setVersions(await api.listWorkflowVersions(workflowId))
+        const list = await api.listWorkflowVersions(workflowId)
+        if (!mountedRef.current) return
+        setVersions(list)
         setError(null)
       } catch (err) {
+        if (!mountedRef.current) return
         setError(err instanceof Error ? err.message : String(err))
       } finally {
-        if (showLoading) setLoading(false)
+        if (showLoading && mountedRef.current) setLoading(false)
       }
     },
     [workflowId]
   )
 
   useEffect(() => {
+    if (!isActive) return
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load()
-  }, [load, currentVersion, refreshKey])
+  }, [isActive, load, currentVersion, refreshKey])
 
   const handleRollback = async () => {
     if (confirmVersion === null) return

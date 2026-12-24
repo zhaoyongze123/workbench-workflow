@@ -30,9 +30,6 @@ function resolveBreadcrumb(pathname: string): BreadcrumbMeta {
   if (pathname.startsWith('/human-tasks')) {
     return { group: '工作台', groupTo: '/', page: '人工协同' }
   }
-  if (pathname.startsWith('/capabilities')) {
-    return { group: '工作台', groupTo: '/', page: '能力开放与分享' }
-  }
   if (pathname.startsWith('/settings/display')) {
     return { group: '设置', groupTo: '/settings', page: '显示' }
   }

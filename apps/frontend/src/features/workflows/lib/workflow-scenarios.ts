@@ -293,12 +293,18 @@ function buildParallelResearchDraft() {
       join_research: {
         kind: 'join',
         waitFor: 'all',
-        outputSchema: [
+        outputMappings: [
           {
-            name: 'merged',
+            name: 'marketFindings',
+            label: '外部调研摘要',
             type: 'string',
-            required: true,
-            description: '并行调研汇总结果',
+            value: '${market_research.output.findings}',
+          },
+          {
+            name: 'internalMetrics',
+            label: '内部数据洞察',
+            type: 'string',
+            value: '${data_analysis.output.metrics}',
           },
         ],
       },
@@ -306,7 +312,7 @@ function buildParallelResearchDraft() {
         kind: 'agent',
         agentCode: 'writer-agent',
         instruction:
-          '融合以下并行调研汇聚结果，输出「${workflow.input.topic}」决策简报：\n${join_research.output.merged}',
+          '融合以下并行调研汇聚结果，输出「${workflow.input.topic}」决策简报：\n- 外部调研：${join_research.output.marketFindings}\n- 内部洞察：${join_research.output.internalMetrics}',
         inputs: {},
         outputSchema: [
           {
@@ -335,27 +341,39 @@ function buildContentApprovalDraft() {
         id: 'draft_content',
         kind: 'agent',
         label: '内容起草',
-        position: { x: 320, y: 0 },
+        position: { x: 300, y: 0 },
       },
       {
         id: 'compliance_check',
         kind: 'agent',
         label: '合规初审',
-        position: { x: 640, y: 0 },
+        position: { x: 600, y: 0 },
       },
       {
         id: 'human_approval',
         kind: 'human',
         label: '人工终审',
-        position: { x: 960, y: 0 },
+        position: { x: 900, y: 0 },
+      },
+      {
+        id: 'approval_gate',
+        kind: 'condition',
+        label: '审批分流',
+        position: { x: 1200, y: 0 },
       },
       {
         id: 'publish_notify',
         kind: 'agent',
         label: '渠道分发',
-        position: { x: 1280, y: 0 },
+        position: { x: 1520, y: -90 },
       },
-      { id: 'end', kind: 'end', label: '结束', position: { x: 1600, y: 0 } },
+      {
+        id: 'revise_notify',
+        kind: 'agent',
+        label: '退回修改通知',
+        position: { x: 1520, y: 90 },
+      },
+      { id: 'end', kind: 'end', label: '结束', position: { x: 1840, y: 0 } },
     ],
     edges: [
       { id: 'e_start_draft', source: 'start', target: 'draft_content' },
@@ -370,11 +388,24 @@ function buildContentApprovalDraft() {
         target: 'human_approval',
       },
       {
-        id: 'e_human_notify',
+        id: 'e_human_gate',
         source: 'human_approval',
-        target: 'publish_notify',
+        target: 'approval_gate',
       },
-      { id: 'e_notify_end', source: 'publish_notify', target: 'end' },
+      {
+        id: 'e_gate_publish',
+        source: 'approval_gate',
+        target: 'publish_notify',
+        sourceHandle: 'approved_branch',
+      },
+      {
+        id: 'e_gate_revise',
+        source: 'approval_gate',
+        target: 'revise_notify',
+        sourceHandle: 'rejected_branch',
+      },
+      { id: 'e_publish_end', source: 'publish_notify', target: 'end' },
+      { id: 'e_revise_end', source: 'revise_notify', target: 'end' },
     ],
   }
 
@@ -435,10 +466,12 @@ function buildContentApprovalDraft() {
       },
       human_approval: {
         kind: 'human',
+        mode: 'approval',
         title: '终审对外发布文案',
         description:
           '请核对审校稿并确认是否发布：\n${compliance_check.output.revisedDraft}\n合规备注：${compliance_check.output.notes}',
         assigneeRoles: ['reviewer'],
+        assigneeUsers: [],
         outputSchema: [
           {
             name: 'approved',
@@ -454,11 +487,64 @@ function buildContentApprovalDraft() {
           },
         ],
       },
+      approval_gate: {
+        kind: 'condition',
+        defaultBranchId: 'rejected_branch',
+        branches: [
+          {
+            id: 'approved_branch',
+            label: '审批通过',
+            rule: {
+              combinator: 'all',
+              conditions: [
+                {
+                  left: {
+                    kind: 'nodeOutput',
+                    nodeId: 'human_approval',
+                    path: ['approved'],
+                  },
+                  operator: 'eq',
+                  right: { kind: 'literal', value: true },
+                },
+              ],
+            },
+            outputMappings: [
+              {
+                name: 'receipt',
+                label: '处理回执',
+                type: 'string',
+                value: '${publish_notify.output.receipt}',
+              },
+            ],
+          },
+          {
+            id: 'rejected_branch',
+            label: '驳回修改',
+            rule: {
+              combinator: 'any',
+              conditions: [
+                {
+                  left: { kind: 'literal', value: '' },
+                  operator: 'isNotEmpty',
+                },
+              ],
+            },
+            outputMappings: [
+              {
+                name: 'receipt',
+                label: '处理回执',
+                type: 'string',
+                value: '${revise_notify.output.notice}',
+              },
+            ],
+          },
+        ],
+      },
       publish_notify: {
         kind: 'agent',
         agentCode: 'notifier-agent',
         instruction:
-          '根据审批意见（${human_approval.output.comment}）整理发布回执并生成渠道分发消息：\n${compliance_check.output.revisedDraft}',
+          '审批已通过（意见：${human_approval.output.comment}），整理发布回执并生成渠道分发消息：\n${compliance_check.output.revisedDraft}',
         inputs: {},
         outputSchema: [
           {
@@ -469,11 +555,26 @@ function buildContentApprovalDraft() {
           },
         ],
       },
+      revise_notify: {
+        kind: 'agent',
+        agentCode: 'notifier-agent',
+        instruction:
+          '对外文案未获批准，请整理退回修改通知发给起草人。\n驳回意见：${human_approval.output.comment}\n原文：${compliance_check.output.revisedDraft}',
+        inputs: {},
+        outputSchema: [
+          {
+            name: 'notice',
+            type: 'string',
+            required: true,
+            description: '退回修改通知',
+          },
+        ],
+      },
       end: {
         kind: 'end',
         outputs: [
-          { name: 'receipt', value: '${publish_notify.output.receipt}' },
           { name: 'approved', value: '${human_approval.output.approved}' },
+          { name: 'receipt', value: '${approval_gate.output.receipt}' },
         ],
       },
     },
@@ -591,6 +692,14 @@ function buildTicketTriageDraft() {
                 },
               ],
             },
+            outputMappings: [
+              {
+                name: 'response',
+                label: '处置结果',
+                type: 'string',
+                value: '${ops_escalation.output.actionPlan}',
+              },
+            ],
           },
           {
             id: 'normal',
@@ -604,6 +713,14 @@ function buildTicketTriageDraft() {
                 },
               ],
             },
+            outputMappings: [
+              {
+                name: 'response',
+                label: '处置结果',
+                type: 'string',
+                value: '${standard_reply.output.reply}',
+              },
+            ],
           },
         ],
       },
@@ -641,7 +758,7 @@ function buildTicketTriageDraft() {
         kind: 'end',
         outputs: [
           { name: 'severity', value: '${classify_ticket.output.severity}' },
-          { name: 'summary', value: '${classify_ticket.output.summary}' },
+          { name: 'response', value: '${route_severity.output.response}' },
         ],
       },
     },
@@ -655,42 +772,50 @@ function buildQualityLoopDraft() {
     nodes: [
       { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 0 } },
       {
-        id: 'initial_draft',
-        kind: 'agent',
-        label: '初稿撰写',
+        id: 'loop_review',
+        kind: 'loop',
+        label: '计算与合规审核循环',
         position: { x: 300, y: 0 },
       },
       {
-        id: 'polish_loop',
-        kind: 'loop',
-        label: '多轮质检循环',
-        position: { x: 600, y: 0 },
+        id: 'calc_agent',
+        kind: 'agent',
+        label: '报价计算',
+        position: { x: 340, y: 70 },
+        parentId: 'loop_review',
       },
       {
-        id: 'loop_review',
+        id: 'review_agent',
         kind: 'agent',
-        label: '质检与润色',
-        position: { x: 640, y: 60 },
-        parentId: 'polish_loop',
+        label: '合规审核',
+        position: { x: 640, y: 70 },
+        parentId: 'loop_review',
       },
-      { id: 'end', kind: 'end', label: '结束', position: { x: 1020, y: 0 } },
+      {
+        id: 'approval_summary',
+        kind: 'agent',
+        label: '审批单生成',
+        position: { x: 1020, y: 0 },
+      },
+      { id: 'end', kind: 'end', label: '结束', position: { x: 1320, y: 0 } },
     ],
     edges: [
-      { id: 'e_start_draft', source: 'start', target: 'initial_draft' },
-      { id: 'e_draft_loop', source: 'initial_draft', target: 'polish_loop' },
+      { id: 'e_start_loop', source: 'start', target: 'loop_review' },
       {
-        id: 'e_loop_body',
-        source: 'polish_loop',
-        target: 'loop_review',
+        id: 'e_loop_calc',
+        source: 'loop_review',
+        target: 'calc_agent',
         sourceHandle: 'body',
       },
-      { id: 'e_body_return', source: 'loop_review', target: 'polish_loop' },
+      { id: 'e_calc_review', source: 'calc_agent', target: 'review_agent' },
+      { id: 'e_review_return', source: 'review_agent', target: 'loop_review' },
       {
-        id: 'e_loop_end',
-        source: 'polish_loop',
-        target: 'end',
+        id: 'e_loop_approval',
+        source: 'loop_review',
+        target: 'approval_summary',
         sourceHandle: 'next',
       },
+      { id: 'e_approval_end', source: 'approval_summary', target: 'end' },
     ],
   }
 
@@ -700,62 +825,213 @@ function buildQualityLoopDraft() {
         kind: 'start',
         inputSchema: [
           {
-            name: 'topic',
-            type: 'string',
+            name: 'basePrice',
+            type: 'number',
             required: true,
-            description: '创作主题',
+            description: '标准刊例价（元）',
           },
-        ],
-      },
-      initial_draft: {
-        kind: 'agent',
-        agentCode: 'writer-agent',
-        instruction: '围绕「${workflow.input.topic}」撰写结构完整的内容初稿。',
-        inputs: {},
-        outputSchema: [
           {
-            name: 'content',
-            type: 'string',
+            name: 'costPrice',
+            type: 'number',
             required: true,
-            description: '初稿正文',
+            description: '项目成本价（元）',
           },
-        ],
-      },
-      polish_loop: {
-        kind: 'loop',
-        mode: 'condition',
-        condition: 'true',
-        maxIterations: 2,
-        outputSchema: [
           {
-            name: 'results',
-            type: 'array',
-            itemType: 'string',
+            name: 'discount',
+            type: 'number',
+            required: true,
+            description: '初始申请折扣（0~0.5，如 0.25）',
+          },
+          {
+            name: 'minMargin',
+            type: 'number',
+            required: true,
+            description: '最低合规毛利率（如 0.25）',
+          },
+          {
+            name: 'maxDiscountStep',
+            type: 'number',
             required: false,
-            description: '各轮质检记录',
+            description: '每轮最多收窄折扣幅度（默认 0.08）',
           },
         ],
       },
       loop_review: {
+        kind: 'loop',
+        mode: 'condition',
+        maxIterations: 3,
+        onMaxIterationsExceeded: 'fail',
+        variables: [
+          {
+            name: 'currentDiscount',
+            label: '当前折扣',
+            type: 'number',
+            initialValue: '${workflow.input.discount}',
+            updateValue: '${calc_agent.output.appliedDiscount}',
+          },
+          {
+            name: 'prevResult',
+            label: '上轮报价方案',
+            type: 'string',
+            initialValue: '',
+            updateValue: '${calc_agent.output.planSummary}',
+          },
+          {
+            name: 'reviewFeedback',
+            label: '审核意见',
+            type: 'string',
+            initialValue: '',
+            updateValue: '${review_agent.output.feedback}',
+          },
+        ],
+        exitCondition: {
+          combinator: 'all',
+          conditions: [
+            {
+              left: {
+                kind: 'nodeOutput',
+                nodeId: 'review_agent',
+                path: ['approved'],
+              },
+              operator: 'eq',
+              right: { kind: 'literal', value: true },
+            },
+          ],
+        },
+        outputMappings: [
+          {
+            name: 'finalAmount',
+            label: '最终成交价',
+            type: 'number',
+            value: '${calc_agent.output.finalAmount}',
+          },
+          {
+            name: 'grossMargin',
+            label: '最终毛利率',
+            type: 'number',
+            value: '${calc_agent.output.grossMargin}',
+          },
+          {
+            name: 'planSummary',
+            label: '最终报价方案',
+            type: 'string',
+            value: '${calc_agent.output.planSummary}',
+          },
+          {
+            name: 'reviewComment',
+            label: '终审意见',
+            type: 'string',
+            value: '${review_agent.output.feedback}',
+          },
+        ],
+      },
+      calc_agent: {
+        kind: 'agent',
+        agentCode: 'analyst-agent',
+        instruction:
+          '基于标准价 ${workflow.input.basePrice}、成本价 ${workflow.input.costPrice} 与当前折扣 ${loop_review.vars.currentDiscount} 计算报价方案。若存在上轮方案（${loop_review.vars.prevResult}）及审核意见（${loop_review.vars.reviewFeedback}），请按审核意见修正折扣后重新计算。',
+        inputs: {
+          basePrice: '${workflow.input.basePrice}',
+          costPrice: '${workflow.input.costPrice}',
+          discount: '${loop_review.vars.currentDiscount}',
+          minMargin: '${workflow.input.minMargin}',
+          maxDiscountStep: '${workflow.input.maxDiscountStep}',
+          prevResult: '${loop_review.vars.prevResult}',
+          reviewFeedback: '${loop_review.vars.reviewFeedback}',
+        },
+        outputSchema: [
+          {
+            name: 'finalAmount',
+            type: 'number',
+            required: true,
+            description: '本轮成交价',
+          },
+          {
+            name: 'grossMargin',
+            type: 'number',
+            required: true,
+            description: '本轮毛利率',
+          },
+          {
+            name: 'appliedDiscount',
+            type: 'number',
+            required: true,
+            description: '本轮执行折扣',
+          },
+          {
+            name: 'planSummary',
+            type: 'string',
+            required: true,
+            description: '报价方案摘要',
+          },
+        ],
+      },
+      review_agent: {
         kind: 'agent',
         agentCode: 'reviewer-agent',
         instruction:
-          '对以下文稿执行第 ${polish_loop.output.loopIndex} 轮质检校对并给出优化版本：\n${initial_draft.output.content}',
-        inputs: {},
+          '核查报价方案（${calc_agent.output.planSummary}，成交价 ${calc_agent.output.finalAmount}，毛利率 ${calc_agent.output.grossMargin}）是否满足最低合规毛利率 ${workflow.input.minMargin}。通过则输出 approved=true；不通过则给出具体修正建议。',
+        inputs: {
+          finalAmount: '${calc_agent.output.finalAmount}',
+          grossMargin: '${calc_agent.output.grossMargin}',
+          appliedDiscount: '${calc_agent.output.appliedDiscount}',
+          minMargin: '${workflow.input.minMargin}',
+          planSummary: '${calc_agent.output.planSummary}',
+        },
         outputSchema: [
           {
-            name: 'polished',
+            name: 'approved',
+            type: 'boolean',
+            required: true,
+            description: '是否审核通过',
+          },
+          {
+            name: 'score',
+            type: 'number',
+            required: true,
+            description: '合规评分',
+          },
+          {
+            name: 'feedback',
             type: 'string',
             required: true,
-            description: '本轮优化稿',
+            description: '审核意见与修正建议',
+          },
+        ],
+      },
+      approval_summary: {
+        kind: 'agent',
+        agentCode: 'writer-agent',
+        instruction:
+          '根据已通过合规审核的最终报价方案生成正式审批单：\n- 最终方案：${loop_review.output.planSummary}\n- 最终成交价：${loop_review.output.finalAmount}\n- 最终毛利率：${loop_review.output.grossMargin}\n- 审核结论：${loop_review.output.reviewComment}',
+        inputs: {
+          finalAmount: '${loop_review.output.finalAmount}',
+          grossMargin: '${loop_review.output.grossMargin}',
+          planSummary: '${loop_review.output.planSummary}',
+          reviewComment: '${loop_review.output.reviewComment}',
+        },
+        outputSchema: [
+          {
+            name: 'approvalDoc',
+            type: 'string',
+            required: true,
+            description: '正式审批单正文',
           },
         ],
       },
       end: {
         kind: 'end',
         outputs: [
-          { name: 'draft', value: '${initial_draft.output.content}' },
-          { name: 'iterations', value: '${polish_loop.output.results}' },
+          { name: 'finalAmount', value: '${loop_review.output.finalAmount}' },
+          { name: 'grossMargin', value: '${loop_review.output.grossMargin}' },
+          {
+            name: 'reviewComment',
+            value: '${loop_review.output.reviewComment}',
+          },
+          {
+            name: 'approvalDoc',
+            value: '${approval_summary.output.approvalDoc}',
+          },
         ],
       },
     },
@@ -793,7 +1069,7 @@ export const WORKFLOW_SCENARIOS: WorkflowScenarioPreset[] = [
     defaultWorkflowName: '对外内容审批发布',
     category: '协同与审批',
     patternLabel: '人机协同',
-    stepsPreview: ['内容起草', '合规初审', '人工终审', '渠道分发'],
+    stepsPreview: ['内容起草', '合规初审', '人工终审', '审批分流'],
     icon: 'user-check',
     readyToPublish: true,
     buildDraft: buildContentApprovalDraft,
@@ -811,11 +1087,11 @@ export const WORKFLOW_SCENARIOS: WorkflowScenarioPreset[] = [
   },
   {
     id: 'quality-loop',
-    name: '内容多轮质检循环',
-    defaultWorkflowName: '内容多轮质检优化',
+    name: '报价计算与合规审核闭环',
+    defaultWorkflowName: '报价方案计算与合规审核闭环',
     category: '质量保障',
-    patternLabel: '循环迭代',
-    stepsPreview: ['初稿撰写', '循环容器 [质检与润色]'],
+    patternLabel: '多 Agent 闭环循环',
+    stepsPreview: ['循环 [报价计算 → 合规审核]', '审批单生成'],
     icon: 'repeat',
     readyToPublish: true,
     buildDraft: buildQualityLoopDraft,

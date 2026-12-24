@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   ArrowRight,
+  Download,
   History,
   MoreHorizontal,
   Pencil,
@@ -12,6 +13,7 @@ import {
   Search,
   Settings2,
   Trash2,
+  Upload,
   Workflow as WorkflowIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -88,7 +90,19 @@ import {
   type StartInputRaw,
 } from '@/features/operations/start-input-form'
 import * as api from '@/features/workflows/api/workflows-api'
-import { CreateWorkflowDialog } from '@/features/workflows/components/create-workflow-dialog'
+import { downloadWorkflowJson } from '@/features/workflows/lib/download-workflow-json'
+
+const LazyCreateWorkflowDialog = lazy(() =>
+  import('@/features/workflows/components/create-workflow-dialog').then(
+    (module) => ({ default: module.CreateWorkflowDialog })
+  )
+)
+
+const LazyImportWorkflowDialog = lazy(() =>
+  import('@/features/workflows/components/import-workflow-dialog').then(
+    (module) => ({ default: module.ImportWorkflowDialog })
+  )
+)
 
 export const Route = createFileRoute('/_authenticated/workflows/')({
   component: WorkflowsListPage,
@@ -107,6 +121,7 @@ function WorkflowsListPage() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
 
   const [createOpen, setCreateOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
 
   const [savingId, setSavingId] = useState<string | null>(null)
   const [settingsTarget, setSettingsTarget] =
@@ -210,6 +225,18 @@ function WorkflowsListPage() {
     }
   }
 
+  const handleExport = async (workflow: api.WorkflowSummary) => {
+    try {
+      const exported = await api.exportWorkflowDefinition(workflow.id)
+      downloadWorkflowJson(exported, workflow.name)
+      toast.success(`已导出「${workflow.name}」`)
+    } catch (err) {
+      toast.error(
+        `导出失败：${err instanceof Error ? err.message : String(err)}`
+      )
+    }
+  }
+
   const openQuickRun = async (workflow: api.WorkflowSummary) => {
     setRunTarget(workflow)
     setRunDetail(null)
@@ -283,6 +310,15 @@ function WorkflowsListPage() {
             )}
             刷新
           </Button>
+          <Button
+            data-testid='import-workflow-button'
+            onClick={() => setImportOpen(true)}
+            size='sm'
+            variant='outline'
+          >
+            <Upload data-icon='inline-start' />
+            导入
+          </Button>
           <Button onClick={openCreate} size='sm'>
             <Plus data-icon='inline-start' />
             新建工作流
@@ -325,10 +361,21 @@ function WorkflowsListPage() {
             <EmptyTitle>暂无工作流</EmptyTitle>
           </EmptyHeader>
           <EmptyContent>
-            <Button onClick={openCreate} size='sm'>
-              <Plus data-icon='inline-start' />
-              新建工作流
-            </Button>
+            <div className='flex items-center gap-2'>
+              <Button
+                data-testid='empty-import-workflow-button'
+                onClick={() => setImportOpen(true)}
+                size='sm'
+                variant='outline'
+              >
+                <Upload data-icon='inline-start' />
+                导入
+              </Button>
+              <Button onClick={openCreate} size='sm'>
+                <Plus data-icon='inline-start' />
+                新建工作流
+              </Button>
+            </div>
           </EmptyContent>
         </Empty>
       ) : (
@@ -485,6 +532,12 @@ function WorkflowsListPage() {
                               <Settings2 className='size-4' />
                               运行设置
                             </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onClick={() => void handleExport(workflow)}
+                            >
+                              <Download className='size-4' />
+                              导出工作流
+                            </DropdownMenuItem>
                             <DropdownMenuItem asChild>
                               <Link
                                 search={{ workflowId: workflow.id }}
@@ -588,7 +641,24 @@ function WorkflowsListPage() {
       )}
 
       {/* 场景初始化建流弹窗 */}
-      <CreateWorkflowDialog onOpenChange={setCreateOpen} open={createOpen} />
+      {createOpen && (
+        <Suspense fallback={null}>
+          <LazyCreateWorkflowDialog
+            onOpenChange={setCreateOpen}
+            open={createOpen}
+          />
+        </Suspense>
+      )}
+
+      {/* 导入工作流 JSON 弹窗 */}
+      {importOpen && (
+        <Suspense fallback={null}>
+          <LazyImportWorkflowDialog
+            onOpenChange={setImportOpen}
+            open={importOpen}
+          />
+        </Suspense>
+      )}
 
       {/* 运行设置弹窗 */}
       <Dialog

@@ -34,6 +34,7 @@ import {
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
+import { ExecutionStepsView } from '@/features/executions/execution-steps-view'
 import { durationBetween } from '@/features/operations/run-status'
 import {
   completeHumanTask,
@@ -41,6 +42,7 @@ import {
   type RunTaskView,
   type RunView,
 } from './api/workflows-api'
+import { useWorkflowEditorStore } from './store/workflow-editor-store'
 
 type LogStatus = 'pending' | 'running' | 'success' | 'error'
 type RunStatus = 'pending' | 'running' | 'success' | 'error' | 'cancelled'
@@ -377,6 +379,7 @@ export function WorkflowRuns({
   selectedRunId: controlledSelectedRunId,
   onSelectRun,
 }: WorkflowRunsProps) {
+  const { canvas, business } = useWorkflowEditorStore()
   const [executions, setExecutions] = useState<WorkflowExecution[]>([])
   const [rawRuns, setRawRuns] = useState<RunView[]>([])
   const [expandedRuns, setExpandedRuns] = useState<Set<string>>(new Set())
@@ -395,39 +398,45 @@ export function WorkflowRuns({
   const [humanError, setHumanError] = useState<string | null>(null)
   const [submittingHuman, setSubmittingHuman] = useState(false)
   const autoExpandedExecutionRef = useRef<string | null>(null)
+  const mountedRef = useRef(true)
+  const loadedWorkflowIdRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const loadExecutions = useCallback(
     async (showLoading = true) => {
       if (!workflowId) {
-        setLoading(false)
+        if (mountedRef.current) setLoading(false)
         return
       }
       try {
-        if (showLoading) setLoading(true)
+        if (showLoading && mountedRef.current) setLoading(true)
         const data = await listWorkflowRuns(workflowId)
+        if (!mountedRef.current) return
+        loadedWorkflowIdRef.current = workflowId
         setRawRuns(data)
         setExecutions(data.map(mapRunToExecution))
         setError(null)
       } catch (err) {
+        if (!mountedRef.current) return
         setError(err instanceof Error ? err.message : String(err))
       } finally {
-        if (showLoading) setLoading(false)
+        if (showLoading && mountedRef.current) setLoading(false)
       }
     },
     [workflowId]
   )
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadExecutions()
-  }, [loadExecutions])
-
-  useEffect(() => {
-    if (isActive) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      void loadExecutions(false)
-    }
-  }, [isActive, loadExecutions])
+    if (!isActive) return
+    const isInitialForWorkflow = loadedWorkflowIdRef.current !== workflowId
+    void loadExecutions(isInitialForWorkflow)
+  }, [isActive, workflowId, loadExecutions])
 
   useEffect(() => {
     if (refreshRef) {
@@ -438,25 +447,58 @@ export function WorkflowRuns({
     }
   }, [refreshRef, loadExecutions])
 
-  // 运行中的记录自动刷新，终态后停止轮询
+  // 仅在面板激活且页面可见时自动刷新运行中记录，终态后停止轮询
   useEffect(() => {
-    if (executions.length === 0) return
+    if (!isActive || executions.length === 0) return
     const hasActive = executions.some(
-      (execution) => execution.status === 'running' || execution.status === 'pending'
+      (execution) =>
+        execution.status === 'running' || execution.status === 'pending'
     )
     if (!hasActive) return
-    const timer = window.setTimeout(() => {
-      void loadExecutions(false)
-    }, 2000)
-    return () => window.clearTimeout(timer)
-  }, [executions, loadExecutions])
+
+    let timer: number | null = null
+    const schedule = () => {
+      if (timer !== null) window.clearTimeout(timer)
+      if (document.hidden) return
+      timer = window.setTimeout(() => {
+        void loadExecutions(false)
+      }, 2000)
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        if (timer !== null) {
+          window.clearTimeout(timer)
+          timer = null
+        }
+      } else {
+        void loadExecutions(false)
+      }
+    }
+
+    schedule()
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      if (timer !== null) window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+  }, [isActive, executions, loadExecutions])
 
   useEffect(() => {
     if (selectedExecutionId === null && executions.length > 0) {
       const autoExpandId =
         controlledSelectedRunId ??
-        rawRuns.find((run) => !['COMPLETED', 'FAILED', 'TERMINATED'].includes(run.status))
-          ?.runId ??
+        rawRuns.find(
+          (run) =>
+            ![
+              'COMPLETED',
+              'FAILED',
+              'TERMINATED',
+              'TIMED_OUT',
+              'CANCELLED',
+              'CANCELED',
+            ].includes(run.status)
+        )?.runId ??
         null
       if (
         autoExpandId &&
@@ -709,30 +751,65 @@ export function WorkflowRuns({
                     <div className='text-muted-foreground py-4 text-center text-xs'>
                       暂无步骤记录
                     </div>
-                  ) : (
-                    <div>
-                      {execution.tasks.map((log, logIndex) => (
-                        <ExecutionLogEntry
-                          getStatusDotClass={getStatusDotClass}
-                          getStatusIcon={getStatusIcon}
-                          isExpanded={expandedLogs.has(log.id)}
-                          isFirst={logIndex === 0}
-                          isLast={logIndex === execution.tasks.length - 1}
-                          key={log.id}
-                          log={log}
-                          onCompleteHuman={
-                            (execution.status === 'running' ||
-                              execution.status === 'pending') &&
-                            log.nodeType === 'HUMAN' &&
-                            log.taskId
-                              ? () => openHumanDialog(execution.id, log)
-                              : undefined
+                  ) : (() => {
+                    const rawRun = rawRuns.find(
+                      (item) => item.runId === execution.id
+                    )
+                    const hasLoopTasks = Boolean(
+                      rawRun?.tasks.some(
+                        (t) =>
+                          t.taskType === 'DO_WHILE' ||
+                          (t.iteration !== null && t.iteration > 0) ||
+                          (t.referenceTaskName ?? '').endsWith('__eval_exit')
+                      )
+                    )
+                    if (rawRun && hasLoopTasks) {
+                      return (
+                        <ExecutionStepsView
+                          business={business}
+                          canvas={canvas}
+                          onCompleteHuman={(task) =>
+                            openHumanDialog(execution.id, {
+                              id: task.taskId,
+                              taskId: task.taskId,
+                              nodeId: task.referenceTaskName ?? task.taskId,
+                              nodeName: task.referenceTaskName ?? task.taskId,
+                              nodeType: 'HUMAN',
+                              status: 'running',
+                              startedAtMs: Date.now(),
+                              durationMs: null,
+                              error: null,
+                            })
                           }
-                          onToggle={() => toggleLog(log.id)}
+                          tasks={rawRun.tasks}
                         />
-                      ))}
-                    </div>
-                  )}
+                      )
+                    }
+                    return (
+                      <div>
+                        {execution.tasks.map((log, logIndex) => (
+                          <ExecutionLogEntry
+                            getStatusDotClass={getStatusDotClass}
+                            getStatusIcon={getStatusIcon}
+                            isExpanded={expandedLogs.has(log.id)}
+                            isFirst={logIndex === 0}
+                            isLast={logIndex === execution.tasks.length - 1}
+                            key={log.id}
+                            log={log}
+                            onCompleteHuman={
+                              (execution.status === 'running' ||
+                                execution.status === 'pending') &&
+                              log.nodeType === 'HUMAN' &&
+                              log.taskId
+                                ? () => openHumanDialog(execution.id, log)
+                                : undefined
+                            }
+                            onToggle={() => toggleLog(log.id)}
+                          />
+                        ))}
+                      </div>
+                    )
+                  })()}
                   <div className='text-muted-foreground font-mono text-[10px]'>
                     运行标识：{execution.conductorWorkflowId}
                   </div>

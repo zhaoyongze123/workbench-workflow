@@ -1,10 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { count, gte } from 'drizzle-orm';
+import { gte, sql } from 'drizzle-orm';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
   workflowCapabilities,
   workflowRuns,
-  workflowShares,
   workflowTriggers,
   workflows,
 } from '../common/database/schema.js';
@@ -26,7 +25,6 @@ export interface DashboardSummary {
   humanTasks: { pending: number };
   triggers: { total: number; enabled: number };
   capabilities: { total: number; enabled: number };
-  shares: { total: number; active: number };
   dailyRuns: Array<{ date: string; count: number }>;
   recentRuns: Array<{
     runId: string;
@@ -44,9 +42,23 @@ export interface DashboardSummary {
   }>;
 }
 
+const FAILED_RUN_STATUSES = new Set([
+  'FAILED',
+  'TERMINATED',
+  'TIMED_OUT',
+  'CANCELLED',
+  'CANCELED',
+]);
+const RUNNING_RUN_STATUSES = new Set([
+  'RUNNING',
+  'SCHEDULED',
+  'PENDING',
+  'UNKNOWN',
+]);
+
 /**
- * Dashboard 聚合：仅基于真实工作流、运行投影（实时读取 Conductor）与业务配置统计，
- * 不使用任何演示数据；最近运行状态统计基于最近窗口并明确返回窗口大小。
+ * Dashboard 聚合：使用数据库侧并行聚合统计 + 有界并发的最近运行投影，
+ * 避免全表加载运行记录到内存，保持真实数据口径。
  */
 @Injectable()
 export class DashboardService {
@@ -56,38 +68,60 @@ export class DashboardService {
   ) {}
 
   async getSummary(): Promise<DashboardSummary> {
-    const workflowRows = await this.db
-      .select({
-        enabled: workflows.enabled,
-        publishedVersion: workflows.publishedVersion,
-      })
-      .from(workflows);
-    const triggerRows = await this.db
-      .select({ enabled: workflowTriggers.enabled })
-      .from(workflowTriggers);
-    const capabilityRows = await this.db
-      .select({ enabled: workflowCapabilities.enabled })
-      .from(workflowCapabilities);
-    const shareRows = await this.db
-      .select({ enabled: workflowShares.enabled })
-      .from(workflowShares);
+    const since24h = new Date(Date.now() - 24 * 3600 * 1000);
+    const sevenDaysAgo = new Date();
+    sevenDaysAgo.setUTCHours(0, 0, 0, 0);
+    sevenDaysAgo.setUTCDate(sevenDaysAgo.getUTCDate() - 6);
 
-    const [runTotalRow] = await this.db
-      .select({ value: count() })
-      .from(workflowRuns);
-    const [run24hRow] = await this.db
-      .select({ value: count() })
-      .from(workflowRuns)
-      .where(gte(workflowRuns.createdAt, new Date(Date.now() - 24 * 3600 * 1000)));
-    const productionRuns = await this.db
-      .select({ kind: workflowRuns.kind })
-      .from(workflowRuns);
-    const productionCount = productionRuns.filter(
-      (row) => row.kind === 'production',
-    ).length;
-    const testCount = productionRuns.filter((row) => row.kind === 'test').length;
+    // 所有独立统计查询与最近运行投影并行执行，消除串行等待与全表内存加载
+    const [
+      [workflowStats],
+      [triggerStats],
+      [capabilityStats],
+      [runStats],
+      dailyRows,
+      recentViews,
+    ] = await Promise.all([
+      this.db
+        .select({
+          total: sql<number>`count(*)::int`,
+          published: sql<number>`count(*) filter (where ${workflows.publishedVersion} is not null)::int`,
+          enabled: sql<number>`count(*) filter (where ${workflows.enabled} = true)::int`,
+        })
+        .from(workflows),
+      this.db
+        .select({
+          total: sql<number>`count(*)::int`,
+          enabled: sql<number>`count(*) filter (where ${workflowTriggers.enabled} = true)::int`,
+        })
+        .from(workflowTriggers),
+      this.db
+        .select({
+          total: sql<number>`count(*)::int`,
+          enabled: sql<number>`count(*) filter (where ${workflowCapabilities.enabled} = true)::int`,
+        })
+        .from(workflowCapabilities),
+      this.db
+        .select({
+          total: sql<number>`count(*)::int`,
+          last24h: sql<number>`count(*) filter (where ${workflowRuns.createdAt} >= ${since24h})::int`,
+          production: sql<number>`count(*) filter (where ${workflowRuns.kind} = 'production')::int`,
+          test: sql<number>`count(*) filter (where ${workflowRuns.kind} = 'test')::int`,
+        })
+        .from(workflowRuns),
+      this.db
+        .select({
+          day: sql<string>`to_char(${workflowRuns.createdAt} at time zone 'UTC', 'YYYY-MM-DD')`,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(workflowRuns)
+        .where(gte(workflowRuns.createdAt, sevenDaysAgo))
+        .groupBy(
+          sql`to_char(${workflowRuns.createdAt} at time zone 'UTC', 'YYYY-MM-DD')`,
+        ),
+      this.executions.listRecentRunViews(100),
+    ]);
 
-    const recentViews = await this.executions.listRecentRunViews(100);
     let running = 0;
     let completed = 0;
     let failed = 0;
@@ -96,31 +130,24 @@ export class DashboardService {
     for (const view of recentViews) {
       if (view.status === 'COMPLETED') completed += 1;
       else if (view.status === 'PAUSED') paused += 1;
-      else if (['FAILED', 'TERMINATED', 'TIMED_OUT', 'CANCELLED', 'CANCELED'].includes(view.status)) {
+      else if (FAILED_RUN_STATUSES.has(view.status)) {
         failed += 1;
-      } else if (['RUNNING', 'SCHEDULED', 'PENDING', 'UNKNOWN'].includes(view.status)) {
+      } else if (RUNNING_RUN_STATUSES.has(view.status)) {
         running += 1;
       }
-      pendingHumanTasks += view.tasks.filter(
-        (task) =>
+      for (const task of view.tasks) {
+        if (
           task.taskType === 'HUMAN' &&
-          (task.status === 'IN_PROGRESS' || task.status === 'SCHEDULED'),
-      ).length;
+          (task.status === 'IN_PROGRESS' || task.status === 'SCHEDULED')
+        ) {
+          pendingHumanTasks += 1;
+        }
+      }
     }
 
-    // 最近 7 天运行创建量（真实数据库记录聚合）
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setUTCHours(0, 0, 0, 0);
-    sevenDaysAgo.setUTCDate(sevenDaysAgo.getUTCDate() - 6);
-    const recentCreatedRows = await this.db
-      .select({ createdAt: workflowRuns.createdAt })
-      .from(workflowRuns)
-      .where(gte(workflowRuns.createdAt, sevenDaysAgo));
-    const countByDate = new Map<string, number>();
-    for (const row of recentCreatedRows) {
-      const key = row.createdAt.toISOString().slice(0, 10);
-      countByDate.set(key, (countByDate.get(key) ?? 0) + 1);
-    }
+    const countByDate = new Map<string, number>(
+      dailyRows.map((row) => [row.day, Number(row.count ?? 0)]),
+    );
     const dailyRuns: Array<{ date: string; count: number }> = [];
     for (let offset = 6; offset >= 0; offset -= 1) {
       const day = new Date(sevenDaysAgo.getTime() + offset * 24 * 3600 * 1000);
@@ -130,16 +157,15 @@ export class DashboardService {
 
     return {
       workflows: {
-        total: workflowRows.length,
-        published: workflowRows.filter((row) => row.publishedVersion !== null)
-          .length,
-        enabled: workflowRows.filter((row) => row.enabled).length,
+        total: Number(workflowStats?.total ?? 0),
+        published: Number(workflowStats?.published ?? 0),
+        enabled: Number(workflowStats?.enabled ?? 0),
       },
       runs: {
-        total: Number(runTotalRow?.value ?? 0),
-        last24h: Number(run24hRow?.value ?? 0),
-        production: productionCount,
-        test: testCount,
+        total: Number(runStats?.total ?? 0),
+        last24h: Number(runStats?.last24h ?? 0),
+        production: Number(runStats?.production ?? 0),
+        test: Number(runStats?.test ?? 0),
         recentWindowTotal: recentViews.length,
         running,
         completed,
@@ -148,36 +174,39 @@ export class DashboardService {
       },
       humanTasks: { pending: pendingHumanTasks },
       triggers: {
-        total: triggerRows.length,
-        enabled: triggerRows.filter((row) => row.enabled).length,
+        total: Number(triggerStats?.total ?? 0),
+        enabled: Number(triggerStats?.enabled ?? 0),
       },
       capabilities: {
-        total: capabilityRows.length,
-        enabled: capabilityRows.filter((row) => row.enabled).length,
-      },
-      shares: {
-        total: shareRows.length,
-        active: shareRows.filter((row) => row.enabled).length,
+        total: Number(capabilityStats?.total ?? 0),
+        enabled: Number(capabilityStats?.enabled ?? 0),
       },
       dailyRuns,
-      recentRuns: recentViews.slice(0, 8).map((view) => ({
-        runId: view.runId,
-        workflowId: view.workflowId,
-        workflowName: view.workflowName,
-        workflowVersion: view.workflowVersion,
-        kind: view.kind,
-        source: view.source,
-        status: view.status,
-        createdAt: view.createdAt,
-        startTime: view.startTime,
-        endTime: view.endTime,
-        taskCount: view.tasks.length,
-        pendingHumanTasks: view.tasks.filter(
-          (task) =>
+      recentRuns: recentViews.slice(0, 8).map((view) => {
+        let viewPendingHumans = 0;
+        for (const task of view.tasks) {
+          if (
             task.taskType === 'HUMAN' &&
-            (task.status === 'IN_PROGRESS' || task.status === 'SCHEDULED'),
-        ).length,
-      })),
+            (task.status === 'IN_PROGRESS' || task.status === 'SCHEDULED')
+          ) {
+            viewPendingHumans += 1;
+          }
+        }
+        return {
+          runId: view.runId,
+          workflowId: view.workflowId,
+          workflowName: view.workflowName,
+          workflowVersion: view.workflowVersion,
+          kind: view.kind,
+          source: view.source,
+          status: view.status,
+          createdAt: view.createdAt,
+          startTime: view.startTime,
+          endTime: view.endTime,
+          taskCount: view.tasks.length,
+          pendingHumanTasks: viewPendingHumans,
+        };
+      }),
     };
   }
 }

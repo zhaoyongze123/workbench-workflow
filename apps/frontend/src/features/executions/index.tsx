@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import type { SchemaField } from '@workbench-workflow/contracts'
@@ -97,7 +97,13 @@ import {
 import { getStartSchema } from '@/features/operations/start-input-form'
 import { useRunStream } from '@/features/operations/use-run-stream'
 import * as workflowsApi from '@/features/workflows/api/workflows-api'
-import { ExecutionTopology } from './execution-topology'
+import { ExecutionStepsView } from './execution-steps-view'
+
+const LazyExecutionTopology = lazy(() =>
+  import('./execution-topology').then((module) => ({
+    default: module.ExecutionTopology,
+  }))
+)
 
 export interface ExecutionsSearch {
   status?: string
@@ -115,21 +121,6 @@ interface ExecutionsPageProps {
 }
 
 const PAGE_SIZE = 10
-
-function taskTypeLabel(type: string | null): string {
-  switch (type) {
-    case 'HUMAN':
-      return '人工确认'
-    case 'AGENT':
-      return 'Agent'
-    case 'TASK':
-      return '步骤'
-    case 'SUB_WORKFLOW':
-      return '子流程'
-    default:
-      return type ?? '步骤'
-  }
-}
 
 function readableReason(reason: string | null): string {
   if (!reason) return ''
@@ -193,11 +184,22 @@ export function ExecutionsPage({
 
   const activeRunId = search.runId ?? null
   const detailOpen = Boolean(activeRunId)
-  const detailQuery = useRunDetailQuery(activeRunId)
+  const streamActiveRef = useRef(false)
+  const detailQuery = useRunDetailQuery(activeRunId, {
+    pollingEnabled: () => !streamActiveRef.current,
+  })
   const detail = detailQuery.data ?? null
   const detailIsActive = detail ? isActiveRunStatus(detail.status) : false
-  useRunStream(activeRunId, { enabled: detailOpen && detailIsActive })
-  const eventsQuery = useRunEventsQuery(activeRunId, detailIsActive)
+  const streamState = useRunStream(activeRunId, {
+    enabled: detailOpen && detailIsActive,
+  })
+  useEffect(() => {
+    streamActiveRef.current =
+      streamState === 'live' || streamState === 'connecting'
+  }, [streamState])
+  const eventsQuery = useRunEventsQuery(activeRunId, detailIsActive, {
+    enabled: detailOpen && detailTab === 'events',
+  })
   const events = eventsQuery.data ?? []
   const workflowDetailQuery = useWorkflowDetailQuery(detail?.workflowId ?? null)
   const workflowDetail = workflowDetailQuery.data ?? null
@@ -856,22 +858,27 @@ export function ExecutionsPage({
                     步骤 ({detail.tasks.length})
                   </TabsTrigger>
                   <TabsTrigger className='tabular-nums' value='events'>
-                    事件 ({events.length})
+                    事件
+                    {eventsQuery.data !== undefined ? ` (${events.length})` : ''}
                   </TabsTrigger>
                 </TabsList>
 
                 <TabsContent className='mt-4' value='overview'>
                   <div className='flex flex-col gap-5'>
                     {workflowDetail && (
-                      <ExecutionTopology
-                        canvas={workflowDetail.canvas}
-                        onSelectNode={(nodeId) => {
-                          setFocusedNodeId(nodeId)
-                          setDetailTab('tasks')
-                        }}
-                        run={detail}
-                        selectedNodeId={focusedNodeId}
-                      />
+                      <Suspense
+                        fallback={<Skeleton className='h-64 w-full rounded-lg' />}
+                      >
+                        <LazyExecutionTopology
+                          canvas={workflowDetail.canvas}
+                          onSelectNode={(nodeId) => {
+                            setFocusedNodeId(nodeId)
+                            setDetailTab('tasks')
+                          }}
+                          run={detail}
+                          selectedNodeId={focusedNodeId}
+                        />
+                      </Suspense>
                     )}
 
                     <div className='flex flex-col gap-2'>
@@ -941,131 +948,13 @@ export function ExecutionsPage({
                 </TabsContent>
 
                 <TabsContent className='mt-4' value='tasks'>
-                  {detail.tasks.length === 0 ? (
-                    <p className='text-sm text-muted-foreground'>
-                      暂无步骤记录
-                    </p>
-                  ) : (
-                    <div className='divide-y rounded-lg border'>
-                      {detail.tasks.map((task, index) => {
-                        const taskDuration = durationBetween(
-                          task.startTime,
-                          task.endTime
-                        )
-                        const pendingHuman = isPendingHumanTask(task)
-                        const nodeId = task.referenceTaskName
-                          ? task.referenceTaskName.replace(/(__\d+)+$/, '')
-                          : ''
-                        const displayName = nodeId
-                          ? resolveNodeLabel(nodeId)
-                          : '步骤'
-                        const isFocused = Boolean(
-                          focusedNodeId && nodeId === focusedNodeId
-                        )
-                        return (
-                          <div
-                            className={
-                              isFocused
-                                ? 'bg-primary/5 flex flex-col gap-2 p-3 text-xs'
-                                : 'flex flex-col gap-2 p-3 text-xs'
-                            }
-                            key={
-                              task.taskId ??
-                              `${task.referenceTaskName}-${index}`
-                            }
-                          >
-                            <div className='flex flex-wrap items-center justify-between gap-2'>
-                              <div className='flex flex-wrap items-center gap-2'>
-                                <span className='text-sm font-medium'>
-                                  {displayName}
-                                </span>
-                                <span className='text-muted-foreground'>
-                                  {taskTypeLabel(task.taskType)}
-                                </span>
-                                <StatusIndicator
-                                  kind='task'
-                                  status={task.status}
-                                />
-                                {task.iteration !== null &&
-                                  task.iteration > 0 && (
-                                    <span className='text-muted-foreground tabular-nums'>
-                                      · 第 {task.iteration} 轮
-                                    </span>
-                                  )}
-                                {task.retryCount !== null &&
-                                  task.retryCount > 0 && (
-                                    <span className='text-red-600 tabular-nums dark:text-red-400'>
-                                      · 重试 {task.retryCount} 次
-                                    </span>
-                                  )}
-                              </div>
-                              <div className='flex items-center gap-3 text-muted-foreground tabular-nums'>
-                                <span>{formatDuration(taskDuration)}</span>
-                                {pendingHuman && (
-                                  <Button
-                                    data-testid='execution-complete-human'
-                                    onClick={() =>
-                                      openHumanDialog({
-                                        taskId: task.taskId!,
-                                        referenceTaskName:
-                                          task.referenceTaskName,
-                                        inputData: task.inputData,
-                                      })
-                                    }
-                                    size='sm'
-                                  >
-                                    <UserCheck data-icon='inline-start' />
-                                    处理人工任务
-                                  </Button>
-                                )}
-                              </div>
-                            </div>
-                            {task.reasonForIncompletion && (
-                              <p className='text-destructive'>
-                                {readableReason(task.reasonForIncompletion)}
-                              </p>
-                            )}
-                            <Collapsible defaultOpen={isFocused}>
-                              <CollapsibleTrigger asChild>
-                                <Button
-                                  className='-ml-2 w-fit'
-                                  size='sm'
-                                  variant='ghost'
-                                >
-                                  <ChevronDown data-icon='inline-start' />
-                                  查看步骤输入与输出
-                                </Button>
-                              </CollapsibleTrigger>
-                              <CollapsibleContent>
-                                <div className='mt-2 space-y-3'>
-                                  <div className='space-y-1'>
-                                    <span className='text-muted-foreground text-[11px] font-medium'>
-                                      步骤输入
-                                    </span>
-                                    <RichResultView
-                                      compact
-                                      data={task.inputData}
-                                      emptyText='无输入数据'
-                                    />
-                                  </div>
-                                  <div className='space-y-1'>
-                                    <span className='text-muted-foreground text-[11px] font-medium'>
-                                      步骤输出
-                                    </span>
-                                    <RichResultView
-                                      compact
-                                      data={task.outputData}
-                                      emptyText='暂无输出'
-                                    />
-                                  </div>
-                                </div>
-                              </CollapsibleContent>
-                            </Collapsible>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  )}
+                  <ExecutionStepsView
+                    business={workflowDetail?.business}
+                    canvas={workflowDetail?.canvas}
+                    focusedNodeId={focusedNodeId}
+                    onCompleteHuman={openHumanDialog}
+                    tasks={detail.tasks}
+                  />
                 </TabsContent>
 
                 <TabsContent className='mt-4' value='events'>

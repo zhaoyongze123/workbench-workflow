@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -10,6 +11,9 @@ import {
 } from 'react'
 import {
   computeVariableVisibility,
+  getConditionBranchVariables,
+  getJoinBranchVariables,
+  getLoopBodyVariables,
   validateWorkflowDraft,
   type BusinessNodeConfig,
   type EditorCanvasDocument,
@@ -73,29 +77,7 @@ interface NodeClipboard {
 
 const HISTORY_LIMIT = 50
 
-interface WorkflowEditorStoreValue {
-  canvas: EditorCanvasDocument
-  business: WorkbenchBusinessConfig
-  /** 供既有展示组件使用的派生视图 */
-  nodes: EditorNode[]
-  edges: EditorEdge[]
-  visibleVariables: Record<string, VisibleVariable[]>
-  /** 基于 contracts 权威校验器实时计算的草稿问题列表 */
-  liveValidation: WorkflowValidationResult
-  selectedNodeId: string | null
-  selectedEdgeId: string | null
-  selectedNodeIds: string[]
-  selectedEdgeIds: string[]
-  hasMultipleSelections: boolean
-  nodeRunStatuses: Record<string, NodeRunStatus>
-  pinnedSamples: PinnedSamplesMap
-  dirty: boolean
-  canUndo: boolean
-  canRedo: boolean
-  focusRequest: FocusNodeRequest | null
-  fitViewNonce: number
-  /** 请求跳转到单步试跑（由画布 NodeToolbar 触发，面板响应） */
-  testStepRequest: { nodeId: string; nonce: number } | null
+export interface WorkflowEditorActions {
   requestTestStep: (nodeId: string) => void
   selectNode: (nodeId: string | null) => void
   selectEdge: (edgeId: string | null) => void
@@ -105,6 +87,9 @@ interface WorkflowEditorStoreValue {
   focusNode: (nodeId: string) => void
   requestFitView: () => void
   moveNode: (nodeId: string, position: { x: number; y: number }) => void
+  moveNodes: (
+    updates: Array<{ id: string; position: { x: number; y: number } }>
+  ) => void
   addNode: (
     kind: WorkflowNodeKind,
     position: { x: number; y: number }
@@ -144,9 +129,36 @@ interface WorkflowEditorStoreValue {
   ) => void
 }
 
+interface WorkflowEditorStoreValue extends WorkflowEditorActions {
+  canvas: EditorCanvasDocument
+  business: WorkbenchBusinessConfig
+  /** 供既有展示组件使用的派生视图 */
+  nodes: EditorNode[]
+  edges: EditorEdge[]
+  visibleVariables: Record<string, VisibleVariable[]>
+  /** 基于 contracts 权威校验器实时计算的草稿问题列表 */
+  liveValidation: WorkflowValidationResult
+  selectedNodeId: string | null
+  selectedEdgeId: string | null
+  selectedNodeIds: string[]
+  selectedEdgeIds: string[]
+  hasMultipleSelections: boolean
+  nodeRunStatuses: Record<string, NodeRunStatus>
+  pinnedSamples: PinnedSamplesMap
+  dirty: boolean
+  canUndo: boolean
+  canRedo: boolean
+  focusRequest: FocusNodeRequest | null
+  fitViewNonce: number
+  /** 请求跳转到单步试跑（由画布 NodeToolbar 触发，面板响应） */
+  testStepRequest: { nodeId: string; nonce: number } | null
+}
+
 const WorkflowEditorContext = createContext<WorkflowEditorStoreValue | null>(
   null
 )
+const WorkflowEditorActionsContext =
+  createContext<WorkflowEditorActions | null>(null)
 
 interface WorkflowEditorProviderProps {
   workflowId?: string
@@ -247,13 +259,20 @@ function createDefaultBusinessConfig(
     case 'parallel':
       return { kind: 'parallel' }
     case 'join':
-      return { kind: 'join', waitFor: 'all', outputSchema: [] }
+      return {
+        kind: 'join',
+        waitFor: 'all',
+        outputMappings: [],
+        outputSchema: [],
+      }
     case 'loop':
       return {
         kind: 'loop',
         mode: 'condition',
-        condition: '',
         maxIterations: 5,
+        onMaxIterationsExceeded: 'fail',
+        variables: [],
+        outputMappings: [],
         outputSchema: [],
       }
     case 'supervisor':
@@ -267,9 +286,11 @@ function createDefaultBusinessConfig(
     case 'human':
       return {
         kind: 'human',
+        mode: 'approval',
         title: '人工确认',
         description: '',
         assigneeRoles: [],
+        assigneeUsers: [],
         outputSchema: [],
       }
     case 'start':
@@ -624,32 +645,51 @@ export function WorkflowEditorProvider({
     []
   )
 
-  const moveNode = useCallback(
-    (nodeId: string, position: { x: number; y: number }) => {
+  const moveNodes = useCallback(
+    (updates: Array<{ id: string; position: { x: number; y: number } }>) => {
+      if (updates.length === 0) return
       commit((draft) => {
-        const node = draft.canvas.nodes.find((item) => item.id === nodeId)
-        if (
-          !node ||
-          (node.position.x === position.x && node.position.y === position.y)
-        ) {
-          return null
+        const positionById = new Map(
+          updates.map((item) => [item.id, item.position])
+        )
+        const loopDeltas = new Map<string, { dx: number; dy: number }>()
+        let changed = false
+        for (const node of draft.canvas.nodes) {
+          const nextPos = positionById.get(node.id)
+          if (!nextPos) continue
+          if (node.position.x !== nextPos.x || node.position.y !== nextPos.y) {
+            changed = true
+            if (node.kind === 'loop') {
+              loopDeltas.set(node.id, {
+                dx: nextPos.x - node.position.x,
+                dy: nextPos.y - node.position.y,
+              })
+            }
+          }
         }
-        const dx = position.x - node.position.x
-        const dy = position.y - node.position.y
-        const isLoop = node.kind === 'loop'
+        if (!changed) return null
         return {
           ...draft,
           canvas: {
             ...draft.canvas,
             nodes: draft.canvas.nodes.map((item) => {
-              if (item.id === nodeId) return { ...item, position }
-              if (isLoop && item.parentId === nodeId) {
-                return {
-                  ...item,
-                  position: {
-                    x: Math.round(item.position.x + dx),
-                    y: Math.round(item.position.y + dy),
-                  },
+              const directPos = positionById.get(item.id)
+              if (directPos) {
+                return item.position.x === directPos.x &&
+                  item.position.y === directPos.y
+                  ? item
+                  : { ...item, position: directPos }
+              }
+              if (item.parentId) {
+                const delta = loopDeltas.get(item.parentId)
+                if (delta) {
+                  return {
+                    ...item,
+                    position: {
+                      x: Math.round(item.position.x + delta.dx),
+                      y: Math.round(item.position.y + delta.dy),
+                    },
+                  }
                 }
               }
               return item
@@ -659,6 +699,13 @@ export function WorkflowEditorProvider({
       })
     },
     [commit]
+  )
+
+  const moveNode = useCallback(
+    (nodeId: string, position: { x: number; y: number }) => {
+      moveNodes([{ id: nodeId, position }])
+    },
+    [moveNodes]
   )
 
   const addNode = useCallback(
@@ -1588,6 +1635,7 @@ export function WorkflowEditorProvider({
           !config ||
           !(
             config.kind === 'agent' ||
+            config.kind === 'condition' ||
             config.kind === 'join' ||
             config.kind === 'loop' ||
             config.kind === 'supervisor' ||
@@ -1724,40 +1772,20 @@ export function WorkflowEditorProvider({
     [canvas, business]
   )
 
+  const deferredDraft = useDeferredValue(state.draft)
+
   const liveValidation = useMemo(
     () =>
       validateWorkflowDraft({
         workflowId: workflowId ?? 'draft',
-        canvas,
-        business,
+        canvas: deferredDraft.canvas,
+        business: deferredDraft.business,
       }),
-    [workflowId, canvas, business]
+    [workflowId, deferredDraft]
   )
 
-  const value = useMemo<WorkflowEditorStoreValue>(
+  const actions = useMemo<WorkflowEditorActions>(
     () => ({
-      canvas,
-      business,
-      nodes,
-      edges,
-      visibleVariables,
-      liveValidation,
-      selectedNodeId:
-        state.selectedNodeIds.length === 1 ? state.selectedNodeIds[0] : null,
-      selectedEdgeId:
-        state.selectedEdgeIds.length === 1 ? state.selectedEdgeIds[0] : null,
-      selectedNodeIds: state.selectedNodeIds,
-      selectedEdgeIds: state.selectedEdgeIds,
-      hasMultipleSelections:
-        state.selectedNodeIds.length + state.selectedEdgeIds.length > 1,
-      nodeRunStatuses: state.nodeRunStatuses,
-      pinnedSamples,
-      dirty: state.dirty,
-      canUndo: state.past.length > 0,
-      canRedo: state.future.length > 0,
-      focusRequest: state.focusRequest,
-      fitViewNonce: state.fitViewNonce,
-      testStepRequest,
       requestTestStep,
       selectNode,
       selectEdge,
@@ -1767,6 +1795,7 @@ export function WorkflowEditorProvider({
       focusNode,
       requestFitView,
       moveNode,
+      moveNodes,
       addNode,
       addNodeAndConnect,
       insertNodeOnEdge,
@@ -1795,22 +1824,6 @@ export function WorkflowEditorProvider({
       replaceDraft,
     }),
     [
-      canvas,
-      business,
-      nodes,
-      edges,
-      visibleVariables,
-      liveValidation,
-      state.selectedNodeIds,
-      state.selectedEdgeIds,
-      state.nodeRunStatuses,
-      pinnedSamples,
-      state.dirty,
-      state.past.length,
-      state.future.length,
-      state.focusRequest,
-      state.fitViewNonce,
-      testStepRequest,
       requestTestStep,
       selectNode,
       selectEdge,
@@ -1820,6 +1833,7 @@ export function WorkflowEditorProvider({
       focusNode,
       requestFitView,
       moveNode,
+      moveNodes,
       addNode,
       addNodeAndConnect,
       insertNodeOnEdge,
@@ -1849,11 +1863,74 @@ export function WorkflowEditorProvider({
     ]
   )
 
-  return (
-    <WorkflowEditorContext.Provider value={value}>
-      {children}
-    </WorkflowEditorContext.Provider>
+  const value = useMemo<WorkflowEditorStoreValue>(
+    () => ({
+      canvas,
+      business,
+      nodes,
+      edges,
+      visibleVariables,
+      liveValidation,
+      selectedNodeId:
+        state.selectedNodeIds.length === 1 ? state.selectedNodeIds[0] : null,
+      selectedEdgeId:
+        state.selectedEdgeIds.length === 1 ? state.selectedEdgeIds[0] : null,
+      selectedNodeIds: state.selectedNodeIds,
+      selectedEdgeIds: state.selectedEdgeIds,
+      hasMultipleSelections:
+        state.selectedNodeIds.length + state.selectedEdgeIds.length > 1,
+      nodeRunStatuses: state.nodeRunStatuses,
+      pinnedSamples,
+      dirty: state.dirty,
+      canUndo: state.past.length > 0,
+      canRedo: state.future.length > 0,
+      focusRequest: state.focusRequest,
+      fitViewNonce: state.fitViewNonce,
+      testStepRequest,
+      ...actions,
+    }),
+    [
+      canvas,
+      business,
+      nodes,
+      edges,
+      visibleVariables,
+      liveValidation,
+      state.selectedNodeIds,
+      state.selectedEdgeIds,
+      state.nodeRunStatuses,
+      pinnedSamples,
+      state.dirty,
+      state.past.length,
+      state.future.length,
+      state.focusRequest,
+      state.fitViewNonce,
+      testStepRequest,
+      actions,
+    ]
   )
+
+  return (
+    <WorkflowEditorActionsContext.Provider value={actions}>
+      <WorkflowEditorContext.Provider value={value}>
+        {children}
+      </WorkflowEditorContext.Provider>
+    </WorkflowEditorActionsContext.Provider>
+  )
+}
+
+export function useOptionalWorkflowEditorActions(): WorkflowEditorActions | null {
+  return useContext(WorkflowEditorActionsContext)
+}
+
+export function useWorkflowEditorActions(): WorkflowEditorActions {
+  const context = useContext(WorkflowEditorActionsContext)
+  if (!context) {
+    throw new Error(
+      'useWorkflowEditorActions must be used within WorkflowEditorProvider'
+    )
+  }
+  return context
 }
 
 export function useOptionalWorkflowEditorStore(): WorkflowEditorStoreValue | null {
@@ -1888,4 +1965,35 @@ export function useVisibleVariables(
   const { visibleVariables } = useWorkflowEditorStore()
   if (!nodeId) return []
   return visibleVariables[nodeId] ?? []
+}
+
+export function useLoopBodyVariables(
+  loopId: string | null | undefined
+): VisibleVariable[] {
+  const { canvas, business } = useWorkflowEditorStore()
+  return useMemo(() => {
+    if (!loopId) return []
+    return getLoopBodyVariables(canvas, business, loopId)
+  }, [canvas, business, loopId])
+}
+
+export function useJoinBranchVariables(
+  joinId: string | null | undefined
+): VisibleVariable[] {
+  const { canvas, business } = useWorkflowEditorStore()
+  return useMemo(() => {
+    if (!joinId) return []
+    return getJoinBranchVariables(canvas, business, joinId)
+  }, [canvas, business, joinId])
+}
+
+export function useConditionBranchVariables(
+  conditionId: string | null | undefined,
+  branchId: string | null | undefined
+): VisibleVariable[] {
+  const { canvas, business } = useWorkflowEditorStore()
+  return useMemo(() => {
+    if (!conditionId || !branchId) return []
+    return getConditionBranchVariables(canvas, business, conditionId, branchId)
+  }, [canvas, business, conditionId, branchId])
 }

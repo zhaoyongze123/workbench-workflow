@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { EditorCanvasDocument } from './canvas';
 import type { WorkbenchBusinessConfig } from './business';
-import { computeVariableVisibility } from './visibility';
+import { computeVariableVisibility, getLoopBodyVariables } from './visibility';
 
 function tokensFor(
   canvas: EditorCanvasDocument,
@@ -166,5 +166,81 @@ describe('computeVariableVisibility', () => {
     expect(afterTokens).not.toContain('${body_task.output.out}');
     expect(afterTokens).not.toContain('${loop_it.output.loopItem}');
     expect(afterTokens).toContain('${loop_it.output.results}');
+  });
+
+  it('多 Agent 循环支持本轮顺序引用、跨轮循环变量、体内退出条件可见与映射输出透出', () => {
+    const canvas: EditorCanvasDocument = {
+      nodes: [
+        { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 0 } },
+        { id: 'loop_1', kind: 'loop', label: '计算与审核循环', position: { x: 100, y: 0 } },
+        { id: 'calc_agent', kind: 'agent', label: '计算 Agent', position: { x: 180, y: 0 }, parentId: 'loop_1' },
+        { id: 'review_agent', kind: 'agent', label: '审核 Agent', position: { x: 260, y: 0 }, parentId: 'loop_1' },
+        { id: 'after', kind: 'agent', label: '后续节点', position: { x: 360, y: 0 } },
+        { id: 'end', kind: 'end', label: '结束', position: { x: 460, y: 0 } },
+      ],
+      edges: [
+        { id: 'e1', source: 'start', target: 'loop_1' },
+        { id: 'e2', source: 'loop_1', target: 'calc_agent', sourceHandle: 'body' },
+        { id: 'e3', source: 'calc_agent', target: 'review_agent' },
+        { id: 'e4', source: 'review_agent', target: 'loop_1' },
+        { id: 'e5', source: 'loop_1', target: 'after', sourceHandle: 'next' },
+        { id: 'e6', source: 'after', target: 'end' },
+      ],
+    };
+    const business: WorkbenchBusinessConfig = {
+      nodes: {
+        start: startConfig,
+        loop_1: {
+          kind: 'loop',
+          mode: 'condition',
+          maxIterations: 3,
+          variables: [
+            { name: 'feedback', label: '审核意见', type: 'string', initialValue: '', updateValue: '${review_agent.output.feedback}' },
+          ],
+          outputMappings: [
+            { name: 'finalScore', label: '最终得分', type: 'number', value: '${calc_agent.output.score}' },
+          ],
+        },
+        calc_agent: {
+          kind: 'agent',
+          agentCode: 'calc',
+          instruction: 'calc',
+          outputSchema: [{ name: 'score', type: 'number' }],
+        },
+        review_agent: {
+          kind: 'agent',
+          agentCode: 'review',
+          instruction: 'review',
+          outputSchema: [
+            { name: 'approved', type: 'boolean' },
+            { name: 'feedback', type: 'string' },
+          ],
+        },
+        after: { kind: 'agent', agentCode: 'after', instruction: 'after' },
+        end: { kind: 'end', outputs: [] },
+      },
+    };
+
+    const calcTokens = tokensFor(canvas, business, 'calc_agent');
+    expect(calcTokens).toContain('${loop_1.vars.feedback}');
+    expect(calcTokens).toContain('${workflow.input.amount}');
+    expect(calcTokens).not.toContain('${review_agent.output.approved}');
+
+    const reviewTokens = tokensFor(canvas, business, 'review_agent');
+    expect(reviewTokens).toContain('${calc_agent.output.score}');
+    expect(reviewTokens).toContain('${loop_1.vars.feedback}');
+
+    const loopBodyTokens = getLoopBodyVariables(canvas, business, 'loop_1').map((v) => v.token);
+    expect(loopBodyTokens).toContain('${calc_agent.output.score}');
+    expect(loopBodyTokens).toContain('${review_agent.output.approved}');
+    expect(loopBodyTokens).toContain('${review_agent.output.feedback}');
+    expect(loopBodyTokens).toContain('${loop_1.vars.feedback}');
+    expect(loopBodyTokens).toContain('${workflow.input.amount}');
+
+    const afterTokens = tokensFor(canvas, business, 'after');
+    expect(afterTokens).toContain('${loop_1.output.finalScore}');
+    expect(afterTokens).not.toContain('${loop_1.vars.feedback}');
+    expect(afterTokens).not.toContain('${calc_agent.output.score}');
+    expect(afterTokens).not.toContain('${review_agent.output.approved}');
   });
 });

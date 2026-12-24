@@ -38,12 +38,19 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
   private readonly workerId = `workbench-worker-${process.pid}`;
   private running = false;
   private loopPromises: Promise<void>[] = [];
+  private readonly inFlight = new Set<Promise<void>>();
+  private readonly runSessions = new Map<string, { sessionId: string; updatedAt: number }>();
 
   constructor(
     private readonly conductor: ConductorAdapter,
     @Inject(WORKBENCH_PORT) private readonly workbench: WorkbenchPort,
     private readonly config: ConfigService,
   ) {}
+
+  private get concurrencyPerType(): number {
+    const raw = Number(this.config.get<string>('WORKER_CONCURRENCY') ?? '8');
+    return Number.isInteger(raw) && raw >= 1 ? Math.min(raw, 64) : 8;
+  }
 
   onApplicationBootstrap(): void {
     const enabled = (this.config.get<string>('WORKER_ENABLED') ?? 'true') !== 'false';
@@ -55,24 +62,58 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
     const taskTypes = [WORKBENCH_AGENT_TASK_NAME, WORKBENCH_SUPERVISOR_TASK_NAME];
     this.loopPromises = taskTypes.map((taskType) => this.pollLoop(taskType));
     this.logger.log(
-      `Conductor Worker 已启动 workerId=${this.workerId} taskTypes=${taskTypes.join(',')}`,
+      `Conductor Worker 已启动 workerId=${this.workerId} concurrency=${this.concurrencyPerType} taskTypes=${taskTypes.join(',')}`,
     );
   }
 
   async onApplicationShutdown(): Promise<void> {
     this.running = false;
     await Promise.allSettled(this.loopPromises);
+    if (this.inFlight.size > 0) {
+      this.logger.log(`等待 ${this.inFlight.size} 个进行中的 Worker 任务完成...`);
+      await Promise.allSettled(Array.from(this.inFlight));
+    }
   }
 
   private async pollLoop(taskType: string): Promise<void> {
+    const maxConcurrency = this.concurrencyPerType;
+    let activeCount = 0;
+    let idleDelayMs = 150;
+
     while (this.running) {
       try {
-        const task = await this.conductor.pollTask(taskType, this.workerId);
-        if (!task) {
-          await sleep(300);
+        const available = maxConcurrency - activeCount;
+        if (available <= 0) {
+          await sleep(50);
           continue;
         }
-        await this.handleTask(task, taskType);
+        const tasks = await this.conductor.pollTasksBatch(
+          taskType,
+          this.workerId,
+          available,
+        );
+        if (tasks.length === 0) {
+          await sleep(idleDelayMs);
+          idleDelayMs = Math.min(idleDelayMs * 2, 1000);
+          continue;
+        }
+        idleDelayMs = 150;
+        for (const task of tasks) {
+          activeCount += 1;
+          const job = this.handleTask(task, taskType)
+            .catch((error) => {
+              this.logger.error(
+                `Worker[${taskType}] 任务未捕获异常 taskId=${task.taskId}: ${
+                  error instanceof Error ? error.message : String(error)
+                }`,
+              );
+            })
+            .finally(() => {
+              activeCount -= 1;
+              this.inFlight.delete(job);
+            });
+          this.inFlight.add(job);
+        }
       } catch (error) {
         this.logger.error(
           `Worker[${taskType}] 轮询或处理异常: ${
@@ -109,16 +150,29 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         !Array.isArray(inputData.inputs)
           ? (inputData.inputs as Record<string, unknown>)
           : undefined;
+      const session: 'isolated' | 'run' =
+        inputData.session === 'run' ? 'run' : 'isolated';
+      const existingSessionId =
+        session === 'run'
+          ? this.runSessions.get(task.workflowInstanceId)?.sessionId
+          : undefined;
+      const idempotencyKey = `${task.workflowInstanceId}:${task.referenceTaskName ?? task.taskId}:${task.iteration ?? 0}`;
 
       this.logger.log(
-        `开始执行任务 ref=${task.referenceTaskName ?? '-'} taskId=${task.taskId} agentCode=${agentCode}`,
+        `开始执行任务 ref=${task.referenceTaskName ?? '-'} taskId=${task.taskId} agentCode=${agentCode} session=${session}`,
       );
-      const outputData = await this.executeAgentOnce({
+      const { outputData, sessionId } = await this.executeAgentOnce({
         agentCode,
         instruction,
         inputs,
         outputSchema,
+        session,
+        sessionId: existingSessionId,
+        idempotencyKey,
       });
+      if (session === 'run' && sessionId) {
+        this.rememberRunSession(task.workflowInstanceId, sessionId);
+      }
       await this.conductor.updateTask({
         workflowInstanceId: task.workflowInstanceId,
         taskId: task.taskId,
@@ -198,7 +252,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         this.logger.log(
           `Supervisor step=${step}/${maxSteps} ref=${task.referenceTaskName ?? '-'} taskId=${task.taskId} agentCode=${agentCode}`,
         );
-        const stepOutput = await this.executeAgentOnce({
+        const { outputData: stepOutput } = await this.executeAgentOnce({
           agentCode,
           instruction,
           inputs: {
@@ -209,6 +263,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
           },
           // 仅最后一步强制 outputSchema；若提前 done 则下方兜底校验
           outputSchema: isLast ? outputSchema : undefined,
+          idempotencyKey: `${task.workflowInstanceId}:${task.referenceTaskName ?? task.taskId}:step:${step}`,
         });
         history.push({ step, agentCode, output: stepOutput });
         lastOutput = stepOutput;
@@ -268,17 +323,33 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
     return parsed.data;
   }
 
+  private rememberRunSession(workflowInstanceId: string, sessionId: string): void {
+    const now = Date.now();
+    for (const [key, entry] of this.runSessions.entries()) {
+      if (now - entry.updatedAt > 60 * 60 * 1000) {
+        this.runSessions.delete(key);
+      }
+    }
+    this.runSessions.set(workflowInstanceId, { sessionId, updatedAt: now });
+  }
+
   private async executeAgentOnce(params: {
     agentCode: string;
     instruction: string;
     inputs?: Record<string, unknown>;
     outputSchema?: SchemaField[];
-  }): Promise<Record<string, JsonValue>> {
+    session?: 'isolated' | 'run';
+    sessionId?: string;
+    idempotencyKey?: string;
+  }): Promise<{ outputData: Record<string, JsonValue>; sessionId?: string }> {
     const handle = await this.workbench.executeAgent({
       agentId: params.agentCode,
       instruction: params.instruction,
       input: params.inputs,
       outputSchema: params.outputSchema,
+      session: params.session,
+      sessionId: params.sessionId,
+      idempotencyKey: params.idempotencyKey,
     });
     const result = await this.waitForExecution(handle.executionId);
     if (result.status !== 'succeeded') {
@@ -300,12 +371,14 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         );
       }
     }
-    return outputData;
+    return { outputData, sessionId: handle.sessionId };
   }
 
   private async waitForExecution(executionId: string): Promise<AgentExecutionResult> {
     const timeoutMs = this.getTaskTimeoutMs();
     const deadline = Date.now() + timeoutMs;
+    const delays = [150, 250, 400, 700, 1000];
+    let attempt = 0;
     while (true) {
       const result = await this.workbench.getExecution(executionId);
       if (result.status !== 'pending' && result.status !== 'running') {
@@ -314,7 +387,9 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
       if (Date.now() > deadline) {
         throw new Error(`Agent 执行在 ${timeoutMs}ms 内未返回终态 (executionId=${executionId})`);
       }
-      await sleep(300);
+      const delay = delays[Math.min(attempt, delays.length - 1)];
+      attempt += 1;
+      await sleep(delay);
     }
   }
 

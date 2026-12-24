@@ -1,7 +1,11 @@
-import { Check, ChevronsUpDown, Plus } from 'lucide-react'
+import { Check, ChevronsUpDown, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import type {
   BusinessNodeConfig,
+  ConditionRule,
+  JsonValue,
+  LoopOutputMapping,
+  LoopVariableConfig,
   VisibleVariable,
 } from '@workbench-workflow/contracts'
 import {
@@ -20,7 +24,12 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import {
   Popover,
@@ -43,39 +52,80 @@ import {
   formatVariableType,
 } from '../components/variable-picker'
 import {
-  buildSimpleLoopExpression,
-  conductorPathToToken,
-  parseSimpleLoopExpression,
-  tokenToConductorPath,
-  type SimpleLoopOperator,
-} from '../lib/loop-condition'
-import {
+  useLoopBodyVariables,
   useVisibleVariables,
   useWorkflowEditorStore,
 } from '../store/workflow-editor-store'
+import {
+  variableToValueExpr,
+  VisualRuleEditor,
+} from './condition-branches-editor'
 
 type LoopConfig = Extract<BusinessNodeConfig, { kind: 'loop' }>
 
-const LOOP_OPERATORS: Array<{ value: SimpleLoopOperator; label: string }> = [
-  { value: 'eq', label: '等于' },
-  { value: 'neq', label: '不等于' },
-  { value: 'gt', label: '大于' },
-  { value: 'gte', label: '大于等于' },
-  { value: 'lt', label: '小于' },
-  { value: 'lte', label: '小于等于' },
+const FIELD_TYPES: Array<{
+  value: LoopVariableConfig['type']
+  label: string
+}> = [
+  { value: 'string', label: '文本' },
+  { value: 'number', label: '数字' },
+  { value: 'boolean', label: '是/否' },
+  { value: 'object', label: '对象' },
+  { value: 'array', label: '列表' },
 ]
+
+function literalToText(value: JsonValue): string {
+  if (typeof value === 'string') return value
+  return JSON.stringify(value) ?? ''
+}
+
+function parseInitialValueInput(
+  text: string,
+  type: LoopVariableConfig['type']
+): JsonValue {
+  const trimmed = text.trim()
+  if (trimmed.startsWith('${') && trimmed.endsWith('}')) {
+    return trimmed
+  }
+  if (trimmed === '') {
+    if (type === 'number') return 0
+    if (type === 'boolean') return false
+    if (type === 'array') return []
+    if (type === 'object') return {}
+    return ''
+  }
+  if (type === 'number') {
+    const num = Number(trimmed)
+    return Number.isFinite(num) ? num : text
+  }
+  if (type === 'boolean') {
+    if (trimmed === 'true') return true
+    if (trimmed === 'false') return false
+    return text
+  }
+  if (type === 'object' || type === 'array') {
+    try {
+      return JSON.parse(trimmed) as JsonValue
+    } catch {
+      return text
+    }
+  }
+  return text
+}
 
 function LoopVariablePicker({
   valueToken,
   variables,
   preferArrays = false,
   placeholder,
+  emptyText,
   onSelect,
 }: {
   valueToken: string
   variables: VisibleVariable[]
   preferArrays?: boolean
   placeholder: string
+  emptyText?: string
   onSelect: (variable: VisibleVariable) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -113,10 +163,12 @@ function LoopVariablePicker({
       </PopoverTrigger>
       <PopoverContent align='start' className='w-72 p-0'>
         <Command>
-          <CommandInput className='h-8 text-xs' placeholder='搜索上游字段…' />
+          <CommandInput className='h-8 text-xs' placeholder='搜索可用字段…' />
           <CommandList>
             <CommandEmpty className='py-4 text-center text-xs text-muted-foreground'>
-              {variables.length === 0 ? '暂无上游字段' : '未找到匹配字段'}
+              {variables.length === 0
+                ? (emptyText ?? '暂无可用字段')
+                : '未找到匹配字段'}
             </CommandEmpty>
             <CommandGroup>
               {sortedVariables.map((variable) => (
@@ -126,7 +178,7 @@ function LoopVariablePicker({
                     onSelect(variable)
                     setOpen(false)
                   }}
-                  value={`${formatVariableLabel(variable)} ${variable.path}`}
+                  value={`${formatVariableLabel(variable)} ${variable.path.join('.')}`}
                 >
                   <Check
                     className={cn(
@@ -160,11 +212,12 @@ function LoopVariablePicker({
 }
 
 /**
- * 循环节点配置：
- * - 模式切换（逐项遍历列表 / 按条件重复）
- * - 列表模式提供数组优先变量选择器与循环内变量提示
- * - 条件模式提供轻量单规则构建器，复杂 JS 表达式收入折叠的高级设置
- * - 最大循环次数使用极简数字输入，不用 Slider
+ * 循环节点配置（面向业务人员的多 Agent 闭环迭代编排）：
+ * - 循环方式（按条件重复 / 逐项遍历列表）
+ * - 条件模式下直接用自然语言规则构建器设置「退出条件」，可直接选取循环体内部 Agent 的结构化输出
+ * - 支持可视化配置跨轮传递变量（初始值 + 每轮更新来源）、最大轮次与达上限策略（默认终止并标记失败）
+ * - 支持循环输出映射，将最后一轮有效结果输出给下游节点
+ * - 底层 JS 表达式与原始输出结构收入折叠「高级设置」
  */
 export function LoopNodeEditor({
   nodeId,
@@ -180,43 +233,140 @@ export function LoopNodeEditor({
     addNodeToLoop,
     focusNode,
   } = useWorkflowEditorStore()
-  const variables = useVisibleVariables(nodeId)
+  const upstreamVariables = useVisibleVariables(nodeId)
+  const loopBodyVariables = useLoopBodyVariables(nodeId)
 
   const childNodes = canvas.nodes.filter((node) => node.parentId === nodeId)
-  const parsedRule = parseSimpleLoopExpression(config.condition ?? '')
-  const hasCustomExpression =
+  const loopVars = config.variables ?? []
+  const outputMappings = config.outputMappings ?? []
+  const onMaxExceeded = config.onMaxIterationsExceeded ?? 'fail'
+
+  const exitCandidateVars =
+    loopBodyVariables.length > 0 ? loopBodyVariables : upstreamVariables
+
+  const hasLegacyCondition =
     config.mode === 'condition' &&
-    (config.condition ?? '').trim().length > 0 &&
-    parsedRule === null
+    !config.exitCondition &&
+    (config.condition ?? '').trim().length > 0
 
-  const currentLeftToken = parsedRule
-    ? conductorPathToToken(parsedRule.lhsPath)
-    : ''
-
-  const updateSimpleRule = (patch: {
-    lhsPath?: string
-    operator?: SimpleLoopOperator
-    value?: string
-  }) => {
-    const base = parsedRule ?? {
-      lhsPath: '',
-      operator: 'eq' as SimpleLoopOperator,
-      value: '',
+  const initExitCondition = () => {
+    const preferredVar =
+      loopBodyVariables.find(
+        (v) =>
+          v.type === 'boolean' ||
+          v.path.includes('approved') ||
+          v.path.includes('passed')
+      ) ?? exitCandidateVars[0]
+    const nextRule: ConditionRule = {
+      combinator: 'all',
+      conditions: [
+        {
+          left: preferredVar
+            ? variableToValueExpr(preferredVar)
+            : { kind: 'literal', value: '' },
+          operator: 'eq',
+          right: {
+            kind: 'literal',
+            value: preferredVar?.type === 'boolean' ? true : '',
+          },
+        },
+      ],
     }
-    const nextLhsPath = patch.lhsPath ?? base.lhsPath
-    const nextOperator = patch.operator ?? base.operator
-    const nextValue = patch.value ?? base.value
-    if (!nextLhsPath) return
-    const expression = buildSimpleLoopExpression({
-      lhsPath: nextLhsPath,
-      operator: nextOperator,
-      value: nextValue,
+    updateNodeConfig(nodeId, {
+      ...config,
+      exitCondition: nextRule,
+      condition: undefined,
     })
-    updateNodeConfig(nodeId, { ...config, condition: expression })
+  }
+
+  const addLoopVariable = () => {
+    const names = new Set(loopVars.map((item) => item.name))
+    let idx = loopVars.length + 1
+    let name = `var_${idx}`
+    while (names.has(name)) {
+      idx += 1
+      name = `var_${idx}`
+    }
+    const nextVar: LoopVariableConfig = {
+      name,
+      label: `跨轮变量 ${idx}`,
+      type: 'string',
+      initialValue: '',
+      updateValue: '',
+    }
+    updateNodeConfig(nodeId, {
+      ...config,
+      variables: [...loopVars, nextVar],
+    })
+  }
+
+  const updateLoopVariable = (
+    index: number,
+    patch: Partial<LoopVariableConfig>
+  ) => {
+    updateNodeConfig(nodeId, {
+      ...config,
+      variables: loopVars.map((item, idx) =>
+        idx === index ? { ...item, ...patch } : item
+      ),
+    })
+  }
+
+  const removeLoopVariable = (index: number) => {
+    updateNodeConfig(nodeId, {
+      ...config,
+      variables: loopVars.filter((_, idx) => idx !== index),
+    })
+  }
+
+  const addOutputMapping = () => {
+    const names = new Set(outputMappings.map((item) => item.name))
+    let idx = outputMappings.length + 1
+    let name = `output_${idx}`
+    while (names.has(name)) {
+      idx += 1
+      name = `output_${idx}`
+    }
+    const firstInner = loopBodyVariables[0]
+    const nextMapping: LoopOutputMapping = {
+      name,
+      label: firstInner?.description || `循环输出 ${idx}`,
+      type:
+        firstInner &&
+        ['string', 'number', 'boolean', 'object', 'array'].includes(
+          firstInner.type
+        )
+          ? (firstInner.type as LoopOutputMapping['type'])
+          : 'string',
+      value: firstInner?.token ?? '',
+    }
+    updateNodeConfig(nodeId, {
+      ...config,
+      outputMappings: [...outputMappings, nextMapping],
+    })
+  }
+
+  const updateOutputMapping = (
+    index: number,
+    patch: Partial<LoopOutputMapping>
+  ) => {
+    updateNodeConfig(nodeId, {
+      ...config,
+      outputMappings: outputMappings.map((item, idx) =>
+        idx === index ? { ...item, ...patch } : item
+      ),
+    })
+  }
+
+  const removeOutputMapping = (index: number) => {
+    updateNodeConfig(nodeId, {
+      ...config,
+      outputMappings: outputMappings.filter((_, idx) => idx !== index),
+    })
   }
 
   return (
-    <div className='flex flex-col gap-4' data-testid='loop-node-editor'>
+    <div className='flex flex-col gap-5' data-testid='loop-node-editor'>
       <FieldGroup className='gap-4'>
         <Field className='gap-1.5'>
           <FieldLabel className='text-xs'>循环方式</FieldLabel>
@@ -232,11 +382,11 @@ export function LoopNodeEditor({
             value={config.mode}
             variant='outline'
           >
-            <ToggleGroupItem className='text-xs' value='collection'>
-              逐项遍历列表
-            </ToggleGroupItem>
             <ToggleGroupItem className='text-xs' value='condition'>
               按条件重复
+            </ToggleGroupItem>
+            <ToggleGroupItem className='text-xs' value='collection'>
+              逐项遍历列表
             </ToggleGroupItem>
           </ToggleGroup>
         </Field>
@@ -248,6 +398,7 @@ export function LoopNodeEditor({
               <span className='text-destructive'>*</span>
             </FieldLabel>
             <LoopVariablePicker
+              emptyText='请先连接上游步骤或配置启动列表参数'
               onSelect={(variable) =>
                 updateNodeConfig(nodeId, {
                   ...config,
@@ -257,95 +408,119 @@ export function LoopNodeEditor({
               placeholder='选择上游列表字段'
               preferArrays
               valueToken={config.collection ?? ''}
-              variables={variables}
+              variables={upstreamVariables}
             />
             <FieldDescription className='text-[11px]'>
               循环体内部可通过 @ 直接引用「当前项」与「当前序号」。
             </FieldDescription>
           </Field>
         ) : (
-          <Field className='gap-1.5'>
-            <FieldLabel className='text-xs'>继续循环条件</FieldLabel>
-            {hasCustomExpression ? (
-              <p className='rounded-md border bg-muted/25 px-2.5 py-2 text-xs text-muted-foreground'>
-                当前使用自定义循环表达式，可在下方「高级设置」中编辑。
-              </p>
-            ) : (
-              <div className='flex flex-col gap-1.5 rounded-md border bg-muted/20 p-2'>
-                <LoopVariablePicker
-                  onSelect={(variable) => {
-                    const path = tokenToConductorPath(variable.token)
-                    if (path) {
-                      updateSimpleRule({ lhsPath: path })
-                    }
-                  }}
-                  placeholder='选择判断字段'
-                  valueToken={currentLeftToken}
-                  variables={variables}
-                />
-                <div className='flex items-center gap-1.5'>
-                  <Select
-                    onValueChange={(value) =>
-                      updateSimpleRule({
-                        operator: value as SimpleLoopOperator,
-                      })
-                    }
-                    value={parsedRule?.operator ?? 'eq'}
-                  >
-                    <SelectTrigger
-                      aria-label='循环条件比较方式'
-                      className='h-8 w-[104px] shrink-0 text-xs'
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {LOOP_OPERATORS.map((op) => (
-                        <SelectItem key={op.value} value={op.value}>
-                          {op.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Input
-                    aria-label='循环条件对比值'
-                    className='h-8 min-w-0 flex-1 text-xs'
-                    onChange={(event) =>
-                      updateSimpleRule({ value: event.target.value })
-                    }
-                    placeholder='对比值（如 true 或 10）'
-                    value={parsedRule?.value ?? ''}
-                  />
-                </div>
+          <Field className='gap-1.5' data-testid='loop-exit-condition-section'>
+            <div className='flex items-center justify-between gap-2'>
+              <FieldLabel className='text-xs'>
+                满足以下条件时退出循环
+              </FieldLabel>
+              {!config.exitCondition && (
+                <Button
+                  className='h-7 px-2 text-xs'
+                  data-testid='loop-init-exit-condition'
+                  onClick={initExitCondition}
+                  size='sm'
+                  type='button'
+                  variant='outline'
+                >
+                  <Plus className='size-3.5' />
+                  设置退出条件
+                </Button>
+              )}
+            </div>
+
+            {config.exitCondition ? (
+              <VisualRuleEditor
+                onChange={(exitCondition) =>
+                  updateNodeConfig(nodeId, {
+                    ...config,
+                    exitCondition,
+                  })
+                }
+                placeholder='选择循环内步骤的输出字段'
+                rule={config.exitCondition}
+                variables={exitCandidateVars}
+              />
+            ) : hasLegacyCondition ? (
+              <div className='flex flex-col gap-2 rounded-md border bg-muted/25 px-2.5 py-2 text-xs text-muted-foreground'>
+                <span>
+                  当前使用高级自定义表达式控制循环，可在下方「高级设置」查看，或点击右上角切换为可视化退出条件。
+                </span>
               </div>
+            ) : (
+              <p className='rounded-md border border-dashed px-2.5 py-2 text-xs text-muted-foreground'>
+                尚未设置退出条件。例如选择「合规审核 · 是否通过 等于 true」，审核通过后自动退出循环进入下游步骤。
+              </p>
             )}
           </Field>
         )}
 
-        <Field className='gap-1.5'>
-          <FieldLabel className='text-xs' htmlFor='loop-max-iterations'>
-            最大循环次数
-          </FieldLabel>
-          <Input
-            className='h-8 tabular-nums'
-            id='loop-max-iterations'
-            max={1000}
-            min={1}
-            onChange={(event) => {
-              const parsed = Number(event.target.value)
-              if (Number.isFinite(parsed) && parsed >= 1) {
-                updateNodeConfig(nodeId, {
-                  ...config,
-                  maxIterations: Math.min(1000, Math.floor(parsed)),
-                })
-              }
-            }}
-            type='number'
-            value={config.maxIterations}
-          />
-          <FieldDescription className='text-[11px]'>
-            达到上限后自动停止循环，防止无限执行。
-          </FieldDescription>
-        </Field>
+        <div className='grid grid-cols-2 gap-2.5'>
+          <Field className='gap-1.5'>
+            <FieldLabel className='text-xs' htmlFor='loop-max-iterations'>
+              最大循环次数
+            </FieldLabel>
+            <Input
+              className='h-8 tabular-nums'
+              id='loop-max-iterations'
+              max={1000}
+              min={1}
+              onChange={(event) => {
+                const parsed = Number(event.target.value)
+                if (Number.isFinite(parsed) && parsed >= 1) {
+                  updateNodeConfig(nodeId, {
+                    ...config,
+                    maxIterations: Math.min(1000, Math.floor(parsed)),
+                  })
+                }
+              }}
+              type='number'
+              value={config.maxIterations}
+            />
+          </Field>
+
+          {config.mode === 'condition' && (
+            <Field className='gap-1.5'>
+              <FieldLabel className='text-xs'>达到上限仍未通过时</FieldLabel>
+              <Select
+                onValueChange={(value) => {
+                  if (value === 'fail' || value === 'continue') {
+                    updateNodeConfig(nodeId, {
+                      ...config,
+                      onMaxIterationsExceeded: value,
+                    })
+                  }
+                }}
+                value={onMaxExceeded}
+              >
+                <SelectTrigger
+                  aria-label='达到上限仍未通过策略'
+                  className='h-8 text-xs'
+                  data-testid='loop-max-exceeded-select'
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='fail'>终止并标记失败</SelectItem>
+                  <SelectItem value='continue'>继续执行下游</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+          )}
+        </div>
+        {config.mode === 'condition' && (
+          <p className='-mt-2.5 text-[11px] leading-relaxed text-muted-foreground'>
+            {onMaxExceeded === 'fail'
+              ? '安全默认：达到最大轮次仍未满足退出条件时，直接终止流程并标记失败，避免未通过审核的结果进入下游审批。'
+              : '已设为放行：达到最大轮次后将携带最后一轮结果继续执行后续步骤。'}
+          </p>
+        )}
       </FieldGroup>
 
       {/* 循环体步骤摘要与快速添加 */}
@@ -378,7 +553,7 @@ export function LoopNodeEditor({
                 onClick={() => focusNode(child.id)}
                 type='button'
               >
-                <span className='truncate'>
+                <span className='truncate tabular-nums'>
                   {index + 1}. {child.label}
                 </span>
               </button>
@@ -387,8 +562,293 @@ export function LoopNodeEditor({
         )}
       </div>
 
-      {/* 仅在确实有高级选项时展示折叠区 */}
-      <Accordion type='multiple'>
+      {/* 跨轮传递变量 */}
+      <div
+        className='flex flex-col gap-2 border-t pt-4'
+        data-testid='loop-variables-section'
+      >
+        <div className='flex items-center justify-between gap-2'>
+          <div className='flex flex-col gap-0.5'>
+            <span className='text-xs font-medium'>
+              跨轮传递变量
+              {loopVars.length > 0 ? `（${loopVars.length}）` : ''}
+            </span>
+            <span className='text-[11px] text-muted-foreground'>
+              每轮结束后自动更新，供下一轮 Agent 引用（如上轮结果、审核意见）。
+            </span>
+          </div>
+          <Button
+            className='h-7 shrink-0 px-2 text-xs'
+            data-testid='loop-add-variable'
+            onClick={addLoopVariable}
+            size='sm'
+            type='button'
+            variant='outline'
+          >
+            <Plus className='size-3.5' />
+            添加变量
+          </Button>
+        </div>
+
+        {loopVars.length === 0 ? (
+          <p className='rounded-md border border-dashed px-2.5 py-2 text-xs text-muted-foreground'>
+            尚未配置跨轮变量。如需把上一轮计算结果与审核意见传给下一轮，点击右上角添加。
+          </p>
+        ) : (
+          <div className='flex flex-col gap-2.5'>
+            {loopVars.map((item, idx) => {
+              const initText =
+                item.initialValue !== undefined
+                  ? literalToText(item.initialValue)
+                  : ''
+              const initIsRef =
+                typeof item.initialValue === 'string' &&
+                item.initialValue.trim().startsWith('${')
+
+              return (
+                <div
+                  className='flex flex-col gap-2 rounded-md border bg-muted/15 p-2.5'
+                  data-testid={`loop-var-row-${idx}`}
+                  key={idx}
+                >
+                  <div className='flex items-center gap-1.5'>
+                    <Input
+                      aria-label='变量中文名称'
+                      className='h-7 min-w-0 flex-1 text-xs'
+                      onChange={(e) =>
+                        updateLoopVariable(idx, { label: e.target.value })
+                      }
+                      placeholder='展示名（如审核意见）'
+                      value={item.label ?? ''}
+                    />
+                    <Input
+                      aria-label='变量字段标识'
+                      className='h-7 w-28 shrink-0 font-mono text-xs'
+                      onChange={(e) =>
+                        updateLoopVariable(idx, {
+                          name: e.target.value.trim(),
+                        })
+                      }
+                      placeholder='字段标识'
+                      value={item.name}
+                    />
+                    <Select
+                      onValueChange={(value) =>
+                        updateLoopVariable(idx, {
+                          type: value as LoopVariableConfig['type'],
+                        })
+                      }
+                      value={item.type}
+                    >
+                      <SelectTrigger className='h-7 w-[72px] shrink-0 px-2 text-xs'>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {FIELD_TYPES.map((t) => (
+                          <SelectItem key={t.value} value={t.value}>
+                            {t.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Button
+                      aria-label={`移除变量 ${item.label || item.name}`}
+                      className='size-7 shrink-0 text-muted-foreground hover:text-destructive'
+                      onClick={() => removeLoopVariable(idx)}
+                      size='icon'
+                      type='button'
+                      variant='ghost'
+                    >
+                      <Trash2 className='size-3.5' />
+                    </Button>
+                  </div>
+
+                  <div className='flex flex-col gap-1'>
+                    <div className='flex items-center justify-between gap-2'>
+                      <span className='text-[11px] text-muted-foreground'>
+                        第 1 轮初始值
+                      </span>
+                      <button
+                        className='text-[11px] text-primary hover:underline'
+                        onClick={() =>
+                          updateLoopVariable(idx, {
+                            initialValue: initIsRef
+                              ? ''
+                              : (upstreamVariables[0]?.token ?? ''),
+                          })
+                        }
+                        type='button'
+                      >
+                        {initIsRef ? '改为手填默认值' : '引用上游字段'}
+                      </button>
+                    </div>
+                    {initIsRef ? (
+                      <LoopVariablePicker
+                        emptyText='暂无上游字段'
+                        onSelect={(v) =>
+                          updateLoopVariable(idx, { initialValue: v.token })
+                        }
+                        placeholder='选择上游初始字段'
+                        valueToken={initText}
+                        variables={upstreamVariables}
+                      />
+                    ) : (
+                      <Input
+                        aria-label='变量初始值'
+                        className='h-8 text-xs'
+                        onChange={(e) =>
+                          updateLoopVariable(idx, {
+                            initialValue: parseInitialValueInput(
+                              e.target.value,
+                              item.type
+                            ),
+                          })
+                        }
+                        placeholder='留空或输入默认值（支持 ${...}）'
+                        value={initText}
+                      />
+                    )}
+                  </div>
+
+                  <div className='flex flex-col gap-1'>
+                    <span className='text-[11px] text-muted-foreground'>
+                      每轮结束后更新为
+                    </span>
+                    <LoopVariablePicker
+                      emptyText='请先在循环体内添加步骤并定义输出字段'
+                      onSelect={(v) =>
+                        updateLoopVariable(idx, { updateValue: v.token })
+                      }
+                      placeholder='选择循环体内部步骤的输出字段'
+                      valueToken={
+                        typeof item.updateValue === 'string'
+                          ? item.updateValue
+                          : ''
+                      }
+                      variables={loopBodyVariables}
+                    />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 循环输出映射 */}
+      <div
+        className='flex flex-col gap-2 border-t pt-4'
+        data-testid='loop-output-mappings-section'
+      >
+        <div className='flex items-center justify-between gap-2'>
+          <div className='flex flex-col gap-0.5'>
+            <span className='text-xs font-medium'>
+              循环输出映射
+              {outputMappings.length > 0 ? `（${outputMappings.length}）` : ''}
+            </span>
+            <span className='text-[11px] text-muted-foreground'>
+              退出循环时，将最后一轮有效结果输出给下游节点引用。
+            </span>
+          </div>
+          <Button
+            className='h-7 shrink-0 px-2 text-xs'
+            data-testid='loop-add-output-mapping'
+            onClick={addOutputMapping}
+            size='sm'
+            type='button'
+            variant='outline'
+          >
+            <Plus className='size-3.5' />
+            添加输出
+          </Button>
+        </div>
+
+        {outputMappings.length === 0 ? (
+          <p className='rounded-md border border-dashed px-2.5 py-2 text-xs text-muted-foreground'>
+            尚未映射循环输出。添加后，下游节点可直接通过 @ 引用最终通过审核的业务结果。
+          </p>
+        ) : (
+          <div className='flex flex-col gap-2'>
+            {outputMappings.map((mapping, idx) => (
+              <div
+                className='flex flex-col gap-1.5 rounded-md border bg-muted/15 p-2.5'
+                data-testid={`loop-output-row-${idx}`}
+                key={idx}
+              >
+                <div className='flex items-center gap-1.5'>
+                  <Input
+                    aria-label='输出中文名称'
+                    className='h-7 min-w-0 flex-1 text-xs'
+                    onChange={(e) =>
+                      updateOutputMapping(idx, { label: e.target.value })
+                    }
+                    placeholder='展示名（如最终报价）'
+                    value={mapping.label ?? ''}
+                  />
+                  <Input
+                    aria-label='输出字段标识'
+                    className='h-7 w-28 shrink-0 font-mono text-xs'
+                    onChange={(e) =>
+                      updateOutputMapping(idx, { name: e.target.value.trim() })
+                    }
+                    placeholder='字段标识'
+                    value={mapping.name}
+                  />
+                  <Select
+                    onValueChange={(value) =>
+                      updateOutputMapping(idx, {
+                        type: value as LoopOutputMapping['type'],
+                      })
+                    }
+                    value={mapping.type}
+                  >
+                    <SelectTrigger className='h-7 w-[72px] shrink-0 px-2 text-xs'>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {FIELD_TYPES.map((t) => (
+                        <SelectItem key={t.value} value={t.value}>
+                          {t.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    aria-label={`移除输出 ${mapping.label || mapping.name}`}
+                    className='size-7 shrink-0 text-muted-foreground hover:text-destructive'
+                    onClick={() => removeOutputMapping(idx)}
+                    size='icon'
+                    type='button'
+                    variant='ghost'
+                  >
+                    <Trash2 className='size-3.5' />
+                  </Button>
+                </div>
+
+                <LoopVariablePicker
+                  emptyText='请先在循环体内添加步骤并定义输出字段'
+                  onSelect={(v) =>
+                    updateOutputMapping(idx, {
+                      value: v.token,
+                      ...(mapping.name.startsWith('output_') && v.path.length > 0
+                        ? { name: v.path[v.path.length - 1] }
+                        : {}),
+                    })
+                  }
+                  placeholder='选择循环体内部步骤的输出字段'
+                  valueToken={
+                    typeof mapping.value === 'string' ? mapping.value : ''
+                  }
+                  variables={loopBodyVariables}
+                />
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 高级设置（仅用于兼容历史自定义表达式或额外声明输出字段） */}
+      <Accordion className='border-t pt-1' type='multiple'>
         <AccordionItem className='border-b-0' value='loop-advanced'>
           <AccordionTrigger className='py-2 text-xs font-medium'>
             高级设置
@@ -397,7 +857,7 @@ export function LoopNodeEditor({
             {config.mode === 'condition' && (
               <Field className='gap-1.5'>
                 <FieldLabel className='text-xs' htmlFor='loop-custom-expr'>
-                  自定义循环表达式
+                  自定义继续循环表达式（兼容历史配置）
                 </FieldLabel>
                 <Textarea
                   className='font-mono text-xs'
@@ -409,14 +869,14 @@ export function LoopNodeEditor({
                       condition: next.length > 0 ? next : undefined,
                     })
                   }}
-                  placeholder="$.node_1.status !== 'done'"
+                  placeholder='当已配置上方可视化退出条件时，此处无需填写'
                   rows={2}
                   value={config.condition ?? ''}
                 />
               </Field>
             )}
             <div className='flex flex-col gap-1.5'>
-              <span className='text-xs font-medium'>循环汇总输出字段</span>
+              <span className='text-xs font-medium'>补充输出结构声明</span>
               <SchemaBuilder
                 addLabel='添加输出字段'
                 onChange={(nextSchema) =>

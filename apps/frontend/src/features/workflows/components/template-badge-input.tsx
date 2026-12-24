@@ -45,7 +45,8 @@ function doesReferenceExist(token: string, nodes: EditorNode[]): boolean {
   if (
     parsed.kind === 'nodeOutput' ||
     parsed.kind === 'loopItem' ||
-    parsed.kind === 'loopIndex'
+    parsed.kind === 'loopIndex' ||
+    parsed.kind === 'loopVariable'
   ) {
     return nodes.some((node) => node.id === parsed.nodeId)
   }
@@ -64,6 +65,9 @@ function getDisplayTextForTemplate(token: string, nodes: EditorNode[]): string {
   }
   const node = nodes.find((item) => item.id === parsed.nodeId)
   const label = node?.data.label || parsed.nodeId || '未知节点'
+  if (parsed.kind === 'loopVariable') {
+    return `${label}.变量.${parsed.path.join('.')}`
+  }
   if (parsed.kind === 'loopItem') {
     return `${label}.当前元素${
       parsed.path.length > 0 ? `.${parsed.path.join('.')}` : ''
