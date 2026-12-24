@@ -19,9 +19,17 @@ import {
   type WorkbenchBusinessConfig,
   type WorkflowNodeKind,
 } from '@workbench-workflow/contracts'
+import {
+  DEFAULT_NODE_WIDTH,
+  LOOP_HEADER_HEIGHT,
+  LOOP_PADDING_X,
+  computeDagreLayout,
+} from '../lib/dagre-layout'
 import type { EditorEdge, EditorNode } from '../types'
 
 export type NodeRunStatus = 'running' | 'success' | 'error' | 'pending'
+
+export type PinnedSamplesMap = Record<string, Record<string, unknown>>
 
 export interface AgentConfigPatch {
   agentCode?: string
@@ -75,6 +83,7 @@ interface WorkflowEditorStoreValue {
   selectedEdgeIds: string[]
   hasMultipleSelections: boolean
   nodeRunStatuses: Record<string, NodeRunStatus>
+  pinnedSamples: PinnedSamplesMap
   dirty: boolean
   canUndo: boolean
   canRedo: boolean
@@ -92,6 +101,14 @@ interface WorkflowEditorStoreValue {
     kind: WorkflowNodeKind,
     position: { x: number; y: number }
   ) => void
+  addNodeAndConnect: (params: {
+    kind: WorkflowNodeKind
+    position: { x: number; y: number }
+    sourceNodeId: string
+    sourceHandle?: string
+  }) => void
+  insertNodeOnEdge: (edgeId: string, kind: WorkflowNodeKind) => void
+  addNodeToLoop: (loopId: string, kind: WorkflowNodeKind) => void
   deleteNode: (nodeId: string) => void
   deleteEdge: (edgeId: string) => void
   deleteSelected: () => void
@@ -107,6 +124,8 @@ interface WorkflowEditorStoreValue {
   updateNodeOutputSchema: (nodeId: string, schema: SchemaField[]) => void
   updateEndOutputs: (nodeId: string, outputs: EndOutputMapping[]) => void
   setNodeRunStatuses: (statuses: Record<string, NodeRunStatus>) => void
+  pinNodeSample: (nodeId: string, sample: Record<string, unknown>) => void
+  unpinNodeSample: (nodeId: string) => void
   markSaved: () => void
   undo: () => void
   redo: () => void
@@ -121,9 +140,54 @@ const WorkflowEditorContext = createContext<WorkflowEditorStoreValue | null>(
 )
 
 interface WorkflowEditorProviderProps {
+  workflowId?: string
   initialCanvas: EditorCanvasDocument
   initialBusiness: WorkbenchBusinessConfig
   children: ReactNode
+}
+
+const NODE_KIND_LABEL: Record<WorkflowNodeKind, string> = {
+  start: '开始',
+  agent: 'Agent',
+  condition: '条件',
+  parallel: '并行',
+  join: '汇聚',
+  loop: '循环',
+  supervisor: 'Supervisor',
+  human: '人工',
+  end: '结束',
+}
+
+function loadPinnedSamples(workflowId?: string): PinnedSamplesMap {
+  if (!workflowId || typeof window === 'undefined') return {}
+  try {
+    const raw = window.localStorage.getItem(
+      `workbench:pinned-samples:${workflowId}`
+    )
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as PinnedSamplesMap
+    }
+    return {}
+  } catch {
+    return {}
+  }
+}
+
+function savePinnedSamples(
+  workflowId: string | undefined,
+  samples: PinnedSamplesMap
+) {
+  if (!workflowId || typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(
+      `workbench:pinned-samples:${workflowId}`,
+      JSON.stringify(samples)
+    )
+  } catch {
+    // 忽略本地存储空间受限异常
+  }
 }
 
 function createDefaultBusinessConfig(
@@ -321,76 +385,13 @@ function insertClipboardNodes(
   }
 }
 
-/** 按无环层级从左到右布局；环路或无法拓扑排序的节点放到最后一层 */
-function computeAutoLayoutPositions(
-  canvas: EditorCanvasDocument
-): Map<string, { x: number; y: number }> {
-  const ids = new Set(canvas.nodes.map((node) => node.id))
-  const adjacency = new Map<string, string[]>()
-  const indegree = new Map<string, number>()
-  for (const node of canvas.nodes) {
-    adjacency.set(node.id, [])
-    indegree.set(node.id, 0)
-  }
-  for (const edge of canvas.edges) {
-    if (!ids.has(edge.source) || !ids.has(edge.target)) continue
-    adjacency.get(edge.source)?.push(edge.target)
-    indegree.set(edge.target, (indegree.get(edge.target) ?? 0) + 1)
-  }
-  const startId = canvas.nodes.find((node) => node.kind === 'start')?.id
-  const queue = canvas.nodes
-    .filter((node) => (indegree.get(node.id) ?? 0) === 0)
-    .map((node) => node.id)
-    .sort((a, b) => {
-      if (a === startId) return -1
-      if (b === startId) return 1
-      return 0
-    })
-  const level = new Map<string, number>()
-  const visited = new Set<string>()
-  let head = 0
-  while (head < queue.length) {
-    const current = queue[head]
-    head += 1
-    if (visited.has(current)) continue
-    visited.add(current)
-    const currentLevel = level.get(current) ?? 0
-    for (const next of adjacency.get(current) ?? []) {
-      level.set(next, Math.max(level.get(next) ?? 0, currentLevel + 1))
-      const nextIndegree = (indegree.get(next) ?? 0) - 1
-      indegree.set(next, nextIndegree)
-      if (nextIndegree === 0) queue.push(next)
-    }
-  }
-  const maxLevel = Math.max(0, ...Array.from(level.values()))
-  for (const node of canvas.nodes) {
-    if (!visited.has(node.id)) level.set(node.id, maxLevel + 1)
-  }
-  const grouped = new Map<number, string[]>()
-  for (const node of canvas.nodes) {
-    const nodeLevel = level.get(node.id) ?? 0
-    const list = grouped.get(nodeLevel) ?? []
-    list.push(node.id)
-    grouped.set(nodeLevel, list)
-  }
-  const positions = new Map<string, { x: number; y: number }>()
-  for (const [nodeLevel, nodeIds] of grouped) {
-    nodeIds.forEach((nodeId, index) => {
-      positions.set(nodeId, {
-        x: nodeLevel * 280,
-        y: (index - (nodeIds.length - 1) / 2) * 130 + 200,
-      })
-    })
-  }
-  return positions
-}
-
 /**
  * 工作流编辑器状态：唯一状态源为画布数据 + 业务配置。
  * 可见变量由 contracts 的控制结构数据流分析实时计算；
  * 历史记录（撤销/重做）保存整份草稿快照，不额外维护竞争状态。
  */
 export function WorkflowEditorProvider({
+  workflowId,
   initialCanvas,
   initialBusiness,
   children,
@@ -406,6 +407,33 @@ export function WorkflowEditorProvider({
     focusRequest: null,
     fitViewNonce: 0,
   }))
+  const [pinnedSamples, setPinnedSamples] = useState<PinnedSamplesMap>(() =>
+    loadPinnedSamples(workflowId)
+  )
+
+  const pinNodeSample = useCallback(
+    (nodeId: string, sample: Record<string, unknown>) => {
+      setPinnedSamples((prev) => {
+        const next = { ...prev, [nodeId]: sample }
+        savePinnedSamples(workflowId, next)
+        return next
+      })
+    },
+    [workflowId]
+  )
+
+  const unpinNodeSample = useCallback(
+    (nodeId: string) => {
+      setPinnedSamples((prev) => {
+        if (!(nodeId in prev)) return prev
+        const next = { ...prev }
+        delete next[nodeId]
+        savePinnedSamples(workflowId, next)
+        return next
+      })
+    },
+    [workflowId]
+  )
 
   const clipboardRef = useRef<NodeClipboard | null>(null)
   const pasteCountRef = useRef(0)
@@ -511,13 +539,26 @@ export function WorkflowEditorProvider({
         ) {
           return null
         }
+        const dx = position.x - node.position.x
+        const dy = position.y - node.position.y
+        const isLoop = node.kind === 'loop'
         return {
           ...draft,
           canvas: {
             ...draft.canvas,
-            nodes: draft.canvas.nodes.map((item) =>
-              item.id === nodeId ? { ...item, position } : item
-            ),
+            nodes: draft.canvas.nodes.map((item) => {
+              if (item.id === nodeId) return { ...item, position }
+              if (isLoop && item.parentId === nodeId) {
+                return {
+                  ...item,
+                  position: {
+                    x: Math.round(item.position.x + dx),
+                    y: Math.round(item.position.y + dy),
+                  },
+                }
+              }
+              return item
+            }),
           },
         }
       })
@@ -537,17 +578,6 @@ export function WorkflowEditorProvider({
         }
         const existingIds = new Set(draft.canvas.nodes.map((node) => node.id))
         const id = generateNodeId(kind, existingIds)
-        const kindLabel: Record<WorkflowNodeKind, string> = {
-          start: '开始',
-          agent: 'Agent',
-          condition: '条件',
-          parallel: '并行',
-          join: '汇聚',
-          loop: '循环',
-          supervisor: 'Supervisor',
-          human: '人工',
-          end: '结束',
-        }
         const nextDraft: WorkflowDraftData = {
           canvas: {
             ...draft.canvas,
@@ -556,7 +586,7 @@ export function WorkflowEditorProvider({
               {
                 id,
                 kind,
-                label: `${kindLabel[kind]} ${draft.canvas.nodes.length + 1}`,
+                label: `${NODE_KIND_LABEL[kind]} ${draft.canvas.nodes.length + 1}`,
                 position,
               },
             ],
@@ -575,6 +605,280 @@ export function WorkflowEditorProvider({
           future: [],
           dirty: true,
           selectedNodeIds: [id],
+          selectedEdgeIds: [],
+        }
+      })
+    },
+    []
+  )
+
+  const addNodeAndConnect = useCallback(
+    (params: {
+      kind: WorkflowNodeKind
+      position: { x: number; y: number }
+      sourceNodeId: string
+      sourceHandle?: string
+    }) => {
+      setState((prev) => {
+        const draft = prev.draft
+        const sourceNode = draft.canvas.nodes.find(
+          (node) => node.id === params.sourceNodeId
+        )
+        if (!sourceNode) return prev
+        if (
+          (params.kind === 'start' || params.kind === 'end') &&
+          draft.canvas.nodes.some((node) => node.kind === params.kind)
+        ) {
+          return prev
+        }
+        const existingNodeIds = new Set(draft.canvas.nodes.map((n) => n.id))
+        const existingEdgeIds = new Set(draft.canvas.edges.map((e) => e.id))
+        const id = generateNodeId(params.kind, existingNodeIds)
+        const normalizedHandle = params.sourceHandle || undefined
+
+        let parentId: string | undefined
+        if (sourceNode.kind === 'loop' && normalizedHandle === 'body') {
+          parentId = sourceNode.id
+        } else if (
+          sourceNode.parentId &&
+          params.kind !== 'start' &&
+          params.kind !== 'end'
+        ) {
+          parentId = sourceNode.parentId
+        }
+
+        const newNode = {
+          id,
+          kind: params.kind,
+          label: `${NODE_KIND_LABEL[params.kind]} ${draft.canvas.nodes.length + 1}`,
+          position: {
+            x: Math.round(params.position.x),
+            y: Math.round(params.position.y),
+          },
+          ...(parentId ? { parentId } : {}),
+        }
+        const newEdge = {
+          id: generateEdgeId(params.sourceNodeId, id, existingEdgeIds),
+          source: params.sourceNodeId,
+          target: id,
+          ...(normalizedHandle ? { sourceHandle: normalizedHandle } : {}),
+        }
+
+        const nextDraft: WorkflowDraftData = {
+          canvas: {
+            ...draft.canvas,
+            nodes: [...draft.canvas.nodes, newNode],
+            edges: [...draft.canvas.edges, newEdge],
+          },
+          business: {
+            nodes: {
+              ...draft.business.nodes,
+              [id]: createDefaultBusinessConfig(params.kind),
+            },
+          },
+        }
+        return {
+          ...prev,
+          draft: nextDraft,
+          past: [...prev.past.slice(-(HISTORY_LIMIT - 1)), prev.draft],
+          future: [],
+          dirty: true,
+          selectedNodeIds: [id],
+          selectedEdgeIds: [],
+        }
+      })
+    },
+    []
+  )
+
+  const insertNodeOnEdge = useCallback(
+    (edgeId: string, kind: WorkflowNodeKind) => {
+      if (kind === 'start' || kind === 'end') return
+      setState((prev) => {
+        const draft = prev.draft
+        const edge = draft.canvas.edges.find((item) => item.id === edgeId)
+        if (!edge) return prev
+        const sourceNode = draft.canvas.nodes.find((n) => n.id === edge.source)
+        const targetNode = draft.canvas.nodes.find((n) => n.id === edge.target)
+        if (!sourceNode || !targetNode) return prev
+
+        const existingNodeIds = new Set(draft.canvas.nodes.map((n) => n.id))
+        const newNodeId = generateNodeId(kind, existingNodeIds)
+
+        let parentId: string | undefined
+        if (sourceNode.kind === 'loop' && edge.sourceHandle === 'body') {
+          parentId = sourceNode.id
+        } else if (
+          sourceNode.parentId &&
+          sourceNode.parentId === targetNode.parentId
+        ) {
+          parentId = sourceNode.parentId
+        }
+
+        const midX = Math.round(
+          (sourceNode.position.x + targetNode.position.x) / 2
+        )
+        const midY = Math.round(
+          (sourceNode.position.y + targetNode.position.y) / 2
+        )
+
+        // 如果源与目标水平间距太紧凑，顺势把目标及其右侧节点轻微右移留出清晰呼吸空间
+        const gap = targetNode.position.x - sourceNode.position.x
+        const shiftX = gap < DEFAULT_NODE_WIDTH + 90 ? 280 : 0
+        const shiftedNodes = draft.canvas.nodes.map((node) => {
+          if (shiftX > 0 && node.position.x >= targetNode.position.x) {
+            return {
+              ...node,
+              position: { x: node.position.x + shiftX, y: node.position.y },
+            }
+          }
+          return node
+        })
+
+        const insertedPosition =
+          shiftX > 0
+            ? { x: sourceNode.position.x + 280, y: midY }
+            : { x: midX, y: midY }
+
+        const remainingEdges = draft.canvas.edges.filter(
+          (item) => item.id !== edgeId
+        )
+        const existingEdgeIds = new Set(remainingEdges.map((e) => e.id))
+        const firstEdgeId = generateEdgeId(
+          edge.source,
+          newNodeId,
+          existingEdgeIds
+        )
+        existingEdgeIds.add(firstEdgeId)
+        const secondEdgeId = generateEdgeId(
+          newNodeId,
+          edge.target,
+          existingEdgeIds
+        )
+
+        const outgoingHandle =
+          kind === 'loop' ? 'next' : kind === 'condition' ? 'branch_1' : undefined
+
+        const nextDraft: WorkflowDraftData = {
+          canvas: {
+            ...draft.canvas,
+            nodes: [
+              ...shiftedNodes,
+              {
+                id: newNodeId,
+                kind,
+                label: `${NODE_KIND_LABEL[kind]} ${draft.canvas.nodes.length + 1}`,
+                position: insertedPosition,
+                ...(parentId ? { parentId } : {}),
+              },
+            ],
+            edges: [
+              ...remainingEdges,
+              {
+                id: firstEdgeId,
+                source: edge.source,
+                target: newNodeId,
+                ...(edge.sourceHandle ? { sourceHandle: edge.sourceHandle } : {}),
+              },
+              {
+                id: secondEdgeId,
+                source: newNodeId,
+                target: edge.target,
+                ...(outgoingHandle ? { sourceHandle: outgoingHandle } : {}),
+              },
+            ],
+          },
+          business: {
+            nodes: {
+              ...draft.business.nodes,
+              [newNodeId]: createDefaultBusinessConfig(kind),
+            },
+          },
+        }
+
+        return {
+          ...prev,
+          draft: nextDraft,
+          past: [...prev.past.slice(-(HISTORY_LIMIT - 1)), prev.draft],
+          future: [],
+          dirty: true,
+          selectedNodeIds: [newNodeId],
+          selectedEdgeIds: [],
+        }
+      })
+    },
+    []
+  )
+
+  const addNodeToLoop = useCallback(
+    (loopId: string, kind: WorkflowNodeKind) => {
+      if (kind === 'start' || kind === 'end' || kind === 'loop') return
+      setState((prev) => {
+        const draft = prev.draft
+        const loopNode = draft.canvas.nodes.find(
+          (n) => n.id === loopId && n.kind === 'loop'
+        )
+        if (!loopNode) return prev
+
+        const existingChildren = draft.canvas.nodes.filter(
+          (n) => n.parentId === loopId
+        )
+        const lastChild = existingChildren[existingChildren.length - 1]
+        const position = lastChild
+          ? {
+              x: lastChild.position.x + DEFAULT_NODE_WIDTH + 60,
+              y: lastChild.position.y,
+            }
+          : {
+              x: loopNode.position.x + LOOP_PADDING_X,
+              y: loopNode.position.y + LOOP_HEADER_HEIGHT + 16,
+            }
+
+        const existingNodeIds = new Set(draft.canvas.nodes.map((n) => n.id))
+        const newNodeId = generateNodeId(kind, existingNodeIds)
+        const existingEdgeIds = new Set(draft.canvas.edges.map((e) => e.id))
+        const edgeSource = lastChild ? lastChild.id : loopId
+        const edgeHandle = lastChild ? undefined : 'body'
+        const newEdgeId = generateEdgeId(edgeSource, newNodeId, existingEdgeIds)
+
+        const nextDraft: WorkflowDraftData = {
+          canvas: {
+            ...draft.canvas,
+            nodes: [
+              ...draft.canvas.nodes,
+              {
+                id: newNodeId,
+                kind,
+                label: `${NODE_KIND_LABEL[kind]} ${draft.canvas.nodes.length + 1}`,
+                position,
+                parentId: loopId,
+              },
+            ],
+            edges: [
+              ...draft.canvas.edges,
+              {
+                id: newEdgeId,
+                source: edgeSource,
+                target: newNodeId,
+                ...(edgeHandle ? { sourceHandle: edgeHandle } : {}),
+              },
+            ],
+          },
+          business: {
+            nodes: {
+              ...draft.business.nodes,
+              [newNodeId]: createDefaultBusinessConfig(kind),
+            },
+          },
+        }
+
+        return {
+          ...prev,
+          draft: nextDraft,
+          past: [...prev.past.slice(-(HISTORY_LIMIT - 1)), prev.draft],
+          future: [],
+          dirty: true,
+          selectedNodeIds: [newNodeId],
           selectedEdgeIds: [],
         }
       })
@@ -822,7 +1126,7 @@ export function WorkflowEditorProvider({
 
   const autoLayout = useCallback(() => {
     setState((prev) => {
-      const positions = computeAutoLayoutPositions(prev.draft.canvas)
+      const positions = computeDagreLayout(prev.draft.canvas)
       let changed = false
       const nodes = prev.draft.canvas.nodes.map((node) => {
         const position = positions.get(node.id)
@@ -1104,6 +1408,7 @@ export function WorkflowEditorProvider({
       hasMultipleSelections:
         state.selectedNodeIds.length + state.selectedEdgeIds.length > 1,
       nodeRunStatuses: state.nodeRunStatuses,
+      pinnedSamples,
       dirty: state.dirty,
       canUndo: state.past.length > 0,
       canRedo: state.future.length > 0,
@@ -1118,6 +1423,9 @@ export function WorkflowEditorProvider({
       requestFitView,
       moveNode,
       addNode,
+      addNodeAndConnect,
+      insertNodeOnEdge,
+      addNodeToLoop,
       deleteNode,
       deleteEdge,
       deleteSelected,
@@ -1133,6 +1441,8 @@ export function WorkflowEditorProvider({
       updateNodeOutputSchema,
       updateEndOutputs,
       setNodeRunStatuses,
+      pinNodeSample,
+      unpinNodeSample,
       markSaved,
       undo,
       redo,
@@ -1147,6 +1457,7 @@ export function WorkflowEditorProvider({
       state.selectedNodeIds,
       state.selectedEdgeIds,
       state.nodeRunStatuses,
+      pinnedSamples,
       state.dirty,
       state.past.length,
       state.future.length,
@@ -1161,6 +1472,9 @@ export function WorkflowEditorProvider({
       requestFitView,
       moveNode,
       addNode,
+      addNodeAndConnect,
+      insertNodeOnEdge,
+      addNodeToLoop,
       deleteNode,
       deleteEdge,
       deleteSelected,
@@ -1176,6 +1490,8 @@ export function WorkflowEditorProvider({
       updateNodeOutputSchema,
       updateEndOutputs,
       setNodeRunStatuses,
+      pinNodeSample,
+      unpinNodeSample,
       markSaved,
       undo,
       redo,

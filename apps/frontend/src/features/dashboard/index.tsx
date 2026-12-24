@@ -1,25 +1,15 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
-  Activity,
+  ArrowRight,
+  Plus,
   RefreshCw,
-  UserCheck,
   Workflow as WorkflowIcon,
-  XCircle,
-  Zap,
 } from 'lucide-react'
 import { Bar, BarChart, CartesianGrid, XAxis } from 'recharts'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   ChartContainer,
   ChartTooltip,
@@ -29,416 +19,407 @@ import {
 import {
   Empty,
   EmptyContent,
-  EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty'
-import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Main } from '@/components/layout/main'
-import * as api from '@/features/operations/api'
+import { StatusIndicator } from '@/components/status-indicator'
+import {
+  useDashboardQuery,
+  useHumanTasksQuery,
+  useWorkflowsQuery,
+} from '@/features/operations/queries'
 import {
   durationBetween,
-  formatDateTime,
   formatDuration,
   formatRelativeTime,
-  runStatusLabel,
-  runStatusVariant,
   sourceLabel,
 } from '@/features/operations/run-status'
+import { CreateWorkflowDialog } from '@/features/workflows/components/create-workflow-dialog'
 
 const chartConfig = {
   count: {
-    label: '运行数',
+    label: '运行次数',
     color: 'var(--chart-1)',
   },
 } satisfies ChartConfig
 
-/** 概览：以“需要处理 → 最近运行 → 趋势”组织真实数据，所有卡片都能进入对应操作 */
+/** 工作台概览：中性高克制指标条、运行趋势与高频业务入口 */
 export function Dashboard() {
-  const [summary, setSummary] = useState<api.DashboardSummary | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const dashboardQuery = useDashboardQuery()
+  const workflowsQuery = useWorkflowsQuery()
+  const pendingHumansQuery = useHumanTasksQuery('pending')
 
-  const load = useCallback(async (showLoading = true) => {
-    if (showLoading) setLoading(true)
-    try {
-      setSummary(await api.getDashboard())
-      setError(null)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      if (showLoading) setLoading(false)
-    }
-  }, [])
+  const [createOpen, setCreateOpen] = useState(false)
 
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void load()
-  }, [load])
+  const summary = dashboardQuery.data
+  const workflows = workflowsQuery.data ?? []
+  const pendingTaskItems = pendingHumansQuery.data ?? []
+  const isInitialLoading = dashboardQuery.isLoading && !summary
+  const isRefreshing = dashboardQuery.isFetching || workflowsQuery.isFetching
+
+  const handleRefresh = () => {
+    void Promise.all([
+      dashboardQuery.refetch(),
+      workflowsQuery.refetch(),
+      pendingHumansQuery.refetch(),
+    ])
+  }
 
   const pendingHumans = summary?.humanTasks.pending ?? 0
   const failedRuns = summary?.runs.failed ?? 0
+  const runningRuns = summary?.runs.running ?? 0
 
   return (
     <Main>
-      <div className='mb-6 flex flex-wrap items-start justify-between gap-3'>
-        <div className='flex flex-col gap-1'>
-          <h1 className='text-2xl font-bold tracking-tight'>概览</h1>
-          <p className='text-sm text-muted-foreground'>
-            查看需要你处理的事项、最近运行情况，以及下一步可以做什么
-          </p>
-        </div>
+      <div className='mb-6 flex flex-wrap items-center justify-between gap-3'>
+        <h1 className='text-xl font-semibold tracking-tight'>概览</h1>
         <div className='flex items-center gap-2'>
           <Button
-            disabled={loading}
-            onClick={() => void load()}
+            disabled={isRefreshing}
+            onClick={handleRefresh}
             size='sm'
             variant='outline'
           >
-            {loading ? (
+            {isRefreshing ? (
               <Spinner data-icon='inline-start' />
             ) : (
               <RefreshCw data-icon='inline-start' />
             )}
             刷新
           </Button>
-          <Button size='sm' asChild>
-            <Link to='/workflows'>进入工作流</Link>
+          <Button onClick={() => setCreateOpen(true)} size='sm'>
+            <Plus data-icon='inline-start' />
+            新建工作流
           </Button>
         </div>
       </div>
 
-      {error && (
-        <Alert className='mb-4' variant='destructive'>
-          <AlertTitle>加载概览失败</AlertTitle>
+      {dashboardQuery.isError && (
+        <Alert className='mb-5' variant='destructive'>
+          <AlertTitle>加载失败</AlertTitle>
           <AlertDescription className='flex flex-col items-start gap-2'>
-            <span>{error}</span>
-            <Button onClick={() => void load()} size='sm' variant='outline'>
+            <span>
+              {dashboardQuery.error instanceof Error
+                ? dashboardQuery.error.message
+                : String(dashboardQuery.error)}
+            </span>
+            <Button onClick={handleRefresh} size='sm' variant='outline'>
               重试
             </Button>
           </AlertDescription>
         </Alert>
       )}
 
-      {loading && !summary ? (
-        <div className='flex flex-col gap-4'>
-          <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
-            <Skeleton className='h-44 w-full' />
-            <Skeleton className='h-44 w-full' />
-            <Skeleton className='h-44 w-full' />
-            <Skeleton className='h-44 w-full' />
+      {isInitialLoading ? (
+        <div className='flex flex-col gap-5'>
+          <Skeleton className='h-24 w-full rounded-lg' />
+          <div className='grid gap-5 lg:grid-cols-12'>
+            <Skeleton className='h-72 w-full rounded-lg lg:col-span-8' />
+            <Skeleton className='h-72 w-full rounded-lg lg:col-span-4' />
           </div>
-          <div className='grid gap-4 lg:grid-cols-3'>
-            <Skeleton className='h-64 w-full lg:col-span-2' />
-            <Skeleton className='h-64 w-full' />
-          </div>
-          <Skeleton className='h-64 w-full' />
         </div>
+      ) : summary && summary.workflows.total === 0 ? (
+        <Empty className='rounded-lg border bg-card py-16'>
+          <EmptyHeader>
+            <EmptyMedia variant='icon'>
+              <WorkflowIcon />
+            </EmptyMedia>
+            <EmptyTitle>暂无工作流</EmptyTitle>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button onClick={() => setCreateOpen(true)} size='sm'>
+              <Plus data-icon='inline-start' />
+              新建工作流
+            </Button>
+          </EmptyContent>
+        </Empty>
       ) : summary ? (
         <div className='flex flex-col gap-6'>
-          {summary.workflows.total === 0 ? (
-            <Card>
-              <CardContent>
-                <Empty>
-                  <EmptyHeader>
-                    <EmptyMedia variant='icon'>
-                      <WorkflowIcon />
-                    </EmptyMedia>
-                    <EmptyTitle>还没有工作流</EmptyTitle>
-                    <EmptyDescription>
-                      新建工作流并发布后，就可以手动运行、配置定时或
-                      Webhook 触发，并在这里看到运行情况与待处理任务。
-                    </EmptyDescription>
-                  </EmptyHeader>
-                  <EmptyContent>
-                    <Button size='sm' asChild>
-                      <Link to='/workflows'>去新建工作流</Link>
-                    </Button>
-                  </EmptyContent>
-                </Empty>
-              </CardContent>
-            </Card>
-          ) : (
-            <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
-              <Card>
-                <CardHeader>
-                  <CardTitle className='flex items-center justify-between text-sm font-medium'>
-                    待处理人工任务
-                    <UserCheck className='text-muted-foreground' />
-                  </CardTitle>
-                  <CardDescription>
-                    {pendingHumans > 0
-                      ? '有流程正在等待人工确认，处理后流程会继续'
-                      : '当前没有等待处理的人工任务'}
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className='text-3xl font-bold'>
+          {/* 紧凑单层指标条：零多余文案、纯数字层级 */}
+          <div className='grid divide-y rounded-lg border bg-card sm:grid-cols-2 sm:divide-y-0 xl:grid-cols-4 xl:divide-x'>
+            <Link
+              className='group flex flex-col gap-2 px-5 py-4 transition-colors hover:bg-muted/40'
+              to='/human-tasks'
+            >
+              <div className='flex items-center justify-between text-xs text-muted-foreground'>
+                <span>待处理人工任务</span>
+                <ArrowRight className='size-3.5 opacity-0 transition-opacity group-hover:opacity-100' />
+              </div>
+              <div className='flex items-baseline gap-2 tabular-nums'>
+                <span
+                  className={
+                    pendingHumans > 0
+                      ? 'text-2xl font-semibold tracking-tight text-amber-600 dark:text-amber-400'
+                      : 'text-2xl font-semibold tracking-tight'
+                  }
+                >
                   {pendingHumans}
-                </CardContent>
-                <CardFooter>
-                  <Button
-                    size='sm'
-                    variant={pendingHumans > 0 ? 'default' : 'outline'}
-                    asChild
-                  >
-                    <Link to='/human-tasks'>
-                      {pendingHumans > 0 ? '去处理' : '查看人工任务'}
-                    </Link>
-                  </Button>
-                </CardFooter>
-              </Card>
+                </span>
+                <span className='text-xs text-muted-foreground'>项</span>
+              </div>
+            </Link>
 
-              <Card>
-                <CardHeader>
-                  <CardTitle className='flex items-center justify-between text-sm font-medium'>
-                    失败的运行
-                    <XCircle className='text-muted-foreground' />
-                  </CardTitle>
-                  <CardDescription>
-                    最近 {summary.runs.recentWindowTotal} 条运行中，有{' '}
-                    {failedRuns} 条失败或终止
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className='text-3xl font-bold'>
-                  {failedRuns}
-                </CardContent>
-                <CardFooter>
-                  <Button
-                    size='sm'
-                    variant={failedRuns > 0 ? 'default' : 'outline'}
-                    asChild
-                  >
-                    <Link to='/executions'>查看运行记录</Link>
-                  </Button>
-                </CardFooter>
-              </Card>
+            <Link
+              className='group flex flex-col gap-2 px-5 py-4 transition-colors hover:bg-muted/40 sm:border-l xl:border-l-0'
+              to='/executions'
+            >
+              <div className='flex items-center justify-between text-xs text-muted-foreground'>
+                <span>近 24 小时运行</span>
+                <ArrowRight className='size-3.5 opacity-0 transition-opacity group-hover:opacity-100' />
+              </div>
+              <div className='flex items-baseline gap-2 tabular-nums'>
+                <span className='text-2xl font-semibold tracking-tight'>
+                  {summary.runs.last24h}
+                </span>
+                <span className='text-xs text-muted-foreground'>
+                  累计 {summary.runs.total}
+                </span>
+                {runningRuns > 0 && (
+                  <span className='text-xs font-medium text-foreground'>
+                    · {runningRuns} 运行中
+                  </span>
+                )}
+                {failedRuns > 0 && (
+                  <span className='text-xs font-medium text-destructive'>
+                    · {failedRuns} 异常
+                  </span>
+                )}
+              </div>
+            </Link>
 
-              <Card>
-                <CardHeader>
-                  <CardTitle className='flex items-center justify-between text-sm font-medium'>
-                    工作流
-                    <WorkflowIcon className='text-muted-foreground' />
-                  </CardTitle>
-                  <CardDescription>
-                    已发布 {summary.workflows.published} 个 · 已启用{' '}
-                    {summary.workflows.enabled} 个
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className='text-3xl font-bold'>
+            <Link
+              className='group flex flex-col gap-2 border-t px-5 py-4 transition-colors hover:bg-muted/40 xl:border-t-0'
+              to='/workflows'
+            >
+              <div className='flex items-center justify-between text-xs text-muted-foreground'>
+                <span>工作流</span>
+                <ArrowRight className='size-3.5 opacity-0 transition-opacity group-hover:opacity-100' />
+              </div>
+              <div className='flex items-baseline gap-2 tabular-nums'>
+                <span className='text-2xl font-semibold tracking-tight'>
                   {summary.workflows.total}
-                </CardContent>
-                <CardFooter>
-                  <Button size='sm' variant='outline' asChild>
-                    <Link to='/workflows'>管理工作流</Link>
-                  </Button>
-                </CardFooter>
-              </Card>
+                </span>
+                <span className='text-xs text-muted-foreground'>
+                  已发布 {summary.workflows.published} · 启用{' '}
+                  {summary.workflows.enabled}
+                </span>
+              </div>
+            </Link>
 
-              <Card>
-                <CardHeader>
-                  <CardTitle className='flex items-center justify-between text-sm font-medium'>
-                    自动触发与对外提供
-                    <Zap className='text-muted-foreground' />
-                  </CardTitle>
-                  <CardDescription>
-                    在开始节点配置的触发器 {summary.triggers.enabled} /{' '}
-                    {summary.triggers.total} 启用 · 对外调用{' '}
-                    {summary.capabilities.enabled} /{' '}
-                    {summary.capabilities.total} · 分享 {summary.shares.active} /{' '}
-                    {summary.shares.total} 有效
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className='text-3xl font-bold'>
-                  {summary.triggers.enabled}
-                </CardContent>
-                <CardFooter className='flex flex-wrap gap-2'>
-                  <Button size='sm' variant='outline' asChild>
-                    <Link to='/workflows'>在开始节点配置触发</Link>
-                  </Button>
-                  <Button size='sm' variant='ghost' asChild>
-                    <Link to='/capabilities'>能力与分享</Link>
-                  </Button>
-                </CardFooter>
-              </Card>
-            </div>
-          )}
-
-          <div className='grid gap-4 lg:grid-cols-3'>
-            <Card className='min-w-0 lg:col-span-2'>
-              <CardHeader>
-                <CardTitle>最近 7 天运行次数</CardTitle>
-                <CardDescription>
-                  按天统计创建的运行，包含正式运行与草稿测试
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <ChartContainer className='h-56 w-full' config={chartConfig}>
-                  <BarChart accessibilityLayer data={summary.dailyRuns}>
-                    <CartesianGrid vertical={false} />
-                    <XAxis
-                      axisLine={false}
-                      dataKey='date'
-                      tickFormatter={(value: string) => value.slice(5)}
-                      tickLine={false}
-                    />
-                    <ChartTooltip
-                      content={<ChartTooltipContent />}
-                      cursor={false}
-                    />
-                    <Bar dataKey='count' fill='var(--color-count)' radius={4} />
-                  </BarChart>
-                </ChartContainer>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>最近运行状态</CardTitle>
-                <CardDescription>
-                  最近 {summary.runs.recentWindowTotal} 条运行的实时状态，点击可查看对应运行
-                </CardDescription>
-              </CardHeader>
-              <CardContent className='flex flex-col gap-1'>
-                <Button
-                  className='justify-between'
-                  size='sm'
-                  variant='ghost'
-                  asChild
-                >
-                  <Link search={{ status: 'RUNNING' }} to='/executions'>
-                    <span>运行中</span>
-                    <Badge variant='secondary'>{summary.runs.running}</Badge>
-                  </Link>
-                </Button>
-                <Button
-                  className='justify-between'
-                  size='sm'
-                  variant='ghost'
-                  asChild
-                >
-                  <Link search={{ status: 'COMPLETED' }} to='/executions'>
-                    <span>已完成</span>
-                    <Badge>{summary.runs.completed}</Badge>
-                  </Link>
-                </Button>
-                <Button
-                  className='justify-between'
-                  size='sm'
-                  variant='ghost'
-                  asChild
-                >
-                  <Link search={{ status: 'PAUSED' }} to='/executions'>
-                    <span>已暂停</span>
-                    <Badge variant='outline'>{summary.runs.paused}</Badge>
-                  </Link>
-                </Button>
-                <Button
-                  className='justify-between'
-                  size='sm'
-                  variant='ghost'
-                  asChild
-                >
-                  <Link to='/executions'>
-                    <span>失败/终止</span>
-                    <Badge variant='destructive'>{failedRuns}</Badge>
-                  </Link>
-                </Button>
-              </CardContent>
-              <CardFooter>
-                <Button size='sm' variant='outline' asChild>
-                  <Link to='/executions'>查看全部运行</Link>
-                </Button>
-              </CardFooter>
-            </Card>
+            <Link
+              className='group flex flex-col gap-2 border-t px-5 py-4 transition-colors hover:bg-muted/40 sm:border-l xl:border-t-0 xl:border-l-0'
+              to='/capabilities'
+            >
+              <div className='flex items-center justify-between text-xs text-muted-foreground'>
+                <span>触发器与能力</span>
+                <ArrowRight className='size-3.5 opacity-0 transition-opacity group-hover:opacity-100' />
+              </div>
+              <div className='flex items-baseline gap-2 tabular-nums'>
+                <span className='text-2xl font-semibold tracking-tight'>
+                  {summary.triggers.enabled + summary.capabilities.enabled}
+                </span>
+                <span className='text-xs text-muted-foreground'>
+                  触发器 {summary.triggers.enabled} · 能力{' '}
+                  {summary.capabilities.enabled}
+                </span>
+              </div>
+            </Link>
           </div>
 
-          <Card>
-            <CardHeader className='flex flex-row items-center justify-between gap-3'>
-              <div className='flex flex-col gap-1'>
-                <CardTitle>最近运行</CardTitle>
-                <CardDescription>
-                  点击任意运行查看步骤详情、处理人工任务或重新执行
-                </CardDescription>
-              </div>
-              <Button size='sm' variant='outline' asChild>
-                <Link to='/executions'>查看全部</Link>
-              </Button>
-            </CardHeader>
-            <CardContent>
-              {summary.recentRuns.length === 0 ? (
-                <Empty className='p-0 md:p-6'>
-                  <EmptyHeader>
-                    <EmptyMedia variant='icon'>
-                      <Activity />
-                    </EmptyMedia>
-                    <EmptyTitle>暂无运行记录</EmptyTitle>
-                    <EmptyDescription>
-                      先在工作流中发布并运行一次，或创建触发器启动运行。
-                    </EmptyDescription>
-                  </EmptyHeader>
-                  <EmptyContent>
-                    <Button size='sm' variant='outline' asChild>
-                      <Link to='/workflows'>打开工作流</Link>
-                    </Button>
-                  </EmptyContent>
-                </Empty>
-              ) : (
-                <div className='flex flex-col'>
-                  {summary.recentRuns.map((run, index) => {
-                    const duration = durationBetween(run.startTime, run.endTime)
-                    return (
-                      <div className='flex flex-col' key={run.runId}>
-                        {index > 0 && <Separator />}
+          <div className='grid gap-6 lg:grid-cols-12'>
+            <div className='flex min-w-0 flex-col gap-6 lg:col-span-8'>
+              <Card>
+                <CardHeader className='flex flex-row items-center justify-between gap-3 pb-2'>
+                  <CardTitle className='text-sm font-medium'>
+                    近 7 天运行趋势
+                  </CardTitle>
+                  <span className='text-xs text-muted-foreground tabular-nums'>
+                    正式 {summary.runs.production} · 测试 {summary.runs.test}
+                  </span>
+                </CardHeader>
+                <CardContent>
+                  <ChartContainer className='h-48 w-full' config={chartConfig}>
+                    <BarChart accessibilityLayer data={summary.dailyRuns}>
+                      <CartesianGrid vertical={false} />
+                      <XAxis
+                        axisLine={false}
+                        dataKey='date'
+                        tickFormatter={(value: string) => value.slice(5)}
+                        tickLine={false}
+                      />
+                      <ChartTooltip
+                        content={<ChartTooltipContent />}
+                        cursor={false}
+                      />
+                      <Bar
+                        dataKey='count'
+                        fill='var(--color-count)'
+                        maxBarSize={32}
+                        radius={[3, 3, 0, 0]}
+                      />
+                    </BarChart>
+                  </ChartContainer>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className='flex flex-row items-center justify-between gap-3 pb-2'>
+                  <CardTitle className='text-sm font-medium'>最近运行</CardTitle>
+                  <Button size='sm' variant='ghost' asChild>
+                    <Link to='/executions'>
+                      全部
+                      <ArrowRight data-icon='inline-end' />
+                    </Link>
+                  </Button>
+                </CardHeader>
+                <CardContent className='pt-0'>
+                  {summary.recentRuns.length === 0 ? (
+                    <div className='py-8 text-center text-xs text-muted-foreground'>
+                      暂无运行记录
+                    </div>
+                  ) : (
+                    <div className='divide-y'>
+                      {summary.recentRuns.map((run) => {
+                        const duration = durationBetween(
+                          run.startTime,
+                          run.endTime
+                        )
+                        return (
+                          <Link
+                            className='-mx-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-md px-2 py-2.5 transition-colors hover:bg-muted/50'
+                            key={run.runId}
+                            search={{ runId: run.runId }}
+                            to='/executions'
+                          >
+                            <div className='flex min-w-0 flex-col gap-0.5'>
+                              <div className='flex flex-wrap items-center gap-2'>
+                                <span className='truncate text-sm font-medium'>
+                                  {run.workflowName ?? run.workflowId}
+                                </span>
+                                <span className='text-xs text-muted-foreground tabular-nums'>
+                                  v{run.workflowVersion}
+                                </span>
+                                {run.kind === 'test' && (
+                                  <span className='text-xs text-muted-foreground'>
+                                    · 测试
+                                  </span>
+                                )}
+                                {run.pendingHumanTasks > 0 && (
+                                  <span className='text-xs font-medium text-amber-600 dark:text-amber-400'>
+                                    · {run.pendingHumanTasks} 待人工
+                                  </span>
+                                )}
+                              </div>
+                              <div className='flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground tabular-nums'>
+                                <span>{sourceLabel(run.source)}</span>
+                                <span>·</span>
+                                <span>{run.taskCount} 步</span>
+                                {duration !== null && (
+                                  <>
+                                    <span>·</span>
+                                    <span>{formatDuration(duration)}</span>
+                                  </>
+                                )}
+                                <span>·</span>
+                                <span>{formatRelativeTime(run.createdAt)}</span>
+                              </div>
+                            </div>
+                            <StatusIndicator status={run.status} />
+                          </Link>
+                        )
+                      })}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+
+            <div className='flex min-w-0 flex-col gap-6 lg:col-span-4'>
+              <Card>
+                <CardHeader className='flex flex-row items-center justify-between gap-2 pb-2'>
+                  <CardTitle className='text-sm font-medium'>
+                    待处理人工任务
+                  </CardTitle>
+                  <Button size='sm' variant='ghost' asChild>
+                    <Link to='/human-tasks'>全部</Link>
+                  </Button>
+                </CardHeader>
+                <CardContent className='pt-0'>
+                  {pendingTaskItems.length === 0 ? (
+                    <div className='py-6 text-center text-xs text-muted-foreground'>
+                      暂无待处理任务
+                    </div>
+                  ) : (
+                    <div className='divide-y'>
+                      {pendingTaskItems.slice(0, 4).map((task) => (
                         <Link
-                          className='-mx-2 flex min-w-0 flex-col gap-1 rounded-md px-2 py-3 transition-colors hover:bg-muted/50'
-                          search={{ runId: run.runId }}
-                          to='/executions'
+                          className='-mx-2 flex flex-col gap-0.5 rounded-md px-2 py-2.5 transition-colors hover:bg-muted/50'
+                          key={`${task.runId}-${task.taskId}`}
+                          to='/human-tasks'
                         >
-                          <div className='flex flex-wrap items-center gap-2'>
-                            <span className='text-sm font-medium'>
-                              {run.workflowName ?? run.workflowId}
+                          <div className='flex items-center justify-between gap-2'>
+                            <span className='truncate text-sm font-medium'>
+                              {task.title}
                             </span>
-                            <Badge variant='outline'>
-                              v{run.workflowVersion}
-                            </Badge>
-                            <Badge variant='secondary'>
-                              {sourceLabel(run.source)}
-                            </Badge>
-                            {run.kind === 'test' && (
-                              <Badge variant='outline'>草稿测试</Badge>
-                            )}
-                            <Badge variant={runStatusVariant(run.status)}>
-                              {runStatusLabel(run.status)}
-                            </Badge>
-                            {run.pendingHumanTasks > 0 && (
-                              <Badge variant='destructive'>
-                                {run.pendingHumanTasks} 个人工任务待处理
-                              </Badge>
-                            )}
+                            <span className='shrink-0 text-xs font-medium text-amber-600 dark:text-amber-400'>
+                              待处理
+                            </span>
                           </div>
-                          <span className='text-xs text-muted-foreground'>
-                            {formatRelativeTime(run.createdAt)} ·{' '}
-                            {formatDateTime(run.createdAt)} · {run.taskCount}{' '}
-                            个步骤
-                            {duration !== null
-                              ? ` · 耗时 ${formatDuration(duration)}`
-                              : run.status === 'RUNNING'
-                                ? ' · 运行中'
-                                : ''}
+                          <span className='truncate text-xs text-muted-foreground'>
+                            {task.workflowName ?? task.workflowId} ·{' '}
+                            {formatRelativeTime(task.createdAt)}
                           </span>
                         </Link>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </CardContent>
-          </Card>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className='flex flex-row items-center justify-between gap-2 pb-2'>
+                  <CardTitle className='text-sm font-medium'>工作流</CardTitle>
+                  <Button size='sm' variant='ghost' asChild>
+                    <Link to='/workflows'>全部</Link>
+                  </Button>
+                </CardHeader>
+                <CardContent className='pt-0'>
+                  <div className='divide-y'>
+                    {workflows.slice(0, 5).map((wf) => (
+                      <Link
+                        className='-mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2.5 transition-colors hover:bg-muted/50'
+                        key={wf.id}
+                        params={{ workflowId: wf.id }}
+                        to='/workflows/$workflowId'
+                      >
+                        <div className='flex min-w-0 flex-col gap-0.5'>
+                          <span className='truncate text-sm font-medium'>
+                            {wf.name}
+                          </span>
+                          <span className='text-xs text-muted-foreground tabular-nums'>
+                            {wf.publishedVersion !== null
+                              ? `v${wf.publishedVersion}`
+                              : '草稿'}
+                            {' · '}
+                            {formatRelativeTime(wf.updatedAt)}
+                          </span>
+                        </div>
+                        <ArrowRight className='size-3.5 shrink-0 text-muted-foreground' />
+                      </Link>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+          </div>
         </div>
       ) : null}
+
+      <CreateWorkflowDialog onOpenChange={setCreateOpen} open={createOpen} />
     </Main>
   )
 }

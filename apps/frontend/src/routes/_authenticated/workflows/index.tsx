@@ -1,20 +1,25 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import { useQueryClient } from '@tanstack/react-query'
 import {
+  ArrowRight,
+  History,
+  MoreHorizontal,
+  Pencil,
+  Play,
   Plus,
   RefreshCw,
   Search,
   Settings2,
+  Trash2,
   Workflow as WorkflowIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Card,
   CardContent,
-  CardDescription,
   CardFooter,
   CardHeader,
   CardTitle,
@@ -27,6 +32,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import {
   Empty,
   EmptyContent,
@@ -42,7 +54,6 @@ import {
   FieldGroup,
   FieldLabel,
 } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
 import {
   InputGroup,
   InputGroupAddon,
@@ -60,10 +71,24 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Main } from '@/components/layout/main'
+import { StatusIndicator } from '@/components/status-indicator'
+import {
+  invalidateRunData,
+  invalidateWorkflowData,
+  useWorkflowsQuery,
+} from '@/features/operations/queries'
 import { formatRelativeTime } from '@/features/operations/run-status'
+import {
+  getStartSchema,
+  initialRawValues,
+  rawToStartInput,
+  StartInputFields,
+  type StartInputRaw,
+} from '@/features/operations/start-input-form'
 import * as api from '@/features/workflows/api/workflows-api'
-import { buildSkeletonDraft } from '@/features/workflows/default-skeleton'
+import { CreateWorkflowDialog } from '@/features/workflows/components/create-workflow-dialog'
 
 export const Route = createFileRoute('/_authenticated/workflows/')({
   component: WorkflowsListPage,
@@ -71,17 +96,18 @@ export const Route = createFileRoute('/_authenticated/workflows/')({
 
 type StatusFilter = 'all' | 'published' | 'unpublished' | 'disabled'
 
-/** 工作流列表：搜索/状态筛选 + 下一步提示 + 编辑/运行设置/查看运行 */
+/** 流程中心：列表检索、节点拓扑预览、直接运行、运行设置与删除管理 */
 function WorkflowsListPage() {
   const navigate = useNavigate()
-  const [workflows, setWorkflows] = useState<api.WorkflowSummary[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const queryClient = useQueryClient()
+  const workflowsQuery = useWorkflowsQuery()
+  const workflows = workflowsQuery.data ?? []
+
   const [keyword, setKeyword] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+
   const [createOpen, setCreateOpen] = useState(false)
-  const [name, setName] = useState('')
-  const [creating, setCreating] = useState(false)
+
   const [savingId, setSavingId] = useState<string | null>(null)
   const [settingsTarget, setSettingsTarget] =
     useState<api.WorkflowSummary | null>(null)
@@ -90,22 +116,17 @@ function WorkflowsListPage() {
     'allow'
   )
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      setWorkflows(await api.listWorkflows())
-      setError(null)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setLoading(false)
-    }
-  }, [])
+  const [deleteTarget, setDeleteTarget] =
+    useState<api.WorkflowSummary | null>(null)
+  const [deleting, setDeleting] = useState(false)
 
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void load()
-  }, [load])
+  const [runTarget, setRunTarget] = useState<api.WorkflowSummary | null>(null)
+  const [runDetail, setRunDetail] =
+    useState<api.WorkflowDraftResponse | null>(null)
+  const [runDetailLoading, setRunDetailLoading] = useState(false)
+  const [runRaw, setRunRaw] = useState<StartInputRaw>({})
+  const [runShowErrors, setRunShowErrors] = useState(false)
+  const [startingRun, setStartingRun] = useState(false)
 
   const filteredWorkflows = useMemo(() => {
     const query = keyword.trim().toLowerCase()
@@ -125,6 +146,18 @@ function WorkflowsListPage() {
     })
   }, [keyword, statusFilter, workflows])
 
+  const counts = useMemo(() => {
+    let published = 0
+    let unpublished = 0
+    let disabled = 0
+    for (const wf of workflows) {
+      if (wf.publishedVersion !== null) published += 1
+      else unpublished += 1
+      if (!wf.enabled) disabled += 1
+    }
+    return { total: workflows.length, published, unpublished, disabled }
+  }, [workflows])
+
   const hasFilter = keyword.trim().length > 0 || statusFilter !== 'all'
 
   const clearFilters = () => {
@@ -133,35 +166,7 @@ function WorkflowsListPage() {
   }
 
   const openCreate = () => {
-    setName('')
     setCreateOpen(true)
-  }
-
-  const handleCreate = async () => {
-    const trimmed = name.trim()
-    if (!trimmed) {
-      toast.error('请填写工作流名称')
-      return
-    }
-    setCreating(true)
-    try {
-      const created = await api.createWorkflow({
-        name: trimmed,
-        ...buildSkeletonDraft(),
-      })
-      toast.success('工作流已创建，进入编辑器继续配置')
-      setCreateOpen(false)
-      await navigate({
-        to: '/workflows/$workflowId',
-        params: { workflowId: created.id },
-      })
-    } catch (err) {
-      toast.error(
-        `创建失败：${err instanceof Error ? err.message : String(err)}`
-      )
-    } finally {
-      setCreating(false)
-    }
   }
 
   const openSettings = (workflow: api.WorkflowSummary) => {
@@ -174,22 +179,11 @@ function WorkflowsListPage() {
     if (!settingsTarget) return
     setSavingId(settingsTarget.id)
     try {
-      const updated = await api.updateWorkflowSettings(settingsTarget.id, {
+      await api.updateWorkflowSettings(settingsTarget.id, {
         enabled: settingsEnabled,
         concurrencyPolicy: settingsPolicy,
       })
-      setWorkflows((prev) =>
-        prev.map((item) =>
-          item.id === settingsTarget.id
-            ? {
-                ...item,
-                enabled: updated.enabled,
-                concurrencyPolicy: updated.concurrencyPolicy,
-                updatedAt: updated.updatedAt,
-              }
-            : item
-        )
-      )
+      await invalidateWorkflowData(queryClient)
       toast.success('运行设置已更新')
       setSettingsTarget(null)
     } catch (err) {
@@ -199,23 +193,90 @@ function WorkflowsListPage() {
     }
   }
 
+  const handleDelete = async () => {
+    if (!deleteTarget) return
+    setDeleting(true)
+    try {
+      await api.deleteWorkflow(deleteTarget.id)
+      await invalidateWorkflowData(queryClient)
+      toast.success(`已删除工作流「${deleteTarget.name}」`)
+      setDeleteTarget(null)
+    } catch (err) {
+      toast.error(
+        `删除失败：${err instanceof Error ? err.message : String(err)}`
+      )
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  const openQuickRun = async (workflow: api.WorkflowSummary) => {
+    setRunTarget(workflow)
+    setRunDetail(null)
+    setRunRaw({})
+    setRunShowErrors(false)
+    setRunDetailLoading(true)
+    try {
+      const detail = await api.getWorkflow(workflow.id)
+      setRunDetail(detail)
+      setRunRaw(initialRawValues(getStartSchema(detail.business)))
+    } catch (err) {
+      toast.error(
+        `读取输入定义失败：${err instanceof Error ? err.message : String(err)}`
+      )
+      setRunTarget(null)
+    } finally {
+      setRunDetailLoading(false)
+    }
+  }
+
+  const runSchema = useMemo(
+    () => getStartSchema(runDetail?.business),
+    [runDetail]
+  )
+  const runConversion = useMemo(
+    () => rawToStartInput(runSchema, runRaw),
+    [runSchema, runRaw]
+  )
+
+  const handleQuickRunSubmit = async () => {
+    if (!runTarget) return
+    setRunShowErrors(true)
+    if (!runConversion.valid) return
+    setStartingRun(true)
+    try {
+      const started = await api.startWorkflowRun(
+        runTarget.id,
+        runConversion.value
+      )
+      await invalidateRunData(queryClient, started.runId)
+      toast.success(`已启动「${runTarget.name}」v${started.workflowVersion}`)
+      setRunTarget(null)
+      await navigate({
+        to: '/executions',
+        search: { runId: started.runId },
+      })
+    } catch (err) {
+      toast.error(
+        `启动运行失败：${err instanceof Error ? err.message : String(err)}`
+      )
+    } finally {
+      setStartingRun(false)
+    }
+  }
+
   return (
     <Main>
-      <div className='mb-6 flex flex-wrap items-start justify-between gap-3'>
-        <div className='flex flex-col gap-1'>
-          <h1 className='text-2xl font-bold tracking-tight'>工作流</h1>
-          <p className='text-sm text-muted-foreground'>
-            创建、编排并发布自动化流程；发布后才能正式运行、配置触发器和对外调用
-          </p>
-        </div>
+      <div className='mb-6 flex flex-wrap items-center justify-between gap-3'>
+        <h1 className='text-xl font-semibold tracking-tight'>流程中心</h1>
         <div className='flex items-center gap-2'>
           <Button
-            disabled={loading}
-            onClick={() => void load()}
+            disabled={workflowsQuery.isFetching}
+            onClick={() => void workflowsQuery.refetch()}
             size='sm'
             variant='outline'
           >
-            {loading ? (
+            {workflowsQuery.isFetching ? (
               <Spinner data-icon='inline-start' />
             ) : (
               <RefreshCw data-icon='inline-start' />
@@ -229,34 +290,39 @@ function WorkflowsListPage() {
         </div>
       </div>
 
-      {error && (
+      {workflowsQuery.isError && (
         <Alert className='mb-4' variant='destructive'>
           <AlertTitle>加载工作流失败</AlertTitle>
           <AlertDescription className='flex flex-col items-start gap-2'>
-            <span>{error}</span>
-            <Button onClick={() => void load()} size='sm' variant='outline'>
+            <span>
+              {workflowsQuery.error instanceof Error
+                ? workflowsQuery.error.message
+                : String(workflowsQuery.error)}
+            </span>
+            <Button
+              onClick={() => void workflowsQuery.refetch()}
+              size='sm'
+              variant='outline'
+            >
               重试
             </Button>
           </AlertDescription>
         </Alert>
       )}
 
-      {loading && workflows.length === 0 ? (
+      {workflowsQuery.isLoading && workflows.length === 0 ? (
         <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-3'>
-          <Skeleton className='h-56 w-full' />
-          <Skeleton className='h-56 w-full' />
-          <Skeleton className='h-56 w-full' />
+          <Skeleton className='h-52 w-full rounded-xl' />
+          <Skeleton className='h-52 w-full rounded-xl' />
+          <Skeleton className='h-52 w-full rounded-xl' />
         </div>
       ) : workflows.length === 0 ? (
-        <Empty className='border'>
+        <Empty className='rounded-lg border bg-card py-16'>
           <EmptyHeader>
             <EmptyMedia variant='icon'>
               <WorkflowIcon />
             </EmptyMedia>
-            <EmptyTitle>还没有工作流</EmptyTitle>
-            <EmptyDescription>
-              新建工作流会生成「开始 → Agent A → Agent B → 结束」骨架，进入编辑器后可继续调整节点、连线与输入输出。
-            </EmptyDescription>
+            <EmptyTitle>暂无工作流</EmptyTitle>
           </EmptyHeader>
           <EmptyContent>
             <Button onClick={openCreate} size='sm'>
@@ -267,7 +333,7 @@ function WorkflowsListPage() {
         </Empty>
       ) : (
         <>
-          <div className='mb-4 flex flex-wrap items-center gap-3'>
+          <div className='mb-5 flex flex-wrap items-center gap-3'>
             <InputGroup className='w-full sm:w-72'>
               <InputGroupAddon>
                 <Search />
@@ -293,10 +359,18 @@ function WorkflowsListPage() {
               value={statusFilter}
               variant='outline'
             >
-              <ToggleGroupItem value='all'>全部</ToggleGroupItem>
-              <ToggleGroupItem value='published'>已发布</ToggleGroupItem>
-              <ToggleGroupItem value='unpublished'>未发布</ToggleGroupItem>
-              <ToggleGroupItem value='disabled'>已停用</ToggleGroupItem>
+              <ToggleGroupItem className='tabular-nums' value='all'>
+                全部 ({counts.total})
+              </ToggleGroupItem>
+              <ToggleGroupItem className='tabular-nums' value='published'>
+                已发布 ({counts.published})
+              </ToggleGroupItem>
+              <ToggleGroupItem className='tabular-nums' value='unpublished'>
+                草稿 ({counts.unpublished})
+              </ToggleGroupItem>
+              <ToggleGroupItem className='tabular-nums' value='disabled'>
+                已停用 ({counts.disabled})
+              </ToggleGroupItem>
             </ToggleGroup>
             {hasFilter && (
               <Button
@@ -311,7 +385,7 @@ function WorkflowsListPage() {
           </div>
 
           {filteredWorkflows.length === 0 ? (
-            <Empty className='border'>
+            <Empty className='rounded-xl border bg-card'>
               <EmptyHeader>
                 <EmptyMedia variant='icon'>
                   <Search />
@@ -331,72 +405,178 @@ function WorkflowsListPage() {
             <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-3'>
               {filteredWorkflows.map((workflow) => {
                 const published = workflow.publishedVersion !== null
+                const canRun = published && workflow.enabled
+                const preview = workflow.nodePreview ?? []
                 return (
-                  <Card key={workflow.id}>
-                    <CardHeader>
-                      <CardTitle className='line-clamp-1 text-base'>
-                        <Link
-                          className='hover:underline'
-                          params={{ workflowId: workflow.id }}
-                          to='/workflows/$workflowId'
-                        >
-                          {workflow.name}
-                        </Link>
-                      </CardTitle>
-                      <CardDescription className='text-xs'>
-                        最近更新于 {formatRelativeTime(workflow.updatedAt)}
-                      </CardDescription>
-                    </CardHeader>
-                    <CardContent className='flex flex-col gap-3 text-xs'>
-                      <div className='flex flex-wrap gap-1.5'>
-                        {published ? (
-                          <Badge>已发布 v{workflow.publishedVersion}</Badge>
-                        ) : (
-                          <Badge variant='secondary'>未发布</Badge>
-                        )}
-                        <Badge variant={workflow.enabled ? 'default' : 'outline'}>
-                          {workflow.enabled ? '已启用' : '已停用'}
-                        </Badge>
-                        <Badge variant='outline'>
-                          并发：
-                          {workflow.concurrencyPolicy === 'reject'
-                            ? '拒绝'
-                            : '允许'}
-                        </Badge>
+                  <Card
+                    className='flex flex-col justify-between transition-colors hover:border-foreground/20'
+                    key={workflow.id}
+                  >
+                    <CardHeader className='pb-3'>
+                      <div className='flex items-start justify-between gap-2'>
+                        <div className='min-w-0 flex-1'>
+                          <CardTitle className='truncate text-base font-semibold'>
+                            <Link
+                              className='hover:underline'
+                              params={{ workflowId: workflow.id }}
+                              to='/workflows/$workflowId'
+                            >
+                              {workflow.name}
+                            </Link>
+                          </CardTitle>
+                          {/* 无胶囊元数据行：语义色文字 + · 分隔 */}
+                          <div className='mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums'>
+                            {published ? (
+                              <span className='font-medium text-emerald-700 dark:text-emerald-400'>
+                                已发布 v{workflow.publishedVersion}
+                              </span>
+                            ) : (
+                              <span className='font-medium text-muted-foreground'>
+                                草稿未发布
+                              </span>
+                            )}
+                            <span className='text-muted-foreground'>·</span>
+                            <span
+                              className={
+                                workflow.enabled
+                                  ? 'text-muted-foreground'
+                                  : 'font-medium text-amber-600 dark:text-amber-400'
+                              }
+                            >
+                              {workflow.enabled ? '已启用' : '已停用'}
+                            </span>
+                            {workflow.concurrencyPolicy === 'reject' && (
+                              <>
+                                <span className='text-muted-foreground'>·</span>
+                                <span className='text-muted-foreground'>
+                                  拒绝并发
+                                </span>
+                              </>
+                            )}
+                            {workflow.triggerCount !== undefined &&
+                              workflow.triggerCount > 0 && (
+                                <>
+                                  <span className='text-muted-foreground'>
+                                    ·
+                                  </span>
+                                  <span className='text-muted-foreground'>
+                                    {workflow.triggerCount} 个触发器
+                                  </span>
+                                </>
+                              )}
+                          </div>
+                        </div>
+
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              aria-label={`${workflow.name} 更多操作`}
+                              className='-mr-1 size-7 shrink-0'
+                              size='icon'
+                              variant='ghost'
+                            >
+                              <MoreHorizontal className='size-4' />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align='end'>
+                            <DropdownMenuItem
+                              onClick={() => openSettings(workflow)}
+                            >
+                              <Settings2 className='size-4' />
+                              运行设置
+                            </DropdownMenuItem>
+                            <DropdownMenuItem asChild>
+                              <Link
+                                search={{ workflowId: workflow.id }}
+                                to='/executions'
+                              >
+                                <History className='size-4' />
+                                查看运行记录
+                              </Link>
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              className='text-destructive focus:text-destructive'
+                              onClick={() => setDeleteTarget(workflow)}
+                            >
+                              <Trash2 className='size-4' />
+                              删除工作流
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                       </div>
-                      <p className='text-muted-foreground'>
-                        {!published
-                          ? '发布后才能正式运行、配置触发器和对外调用。'
-                          : !workflow.enabled
-                            ? '当前已停用，正式运行和触发请求会被拒绝。'
-                            : '可手动运行、配置触发器，或开放给其他系统调用。'}
-                      </p>
+                    </CardHeader>
+
+                    <CardContent className='flex flex-col gap-3 pb-4'>
+                      {preview.length > 0 ? (
+                        <div className='flex flex-wrap items-center gap-1 rounded-md border bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground'>
+                          {preview.map((step, idx) => (
+                            <span
+                              className='inline-flex items-center gap-1'
+                              key={`${step}-${idx}`}
+                            >
+                              {idx > 0 && (
+                                <ArrowRight className='size-3 text-muted-foreground/60' />
+                              )}
+                              <span className='max-w-24 truncate font-medium text-foreground/85'>
+                                {step}
+                              </span>
+                            </span>
+                          ))}
+                          {workflow.nodeCount !== undefined &&
+                            workflow.nodeCount > preview.length && (
+                              <span className='ml-1 text-[11px] text-muted-foreground tabular-nums'>
+                                +{workflow.nodeCount - preview.length}
+                              </span>
+                            )}
+                        </div>
+                      ) : (
+                        <p className='text-xs text-muted-foreground'>
+                          {!published
+                            ? '发布后即可正式运行、配置触发器或对外开放调用。'
+                            : !workflow.enabled
+                              ? '当前已停用，正式运行与触发器请求将被拒绝。'
+                              : '已就绪，可直接运行或通过触发器自动调度。'}
+                        </p>
+                      )}
+
+                      <div className='flex items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums'>
+                        <span>
+                          更新于 {formatRelativeTime(workflow.updatedAt)}
+                        </span>
+                        {workflow.lastRunStatus ? (
+                          <StatusIndicator status={workflow.lastRunStatus} />
+                        ) : (
+                          <span>尚未运行</span>
+                        )}
+                      </div>
                     </CardContent>
-                    <CardFooter className='flex flex-wrap gap-2'>
-                      <Button size='sm' asChild>
+
+                    <CardFooter className='flex items-center justify-between gap-2 border-t pt-3'>
+                      <Button className='flex-1' size='sm' asChild>
                         <Link
                           params={{ workflowId: workflow.id }}
                           to='/workflows/$workflowId'
                         >
-                          {published ? '编辑流程' : '继续编辑'}
+                          <Pencil className='size-3.5' data-icon='inline-start' />
+                          {published ? '编辑流程' : '继续编排'}
                         </Link>
                       </Button>
                       <Button
-                        aria-label={`${workflow.name} 运行设置`}
-                        onClick={() => openSettings(workflow)}
+                        disabled={!canRun}
+                        onClick={() => void openQuickRun(workflow)}
                         size='sm'
+                        title={
+                          !published
+                            ? '请先在编辑器中发布工作流'
+                            : !workflow.enabled
+                              ? '工作流当前已停用'
+                              : '以已发布版本启动一次运行'
+                        }
                         variant='outline'
                       >
-                        <Settings2 data-icon='inline-start' />
-                        运行设置
-                      </Button>
-                      <Button size='sm' variant='ghost' asChild>
-                        <Link
-                          search={{ workflowId: workflow.id }}
-                          to='/executions'
-                        >
-                          查看运行
-                        </Link>
+                        <Play className='size-3.5' data-icon='inline-start' />
+                        运行
                       </Button>
                     </CardFooter>
                   </Card>
@@ -407,48 +587,10 @@ function WorkflowsListPage() {
         </>
       )}
 
-      <Dialog onOpenChange={setCreateOpen} open={createOpen}>
-        <DialogContent className='sm:max-w-md'>
-          <DialogHeader>
-            <DialogTitle>新建工作流</DialogTitle>
-            <DialogDescription>
-              创建后进入编辑器，系统会预置「开始 → Agent A → Agent B → 结束」骨架，可继续调整节点与连线。
-            </DialogDescription>
-          </DialogHeader>
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor='new-workflow-name'>工作流名称</FieldLabel>
-              <Input
-                autoFocus
-                id='new-workflow-name'
-                onChange={(event) => setName(event.target.value)}
-                onFocus={(event) => event.currentTarget.select()}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !creating) {
-                    void handleCreate()
-                  }
-                }}
-                placeholder='例如：每日日报生成'
-                value={name}
-              />
-            </Field>
-          </FieldGroup>
-          <DialogFooter>
-            <Button
-              disabled={creating}
-              onClick={() => setCreateOpen(false)}
-              variant='outline'
-            >
-              取消
-            </Button>
-            <Button disabled={creating} onClick={() => void handleCreate()}>
-              {creating && <Spinner data-icon='inline-start' />}
-              创建并进入编辑
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {/* 场景初始化建流弹窗 */}
+      <CreateWorkflowDialog onOpenChange={setCreateOpen} open={createOpen} />
 
+      {/* 运行设置弹窗 */}
       <Dialog
         onOpenChange={(open) => {
           if (!open) setSettingsTarget(null)
@@ -459,7 +601,7 @@ function WorkflowsListPage() {
           <DialogHeader>
             <DialogTitle>运行设置</DialogTitle>
             <DialogDescription>
-              {settingsTarget?.name} · 只影响正式运行是否被接收，不影响草稿测试
+              {settingsTarget?.name} · 仅控制正式运行策略，不影响草稿测试
             </DialogDescription>
           </DialogHeader>
           <FieldGroup>
@@ -471,11 +613,9 @@ function WorkflowsListPage() {
                 onCheckedChange={setSettingsEnabled}
               />
               <FieldContent>
-                <FieldLabel htmlFor='workflow-enabled'>
-                  允许正式运行
-                </FieldLabel>
+                <FieldLabel htmlFor='workflow-enabled'>允许正式运行</FieldLabel>
                 <FieldDescription>
-                  关闭后，手动运行、触发器和外部调用都会被拒绝，并记录原因
+                  关闭后，手动运行、触发器和外部调用都会被拒绝并留痕
                 </FieldDescription>
               </FieldContent>
             </Field>
@@ -499,7 +639,7 @@ function WorkflowsListPage() {
                 </SelectContent>
               </Select>
               <FieldDescription>
-                选择拒绝时，如果该工作流已有运行中的实例，新的正式运行会被拒绝
+                选择拒绝时，若已有运行中实例，新的正式运行会被拦截
               </FieldDescription>
             </Field>
           </FieldGroup>
@@ -521,6 +661,77 @@ function WorkflowsListPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* 快捷正式运行弹窗 */}
+      <Dialog
+        onOpenChange={(open) => {
+          if (!open) {
+            setRunTarget(null)
+            setRunDetail(null)
+          }
+        }}
+        open={runTarget !== null}
+      >
+        <DialogContent className='sm:max-w-lg'>
+          <DialogHeader>
+            <DialogTitle>运行「{runTarget?.name}」</DialogTitle>
+            <DialogDescription>
+              基于当前正式版本 v{runTarget?.publishedVersion ?? '—'} 启动运行
+            </DialogDescription>
+          </DialogHeader>
+          {runDetailLoading ? (
+            <div className='flex flex-col gap-3 py-4'>
+              <Skeleton className='h-9 w-full' />
+              <Skeleton className='h-9 w-full' />
+            </div>
+          ) : (
+            <StartInputFields
+              disabled={startingRun}
+              errors={runConversion.errors}
+              idPrefix='quick-run'
+              onChange={setRunRaw}
+              raw={runRaw}
+              schema={runSchema}
+              showErrors={runShowErrors}
+            />
+          )}
+          <DialogFooter>
+            <Button
+              disabled={startingRun}
+              onClick={() => setRunTarget(null)}
+              variant='outline'
+            >
+              取消
+            </Button>
+            <Button
+              disabled={runDetailLoading || startingRun}
+              onClick={() => void handleQuickRunSubmit()}
+            >
+              {startingRun ? (
+                <Spinner data-icon='inline-start' />
+              ) : (
+                <Play className='size-3.5' data-icon='inline-start' />
+              )}
+              立即运行
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 删除工作流二次确认 */}
+      <ConfirmDialog
+        cancelBtnText='取消'
+        confirmText='确认删除'
+        desc={`删除后「${deleteTarget?.name ?? ''}」将从工作流列表中移除，且不可撤销。`}
+        destructive
+        handleConfirm={() => void handleDelete()}
+        isLoading={deleting}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null)
+        }}
+        open={deleteTarget !== null}
+        title='删除工作流'
+      />
     </Main>
   )
 }

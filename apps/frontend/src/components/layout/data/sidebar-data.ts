@@ -33,7 +33,7 @@ export const sidebarData: SidebarData = {
           icon: LayoutDashboard,
         },
         {
-          title: '工作流',
+          title: '流程中心',
           url: '/workflows',
           icon: Workflow,
         },
@@ -43,12 +43,17 @@ export const sidebarData: SidebarData = {
           icon: Activity,
         },
         {
-          title: '人工任务',
+          title: '人工协同',
           url: '/human-tasks',
           icon: UserCheck,
         },
+      ],
+    },
+    {
+      title: '集成与复用',
+      items: [
         {
-          title: '能力与分享',
+          title: '能力开放与分享',
           url: '/capabilities',
           icon: Boxes,
         },

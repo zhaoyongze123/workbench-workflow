@@ -62,14 +62,21 @@ export function TemplateAutocomplete({
 }: TemplateAutocompleteProps) {
   const selectedNodeId = useSelectedNodeId()
   const variables = useVisibleVariables(currentNodeId ?? selectedNodeId)
-  const [selectedIndex, setSelectedIndex] = useState(0)
+  const [selectionState, setSelectionState] = useState({
+    filter,
+    index: 0,
+  })
   const menuRef = useRef<HTMLDivElement>(null)
-  const [mounted, setMounted] = useState(false)
+  const selectedIndex =
+    selectionState.filter === filter ? selectionState.index : 0
 
-  useEffect(() => {
-    setMounted(true)
-    return () => setMounted(false)
-  }, [])
+  const setSelectedIndex = (updater: number | ((prev: number) => number)) => {
+    setSelectionState((prev) => {
+      const current = prev.filter === filter ? prev.index : 0
+      const next = typeof updater === 'function' ? updater(current) : updater
+      return { filter, index: next }
+    })
+  }
 
   const options = variables.map((variable) => ({
     token: variable.token,
@@ -84,10 +91,6 @@ export function TemplateAutocomplete({
   const filteredOptions = normalizedFilter
     ? options.filter((option) => option.searchText.includes(normalizedFilter))
     : options
-
-  useEffect(() => {
-    setSelectedIndex(0)
-  }, [filter])
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -132,7 +135,7 @@ export function TemplateAutocomplete({
     }
   }, [selectedIndex])
 
-  if (!isOpen || filteredOptions.length === 0 || !mounted) {
+  if (!isOpen || filteredOptions.length === 0 || typeof document === 'undefined') {
     return null
   }
 

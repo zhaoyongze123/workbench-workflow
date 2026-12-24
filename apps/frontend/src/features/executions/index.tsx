@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
+import { useQueryClient } from '@tanstack/react-query'
 import type { SchemaField } from '@workbench-workflow/contracts'
 import {
   ChevronDown,
@@ -14,7 +15,6 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -73,23 +73,31 @@ import {
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Main } from '@/components/layout/main'
+import { RichResultView } from '@/components/rich-result-view'
+import { StatusIndicator } from '@/components/status-indicator'
 import * as opsApi from '@/features/operations/api'
 import { ConfirmDialog } from '@/features/operations/confirm-dialog'
 import { HumanOutputForm } from '@/features/operations/human-output-form'
+import {
+  invalidateRunData,
+  useGlobalRunsQuery,
+  useRunDetailQuery,
+  useRunEventsQuery,
+  useWorkflowDetailQuery,
+  useWorkflowsQuery,
+} from '@/features/operations/queries'
 import {
   durationBetween,
   formatDateTime,
   formatDuration,
   formatRelativeTime,
   isActiveRunStatus,
-  runStatusLabel,
-  runStatusVariant,
   sourceLabel,
-  taskStatusLabel,
-  taskStatusVariant,
 } from '@/features/operations/run-status'
 import { getStartSchema } from '@/features/operations/start-input-form'
+import { useRunStream } from '@/features/operations/use-run-stream'
 import * as workflowsApi from '@/features/workflows/api/workflows-api'
+import { ExecutionTopology } from './execution-topology'
 
 export interface ExecutionsSearch {
   status?: string
@@ -111,19 +119,18 @@ const PAGE_SIZE = 10
 function taskTypeLabel(type: string | null): string {
   switch (type) {
     case 'HUMAN':
-      return '人工'
+      return '人工确认'
     case 'AGENT':
       return 'Agent'
     case 'TASK':
-      return '任务'
+      return '步骤'
     case 'SUB_WORKFLOW':
       return '子流程'
     default:
-      return type ?? '任务'
+      return type ?? '步骤'
   }
 }
 
-/** 去掉后端原因中的全大写错误码前缀，保留面向用户的中文说明 */
 function readableReason(reason: string | null): string {
   if (!reason) return ''
   const cleaned = reason.replace(/^[A-Z][A-Z0-9_]{2,}:\s*/, '').trim()
@@ -138,88 +145,20 @@ function isPendingHumanTask(task: workflowsApi.RunTaskView): boolean {
   )
 }
 
-function isPrimitiveValue(
-  value: unknown
-): value is string | number | boolean | null {
-  return (
-    value === null ||
-    typeof value === 'string' ||
-    typeof value === 'number' ||
-    typeof value === 'boolean'
-  )
-}
-
-function PayloadView({
-  data,
-  labels,
-  emptyText = '暂无数据',
-}: {
-  data: Record<string, unknown> | null | undefined
-  labels?: Record<string, string>
-  emptyText?: string
-}) {
-  const entries = Object.entries(data ?? {})
-  if (entries.length === 0) {
-    return <p className='text-sm text-muted-foreground'>{emptyText}</p>
-  }
-  return (
-    <dl className='flex flex-col gap-3 rounded-md border bg-muted/30 p-3 text-sm'>
-      {entries.map(([key, value]) => {
-        const label = labels?.[key]
-        return (
-          <div className='flex flex-col gap-1 sm:flex-row sm:gap-3' key={key}>
-            <dt className='w-44 shrink-0 text-muted-foreground'>
-              {label ?? key}
-              {label ? (
-                <span className='ml-1 font-mono text-xs'>({key})</span>
-              ) : null}
-            </dt>
-            <dd className='min-w-0 break-words'>
-              {isPrimitiveValue(value) ? (
-                <span className={value === null ? 'text-muted-foreground' : ''}>
-                  {value === null
-                    ? '（空）'
-                    : typeof value === 'boolean'
-                      ? value
-                        ? '是'
-                        : '否'
-                      : String(value)}
-                </span>
-              ) : (
-                <pre className='max-h-40 overflow-auto rounded bg-muted/50 p-2 font-mono text-xs'>
-                  {JSON.stringify(value, null, 2)}
-                </pre>
-              )}
-            </dd>
-          </div>
-        )
-      })}
-    </dl>
-  )
-}
-
-/** 执行中心：全局运行筛选/分页、运行控制、渐进式详情与人工处理；支持 URL 深链 */
+/** 执行中心：TanStack Query 驱动的运行筛选、分页、实时只读拓扑视图与人工任务处理 */
 export function ExecutionsPage({
   search,
   onSearchChange,
 }: ExecutionsPageProps) {
-  const [workflows, setWorkflows] = useState<workflowsApi.WorkflowSummary[]>([])
-  const [items, setItems] = useState<workflowsApi.RunView[]>([])
-  const [total, setTotal] = useState(0)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [offset, setOffset] = useState(0)
+  const queryClient = useQueryClient()
+  const filterKey = `${search.status ?? ''}|${search.workflowId ?? ''}|${search.kind ?? ''}|${search.source ?? ''}`
+  const [pagination, setPagination] = useState({ key: filterKey, offset: 0 })
+  const offset = pagination.key === filterKey ? pagination.offset : 0
+  const setOffset = (nextOffset: number) =>
+    setPagination({ key: filterKey, offset: nextOffset })
 
-  const [detailOpen, setDetailOpen] = useState(false)
   const [detailTab, setDetailTab] = useState<DetailTab>('overview')
-  const [detail, setDetail] = useState<workflowsApi.RunView | null>(null)
-  const [detailLoading, setDetailLoading] = useState(false)
-  const [detailError, setDetailError] = useState<string | null>(null)
-  const [events, setEvents] = useState<
-    Awaited<ReturnType<typeof opsApi.getRunEvents>>
-  >([])
-  const [workflowDetail, setWorkflowDetail] =
-    useState<workflowsApi.WorkflowDraftResponse | null>(null)
+  const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null)
   const [acting, setActing] = useState<string | null>(null)
   const [cancelOpen, setCancelOpen] = useState(false)
 
@@ -232,20 +171,9 @@ export function ExecutionsPage({
   const [humanOutput, setHumanOutput] = useState<Record<string, unknown>>({})
   const [humanValid, setHumanValid] = useState(true)
   const [submittingHuman, setSubmittingHuman] = useState(false)
-  const detailRunIdRef = useRef<string | null>(null)
 
-  useEffect(() => {
-    workflowsApi
-      .listWorkflows()
-      .then(setWorkflows)
-      .catch(() => undefined)
-  }, [])
-
-  // 外部通过 URL 改变筛选时（如从概览跳转失败运行）重置分页
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setOffset(0)
-  }, [search.status, search.workflowId, search.kind, search.source])
+  const workflowsQuery = useWorkflowsQuery()
+  const workflows = workflowsQuery.data ?? []
 
   const filters = useMemo<opsApi.GlobalRunFilters>(
     () => ({
@@ -259,33 +187,20 @@ export function ExecutionsPage({
     [search.status, search.workflowId, search.kind, search.source, offset]
   )
 
-  const loadRuns = useCallback(
-    async (showLoading = true) => {
-      if (showLoading) setLoading(true)
-      try {
-        const result = await opsApi.listGlobalRuns(filters)
-        setItems(result.items)
-        setTotal(result.total)
-        setError(null)
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
-      } finally {
-        if (showLoading) setLoading(false)
-      }
-    },
-    [filters]
-  )
+  const runsQuery = useGlobalRunsQuery(filters)
+  const items = runsQuery.data?.items ?? []
+  const total = runsQuery.data?.total ?? 0
 
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadRuns()
-  }, [loadRuns])
-
-  useEffect(() => {
-    if (!items.some((run) => isActiveRunStatus(run.status))) return
-    const timer = window.setTimeout(() => void loadRuns(false), 3000)
-    return () => window.clearTimeout(timer)
-  }, [items, loadRuns])
+  const activeRunId = search.runId ?? null
+  const detailOpen = Boolean(activeRunId)
+  const detailQuery = useRunDetailQuery(activeRunId)
+  const detail = detailQuery.data ?? null
+  const detailIsActive = detail ? isActiveRunStatus(detail.status) : false
+  useRunStream(activeRunId, { enabled: detailOpen && detailIsActive })
+  const eventsQuery = useRunEventsQuery(activeRunId, detailIsActive)
+  const events = eventsQuery.data ?? []
+  const workflowDetailQuery = useWorkflowDetailQuery(detail?.workflowId ?? null)
+  const workflowDetail = workflowDetailQuery.data ?? null
 
   const updateFilter = (patch: Partial<ExecutionsSearch>) => {
     setOffset(0)
@@ -297,60 +212,13 @@ export function ExecutionsPage({
     onSearchChange({})
   }
 
-  const loadDetail = useCallback(async (runId: string) => {
-    setDetailLoading(true)
-    setDetailError(null)
-    try {
-      const run = await workflowsApi.getWorkflowRun(runId)
-      setDetail(run)
-      const [eventList, workflow] = await Promise.all([
-        opsApi.getRunEvents(runId).catch(() => []),
-        workflowsApi.getWorkflow(run.workflowId).catch(() => null),
-      ])
-      setEvents(eventList)
-      setWorkflowDetail(workflow)
-    } catch (err) {
-      setDetailError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setDetailLoading(false)
-    }
-  }, [])
-
   const openDetail = (runId: string, tab: DetailTab = 'overview') => {
-    detailRunIdRef.current = runId
-    setDetailOpen(true)
     setDetailTab(tab)
-    setDetail(null)
-    setEvents([])
-    setWorkflowDetail(null)
-    void loadDetail(runId)
+    setFocusedNodeId(null)
     if (search.runId !== runId) {
       onSearchChange({ ...search, runId })
     }
   }
-
-  // 支持 /executions?runId=xxx 深链：从概览、人工任务或触发记录直达运行详情
-  useEffect(() => {
-    const runId = search.runId
-    if (!runId || detailRunIdRef.current === runId) return
-    detailRunIdRef.current = runId
-    setDetailTab('overview')
-    setDetailOpen(true)
-    setDetail(null)
-    setEvents([])
-    setWorkflowDetail(null)
-    void loadDetail(runId)
-  }, [search.runId, loadDetail])
-
-  useEffect(() => {
-    if (!detailOpen || !detail) return
-    if (!isActiveRunStatus(detail.status)) return
-    const timer = window.setTimeout(() => {
-      const id = detailRunIdRef.current
-      if (id) void loadDetail(id)
-    }, 2000)
-    return () => window.clearTimeout(timer)
-  }, [detail, detailOpen, loadDetail])
 
   const handleAction = async (
     action: 'cancel' | 'pause' | 'resume' | 'retry' | 'rerun'
@@ -360,16 +228,16 @@ export function ExecutionsPage({
     try {
       if (action === 'rerun') {
         const result = await opsApi.rerunRun(detail.runId)
+        await invalidateRunData(queryClient, result.runId)
         toast.success('已启动新的运行', {
           action: {
             label: '查看新运行',
             onClick: () => openDetail(result.runId),
           },
         })
-        await loadRuns(false)
       } else {
-        const updated = await opsApi.controlRun(detail.runId, action)
-        setDetail(updated)
+        await opsApi.controlRun(detail.runId, action)
+        await invalidateRunData(queryClient, detail.runId)
         toast.success(
           action === 'cancel'
             ? '已请求取消运行'
@@ -379,8 +247,6 @@ export function ExecutionsPage({
                 ? '已恢复运行'
                 : '已请求重试失败任务'
         )
-        await loadRuns(false)
-        await loadDetail(updated.runId)
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
@@ -433,10 +299,9 @@ export function ExecutionsPage({
         humanTask.taskId,
         humanOutput
       )
+      await invalidateRunData(queryClient, detail.runId)
       toast.success('已提交，流程继续执行')
       setHumanTask(null)
-      await loadDetail(detail.runId)
-      await loadRuns(false)
     } catch (err) {
       toast.error(
         `提交人工任务失败：${err instanceof Error ? err.message : String(err)}`
@@ -452,7 +317,6 @@ export function ExecutionsPage({
   const advancedFilterCount = (search.kind ? 1 : 0) + (search.source ? 1 : 0)
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1
-  const hasRunning = items.some((run) => isActiveRunStatus(run.status))
   const startSchema = getStartSchema(workflowDetail?.business)
   const inputLabels = Object.fromEntries(
     startSchema.map((field) => [field.name, field.description || field.name])
@@ -463,34 +327,24 @@ export function ExecutionsPage({
 
   return (
     <Main>
-      <div className='mb-6 flex flex-wrap items-start justify-between gap-3'>
-        <div className='flex flex-col gap-1'>
-          <h1 className='text-2xl font-bold tracking-tight'>执行中心</h1>
-          <p className='text-sm text-muted-foreground'>
-            查看每次运行的结果，处理等待人工确认的步骤，或重试失败的运行
-          </p>
-        </div>
-        <div className='flex items-center gap-2'>
-          {hasRunning && (
-            <Badge variant='secondary'>运行中自动刷新</Badge>
+      <div className='mb-6 flex flex-wrap items-center justify-between gap-3'>
+        <h1 className='text-xl font-semibold tracking-tight'>执行中心</h1>
+        <Button
+          disabled={runsQuery.isFetching}
+          onClick={() => void runsQuery.refetch()}
+          size='sm'
+          variant='outline'
+        >
+          {runsQuery.isFetching ? (
+            <Spinner data-icon='inline-start' />
+          ) : (
+            <RefreshCw data-icon='inline-start' />
           )}
-          <Button
-            disabled={loading}
-            onClick={() => void loadRuns()}
-            size='sm'
-            variant='outline'
-          >
-            {loading ? (
-              <Spinner data-icon='inline-start' />
-            ) : (
-              <RefreshCw data-icon='inline-start' />
-            )}
-            刷新
-          </Button>
-        </div>
+          刷新
+        </Button>
       </div>
 
-      <Collapsible className='mb-4'>
+      <Collapsible className='mb-5'>
         <div className='flex flex-wrap items-end gap-3'>
           <Field className='w-full sm:w-56'>
             <FieldLabel htmlFor='run-filter-workflow'>工作流</FieldLabel>
@@ -544,9 +398,7 @@ export function ExecutionsPage({
             <Button size='sm' variant='outline'>
               <ChevronDown data-icon='inline-start' />
               更多筛选
-              {advancedFilterCount > 0 && (
-                <Badge variant='secondary'>{advancedFilterCount}</Badge>
-              )}
+              {advancedFilterCount > 0 ? ` (${advancedFilterCount})` : ''}
             </Button>
           </CollapsibleTrigger>
           {hasFilters && (
@@ -610,26 +462,34 @@ export function ExecutionsPage({
         </CollapsibleContent>
       </Collapsible>
 
-      {error && (
+      {runsQuery.isError && (
         <Alert className='mb-4' variant='destructive'>
-          <AlertTitle>加载运行失败</AlertTitle>
+          <AlertTitle>加载运行记录失败</AlertTitle>
           <AlertDescription className='flex flex-col items-start gap-2'>
-            <span>{error}</span>
-            <Button onClick={() => void loadRuns()} size='sm' variant='outline'>
+            <span>
+              {runsQuery.error instanceof Error
+                ? runsQuery.error.message
+                : String(runsQuery.error)}
+            </span>
+            <Button
+              onClick={() => void runsQuery.refetch()}
+              size='sm'
+              variant='outline'
+            >
               重试
             </Button>
           </AlertDescription>
         </Alert>
       )}
 
-      {loading && items.length === 0 ? (
+      {runsQuery.isLoading && items.length === 0 ? (
         <div className='flex flex-col gap-3'>
-          <Skeleton className='h-20 w-full' />
-          <Skeleton className='h-20 w-full' />
-          <Skeleton className='h-20 w-full' />
+          <Skeleton className='h-16 w-full rounded-xl' />
+          <Skeleton className='h-16 w-full rounded-xl' />
+          <Skeleton className='h-16 w-full rounded-xl' />
         </div>
       ) : items.length === 0 ? (
-        <Empty className='border'>
+        <Empty className='rounded-xl border bg-card'>
           <EmptyHeader>
             <EmptyMedia variant='icon'>
               <Play />
@@ -640,7 +500,7 @@ export function ExecutionsPage({
             <EmptyDescription>
               {hasFilters
                 ? '可以调整筛选条件，或清除筛选查看全部运行。'
-                : '在工作流编辑器中发布并运行；也可以在开始节点配置触发方式，让流程自动启动。'}
+                : '在流程中心发布并运行工作流，或在开始节点配置触发器，运行记录会自动显示在这里。'}
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent className='flex flex-wrap justify-center gap-2'>
@@ -650,7 +510,7 @@ export function ExecutionsPage({
               </Button>
             ) : (
               <Button size='sm' asChild>
-                <Link to='/workflows'>打开工作流</Link>
+                <Link to='/workflows'>前往流程中心</Link>
               </Button>
             )}
           </EmptyContent>
@@ -658,20 +518,20 @@ export function ExecutionsPage({
       ) : (
         <>
           <Card className='hidden md:block'>
-            <CardHeader>
-              <CardTitle>运行列表</CardTitle>
-              <CardDescription>
-                共 {total} 条记录，当前第 {offset + 1} -{' '}
-                {Math.min(offset + PAGE_SIZE, total)} 条；状态实时更新
+            <CardHeader className='pb-3'>
+              <CardTitle className='text-base'>运行列表</CardTitle>
+              <CardDescription className='text-xs tabular-nums'>
+                共 {total} 条记录，当前展示第 {offset + 1} -{' '}
+                {Math.min(offset + PAGE_SIZE, total)} 条
               </CardDescription>
             </CardHeader>
-            <CardContent className='flex flex-col gap-4'>
+            <CardContent className='pt-0'>
               <Table>
                 <TableHeader>
                   <TableRow>
                     <TableHead>工作流</TableHead>
                     <TableHead>状态</TableHead>
-                    <TableHead>类型 / 来源</TableHead>
+                    <TableHead>类型与来源</TableHead>
                     <TableHead>开始时间</TableHead>
                     <TableHead>耗时 / 步骤</TableHead>
                     <TableHead className='text-right'>操作</TableHead>
@@ -686,20 +546,18 @@ export function ExecutionsPage({
                     return (
                       <TableRow data-testid='run-row' key={run.runId}>
                         <TableCell>
-                          <div className='flex flex-col gap-1'>
+                          <div className='flex flex-col gap-0.5'>
                             <span className='font-medium'>
                               {run.workflowName ?? run.workflowId}
                             </span>
-                            <span className='text-xs text-muted-foreground'>
+                            <span className='text-xs text-muted-foreground tabular-nums'>
                               v{run.workflowVersion}
                             </span>
                           </div>
                         </TableCell>
                         <TableCell>
-                          <div className='flex flex-wrap items-center gap-1.5'>
-                            <Badge variant={runStatusVariant(run.status)}>
-                              {runStatusLabel(run.status)}
-                            </Badge>
+                          <div className='flex flex-wrap items-center gap-2'>
+                            <StatusIndicator status={run.status} />
                             {pendingHumans > 0 && (
                               <Button
                                 onClick={() => openDetail(run.runId, 'tasks')}
@@ -707,35 +565,28 @@ export function ExecutionsPage({
                                 variant='outline'
                               >
                                 <UserCheck data-icon='inline-start' />
-                                处理人工任务（{pendingHumans}）
+                                待人工处理 ({pendingHumans})
                               </Button>
                             )}
                           </div>
                         </TableCell>
-                        <TableCell>
-                          <div className='flex flex-wrap items-center gap-1.5'>
-                            <Badge
-                              variant={
-                                run.kind === 'test' ? 'outline' : 'secondary'
-                              }
-                            >
-                              {run.kind === 'test' ? '草稿测试' : '正式运行'}
-                            </Badge>
-                            <Badge variant='outline'>
-                              {sourceLabel(run.source)}
-                            </Badge>
-                          </div>
+                        <TableCell className='text-xs text-muted-foreground'>
+                          <span>
+                            {run.kind === 'test' ? '草稿测试' : '正式运行'}
+                          </span>
+                          <span className='mx-1.5'>·</span>
+                          <span>{sourceLabel(run.source)}</span>
                         </TableCell>
-                        <TableCell className='text-xs'>
+                        <TableCell className='text-xs tabular-nums'>
                           <div>{formatDateTime(run.createdAt)}</div>
                           <div className='text-muted-foreground'>
                             {formatRelativeTime(run.createdAt)}
                           </div>
                         </TableCell>
-                        <TableCell className='text-xs'>
+                        <TableCell className='text-xs tabular-nums'>
                           <div>{formatDuration(duration)}</div>
                           <div className='text-muted-foreground'>
-                            {run.tasks.length} 个步骤
+                            {run.tasks.length} 步
                           </div>
                         </TableCell>
                         <TableCell className='text-right'>
@@ -763,37 +614,26 @@ export function ExecutionsPage({
               ).length
               return (
                 <Card data-testid='run-card' key={run.runId}>
-                  <CardHeader>
+                  <CardHeader className='pb-3'>
                     <div className='flex items-start justify-between gap-2'>
                       <div className='flex flex-col gap-1'>
                         <CardTitle className='text-base'>
                           {run.workflowName ?? run.workflowId}
                         </CardTitle>
-                        <CardDescription className='text-xs'>
-                          v{run.workflowVersion} · {sourceLabel(run.source)} ·{' '}
-                          {formatRelativeTime(run.createdAt)}
+                        <CardDescription className='text-xs tabular-nums'>
+                          v{run.workflowVersion} ·{' '}
+                          {run.kind === 'test' ? '草稿测试' : '正式运行'} ·{' '}
+                          {sourceLabel(run.source)}
                         </CardDescription>
                       </div>
-                      <Badge variant={runStatusVariant(run.status)}>
-                        {runStatusLabel(run.status)}
-                      </Badge>
+                      <StatusIndicator status={run.status} />
                     </div>
                   </CardHeader>
                   <CardContent className='flex flex-col gap-3 text-xs'>
-                    <div className='flex flex-wrap gap-1.5'>
-                      <Badge
-                        variant={run.kind === 'test' ? 'outline' : 'secondary'}
-                      >
-                        {run.kind === 'test' ? '草稿测试' : '正式运行'}
-                      </Badge>
-                      <Badge variant='outline'>
-                        {run.tasks.length} 个步骤
-                        {duration !== null
-                          ? ` · ${formatDuration(duration)}`
-                          : run.status === 'RUNNING'
-                            ? ' · 运行中'
-                            : ''}
-                      </Badge>
+                    <div className='text-muted-foreground tabular-nums'>
+                      {formatRelativeTime(run.createdAt)} · {run.tasks.length}{' '}
+                      步
+                      {duration !== null ? ` · ${formatDuration(duration)}` : ''}
                     </div>
                     <div className='flex flex-wrap gap-2'>
                       <Button
@@ -809,7 +649,7 @@ export function ExecutionsPage({
                           size='sm'
                         >
                           <UserCheck data-icon='inline-start' />
-                          处理人工任务（{pendingHumans}）
+                          处理人工任务 ({pendingHumans})
                         </Button>
                       )}
                     </div>
@@ -821,12 +661,12 @@ export function ExecutionsPage({
 
           {total > PAGE_SIZE && (
             <div className='mt-4 flex items-center justify-between gap-2'>
-              <span className='text-xs text-muted-foreground'>
+              <span className='text-xs text-muted-foreground tabular-nums'>
                 第 {currentPage} / {totalPages} 页 · 共 {total} 条
               </span>
               <div className='flex items-center gap-2'>
                 <Button
-                  disabled={offset === 0 || loading}
+                  disabled={offset === 0 || runsQuery.isFetching}
                   onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
                   size='sm'
                   variant='outline'
@@ -834,7 +674,7 @@ export function ExecutionsPage({
                   上一页
                 </Button>
                 <Button
-                  disabled={offset + PAGE_SIZE >= total || loading}
+                  disabled={offset + PAGE_SIZE >= total || runsQuery.isFetching}
                   onClick={() => setOffset(offset + PAGE_SIZE)}
                   size='sm'
                   variant='outline'
@@ -849,10 +689,9 @@ export function ExecutionsPage({
 
       <Sheet
         onOpenChange={(open) => {
-          setDetailOpen(open)
           if (!open) {
             setHumanTask(null)
-            detailRunIdRef.current = null
+            setFocusedNodeId(null)
             if (search.runId) {
               onSearchChange({ ...search, runId: undefined })
             }
@@ -861,143 +700,147 @@ export function ExecutionsPage({
         open={detailOpen}
       >
         <SheetContent
-          className='w-full overflow-y-auto sm:max-w-xl'
+          className='w-full overflow-y-auto sm:max-w-2xl'
           side='right'
         >
           <SheetHeader>
             <SheetTitle>运行详情</SheetTitle>
-            <SheetDescription>
+            <SheetDescription className='tabular-nums'>
               {detail
-                ? `${detail.workflowName ?? detail.workflowId} · v${detail.workflowVersion} · ${sourceLabel(detail.source)}`
+                ? `${detail.workflowName ?? detail.workflowId} · v${detail.workflowVersion} · ${detail.kind === 'test' ? '草稿测试' : '正式运行'} · ${sourceLabel(detail.source)}`
                 : '正在读取运行详情…'}
             </SheetDescription>
           </SheetHeader>
 
-          {detailLoading && !detail ? (
+          {detailQuery.isLoading && !detail ? (
             <div className='flex flex-col gap-3 px-4 pb-4'>
-              <Skeleton className='h-8 w-64' />
-              <Skeleton className='h-28 w-full' />
-              <Skeleton className='h-40 w-full' />
+              <Skeleton className='h-56 w-full rounded-lg' />
+              <Skeleton className='h-28 w-full rounded-lg' />
             </div>
-          ) : detailError ? (
+          ) : detailQuery.isError ? (
             <div className='px-4 pb-4'>
               <Alert variant='destructive'>
                 <AlertTitle>读取运行详情失败</AlertTitle>
-                <AlertDescription>{detailError}</AlertDescription>
+                <AlertDescription>
+                  {detailQuery.error instanceof Error
+                    ? detailQuery.error.message
+                    : String(detailQuery.error)}
+                </AlertDescription>
               </Alert>
             </div>
           ) : detail ? (
             <div className='flex flex-col gap-4 px-4 pb-6'>
-              <div className='flex flex-wrap items-center gap-2'>
-                <Badge variant={runStatusVariant(detail.status)}>
-                  {runStatusLabel(detail.status)}
-                </Badge>
-                <Badge variant='outline'>
-                  {detail.kind === 'test' ? '草稿测试' : '正式运行'}
-                </Badge>
-                <Badge variant='secondary'>
-                  {sourceLabel(detail.source)}
-                </Badge>
-              </div>
-
-              <div className='flex flex-wrap gap-2'>
-                {pendingTasks.length > 0 && (
-                  <Button
-                    onClick={() =>
-                      openHumanDialog({
-                        taskId: pendingTasks[0].taskId!,
-                        referenceTaskName:
-                          pendingTasks[0].referenceTaskName,
-                        inputData: pendingTasks[0].inputData,
-                      })
-                    }
-                    size='sm'
-                  >
-                    <UserCheck data-icon='inline-start' />
-                    处理人工任务（{pendingTasks.length}）
-                  </Button>
-                )}
-                {detail.status === 'RUNNING' && (
-                  <Button
-                    disabled={acting !== null}
-                    onClick={() => void handleAction('pause')}
-                    size='sm'
-                    variant='outline'
-                  >
-                    <Pause data-icon='inline-start' />
-                    暂停
-                  </Button>
-                )}
-                {detail.status === 'PAUSED' && (
-                  <Button
-                    disabled={acting !== null}
-                    onClick={() => void handleAction('resume')}
-                    size='sm'
-                    variant='outline'
-                  >
-                    恢复运行
-                  </Button>
-                )}
-                {['FAILED', 'TERMINATED', 'TIMED_OUT'].includes(
-                  detail.status
-                ) && (
-                  <Button
-                    disabled={acting !== null}
-                    onClick={() => void handleAction('retry')}
-                    size='sm'
-                    variant='outline'
-                  >
-                    重试失败任务
-                  </Button>
-                )}
-                <Button
-                  disabled={acting !== null}
-                  onClick={() => void handleAction('rerun')}
-                  size='sm'
-                  variant='outline'
-                >
-                  {acting === 'rerun' ? (
-                    <Spinner data-icon='inline-start' />
-                  ) : (
-                    <RotateCcw data-icon='inline-start' />
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <div className='flex flex-wrap items-center gap-3 text-xs tabular-nums'>
+                  <StatusIndicator status={detail.status} />
+                  <span className='text-muted-foreground'>
+                    {formatDateTime(detail.createdAt)}
+                  </span>
+                  {durationBetween(detail.startTime, detail.endTime) !==
+                    null && (
+                    <span className='text-muted-foreground'>
+                      耗时{' '}
+                      {formatDuration(
+                        durationBetween(detail.startTime, detail.endTime)
+                      )}
+                    </span>
                   )}
-                  重新执行
-                </Button>
-                {isActiveRunStatus(detail.status) && (
+                </div>
+
+                <div className='flex flex-wrap items-center gap-1.5'>
+                  {pendingTasks.length > 0 && (
+                    <Button
+                      onClick={() =>
+                        openHumanDialog({
+                          taskId: pendingTasks[0].taskId!,
+                          referenceTaskName: pendingTasks[0].referenceTaskName,
+                          inputData: pendingTasks[0].inputData,
+                        })
+                      }
+                      size='sm'
+                    >
+                      <UserCheck data-icon='inline-start' />
+                      处理人工任务 ({pendingTasks.length})
+                    </Button>
+                  )}
+                  {detail.status === 'RUNNING' && (
+                    <Button
+                      disabled={acting !== null}
+                      onClick={() => void handleAction('pause')}
+                      size='sm'
+                      variant='outline'
+                    >
+                      <Pause data-icon='inline-start' />
+                      暂停
+                    </Button>
+                  )}
+                  {detail.status === 'PAUSED' && (
+                    <Button
+                      disabled={acting !== null}
+                      onClick={() => void handleAction('resume')}
+                      size='sm'
+                      variant='outline'
+                    >
+                      恢复
+                    </Button>
+                  )}
+                  {['FAILED', 'TERMINATED', 'TIMED_OUT'].includes(
+                    detail.status
+                  ) && (
+                    <Button
+                      disabled={acting !== null}
+                      onClick={() => void handleAction('retry')}
+                      size='sm'
+                      variant='outline'
+                    >
+                      重试失败步骤
+                    </Button>
+                  )}
                   <Button
                     disabled={acting !== null}
-                    onClick={() => setCancelOpen(true)}
+                    onClick={() => void handleAction('rerun')}
                     size='sm'
                     variant='outline'
                   >
-                    {acting === 'cancel' ? (
+                    {acting === 'rerun' ? (
                       <Spinner data-icon='inline-start' />
                     ) : (
-                      <XCircle data-icon='inline-start' />
+                      <RotateCcw data-icon='inline-start' />
                     )}
-                    取消运行
+                    重新执行
                   </Button>
-                )}
-                <Button size='sm' variant='ghost' asChild>
-                  <Link
-                    params={{ workflowId: detail.workflowId }}
-                    to='/workflows/$workflowId'
-                  >
-                    <ExternalLink data-icon='inline-start' />
-                    打开工作流
-                  </Link>
-                </Button>
+                  {isActiveRunStatus(detail.status) && (
+                    <Button
+                      disabled={acting !== null}
+                      onClick={() => setCancelOpen(true)}
+                      size='sm'
+                      variant='outline'
+                    >
+                      <XCircle data-icon='inline-start' />
+                      取消
+                    </Button>
+                  )}
+                  <Button size='sm' variant='ghost' asChild>
+                    <Link
+                      params={{ workflowId: detail.workflowId }}
+                      to='/workflows/$workflowId'
+                    >
+                      <ExternalLink data-icon='inline-start' />
+                      打开画布
+                    </Link>
+                  </Button>
+                </div>
               </div>
 
               {detail.reasonForIncompletion && (
                 <Alert variant='destructive'>
-                  <AlertTitle>运行失败</AlertTitle>
+                  <AlertTitle>运行异常</AlertTitle>
                   <AlertDescription className='flex flex-col gap-1'>
                     <span className='whitespace-pre-wrap'>
                       {readableReason(detail.reasonForIncompletion)}
                     </span>
                     <span className='text-xs'>
-                      可在“任务”页签查看具体失败步骤，或点击“重试失败任务”。
+                      可在「步骤」页签查看失败节点详情，或点击「重试失败步骤」。
                     </span>
                   </AlertDescription>
                 </Alert>
@@ -1008,52 +851,71 @@ export function ExecutionsPage({
                 value={detailTab}
               >
                 <TabsList>
-                  <TabsTrigger value='overview'>概览</TabsTrigger>
-                  <TabsTrigger value='tasks'>
-                    任务（{detail.tasks.length}）
+                  <TabsTrigger value='overview'>概览与拓扑</TabsTrigger>
+                  <TabsTrigger className='tabular-nums' value='tasks'>
+                    步骤 ({detail.tasks.length})
                   </TabsTrigger>
-                  <TabsTrigger value='events'>
-                    事件（{events.length}）
+                  <TabsTrigger className='tabular-nums' value='events'>
+                    事件 ({events.length})
                   </TabsTrigger>
                 </TabsList>
-                <TabsContent value='overview'>
-                  <div className='flex flex-col gap-4'>
+
+                <TabsContent className='mt-4' value='overview'>
+                  <div className='flex flex-col gap-5'>
+                    {workflowDetail && (
+                      <ExecutionTopology
+                        canvas={workflowDetail.canvas}
+                        onSelectNode={(nodeId) => {
+                          setFocusedNodeId(nodeId)
+                          setDetailTab('tasks')
+                        }}
+                        run={detail}
+                        selectedNodeId={focusedNodeId}
+                      />
+                    )}
+
                     <div className='flex flex-col gap-2'>
-                      <span className='text-sm font-medium'>输入</span>
-                      <PayloadView
+                      <span className='text-sm font-medium'>启动输入</span>
+                      <RichResultView
+                        compact
                         data={detail.input}
                         emptyText='本次运行没有输入数据'
                         labels={inputLabels}
                       />
                     </div>
-                    <Separator />
+
                     <div className='flex flex-col gap-2'>
-                      <span className='text-sm font-medium'>输出</span>
-                      <PayloadView
+                      <span className='text-sm font-medium'>最终输出</span>
+                      <RichResultView
                         data={detail.output}
                         emptyText='运行尚未产出结果'
                       />
                     </div>
+
                     <Separator />
+
                     <Collapsible>
                       <CollapsibleTrigger asChild>
                         <Button
                           className='w-fit'
                           size='sm'
-                          variant='outline'
+                          variant='ghost'
                         >
                           <ChevronDown data-icon='inline-start' />
-                          运行信息与原始数据
+                          运行标识与原始 JSON
                         </Button>
                       </CollapsibleTrigger>
                       <CollapsibleContent className='mt-2 flex flex-col gap-3 text-xs'>
                         <div className='flex flex-wrap items-center gap-2'>
-                          <span className='text-muted-foreground'>运行 ID：</span>
+                          <span className='text-muted-foreground'>
+                            运行 ID：
+                          </span>
                           <span className='font-mono break-all'>
                             {detail.runId}
                           </span>
                           <Button
                             aria-label='复制运行 ID'
+                            className='size-7'
                             onClick={() => {
                               void navigator.clipboard
                                 .writeText(detail.runId)
@@ -1063,35 +925,28 @@ export function ExecutionsPage({
                             size='icon'
                             variant='ghost'
                           >
-                            <Copy />
+                            <Copy className='size-3.5' />
                           </Button>
                         </div>
-                        <div className='flex flex-col gap-1'>
-                          <span className='text-muted-foreground'>
-                            原始输入 / 输出（JSON）
-                          </span>
-                          <pre className='max-h-52 overflow-auto rounded-md bg-muted/50 p-3 font-mono'>
-                            {JSON.stringify(
-                              {
-                                input: detail.input,
-                                output: detail.output,
-                              },
-                              null,
-                              2
-                            )}
-                          </pre>
-                        </div>
+                        <pre className='max-h-52 overflow-auto rounded-md border bg-muted/40 p-3 font-mono'>
+                          {JSON.stringify(
+                            { input: detail.input, output: detail.output },
+                            null,
+                            2
+                          )}
+                        </pre>
                       </CollapsibleContent>
                     </Collapsible>
                   </div>
                 </TabsContent>
-                <TabsContent value='tasks'>
+
+                <TabsContent className='mt-4' value='tasks'>
                   {detail.tasks.length === 0 ? (
                     <p className='text-sm text-muted-foreground'>
-                      暂无任务记录
+                      暂无步骤记录
                     </p>
                   ) : (
-                    <div className='flex flex-col'>
+                    <div className='divide-y rounded-lg border'>
                       {detail.tasks.map((task, index) => {
                         const taskDuration = durationBetween(
                           task.startTime,
@@ -1103,122 +958,130 @@ export function ExecutionsPage({
                           : ''
                         const displayName = nodeId
                           ? resolveNodeLabel(nodeId)
-                          : '任务'
+                          : '步骤'
+                        const isFocused = Boolean(
+                          focusedNodeId && nodeId === focusedNodeId
+                        )
                         return (
                           <div
-                            className='flex flex-col gap-2'
+                            className={
+                              isFocused
+                                ? 'bg-primary/5 flex flex-col gap-2 p-3 text-xs'
+                                : 'flex flex-col gap-2 p-3 text-xs'
+                            }
                             key={
                               task.taskId ??
                               `${task.referenceTaskName}-${index}`
                             }
                           >
-                            {index > 0 && <Separator />}
-                            <div className='flex flex-col gap-2 py-1 text-xs'>
-                              <div className='flex flex-wrap items-center justify-between gap-2'>
-                                <div className='flex flex-wrap items-center gap-2'>
-                                  <span className='text-sm font-medium'>
-                                    {displayName}
-                                  </span>
-                                  <Badge variant='outline'>
-                                    {taskTypeLabel(task.taskType)}
-                                  </Badge>
-                                  <Badge
-                                    variant={taskStatusVariant(task.status)}
-                                  >
-                                    {taskStatusLabel(task.status)}
-                                  </Badge>
-                                  {task.iteration !== null &&
-                                    task.iteration > 0 && (
-                                      <Badge variant='secondary'>
-                                        第 {task.iteration} 轮
-                                      </Badge>
-                                    )}
-                                  {task.retryCount !== null &&
-                                    task.retryCount > 0 && (
-                                      <Badge variant='destructive'>
-                                        重试 {task.retryCount}
-                                      </Badge>
-                                    )}
-                                </div>
-                                <div className='flex items-center gap-3 text-muted-foreground'>
-                                  <span>
-                                    耗时 {formatDuration(taskDuration)}
-                                  </span>
-                                  {pendingHuman && (
-                                    <Button
-                                      data-testid='execution-complete-human'
-                                      onClick={() =>
-                                        openHumanDialog({
-                                          taskId: task.taskId!,
-                                          referenceTaskName:
-                                            task.referenceTaskName,
-                                          inputData: task.inputData,
-                                        })
-                                      }
-                                      size='sm'
-                                    >
-                                      <UserCheck data-icon='inline-start' />
-                                      处理人工任务
-                                    </Button>
+                            <div className='flex flex-wrap items-center justify-between gap-2'>
+                              <div className='flex flex-wrap items-center gap-2'>
+                                <span className='text-sm font-medium'>
+                                  {displayName}
+                                </span>
+                                <span className='text-muted-foreground'>
+                                  {taskTypeLabel(task.taskType)}
+                                </span>
+                                <StatusIndicator
+                                  kind='task'
+                                  status={task.status}
+                                />
+                                {task.iteration !== null &&
+                                  task.iteration > 0 && (
+                                    <span className='text-muted-foreground tabular-nums'>
+                                      · 第 {task.iteration} 轮
+                                    </span>
                                   )}
-                                </div>
+                                {task.retryCount !== null &&
+                                  task.retryCount > 0 && (
+                                    <span className='text-red-600 tabular-nums dark:text-red-400'>
+                                      · 重试 {task.retryCount} 次
+                                    </span>
+                                  )}
                               </div>
-                              {task.reasonForIncompletion && (
-                                <p className='text-destructive'>
-                                  {readableReason(task.reasonForIncompletion)}
-                                </p>
-                              )}
-                              <Collapsible>
-                                <CollapsibleTrigger asChild>
+                              <div className='flex items-center gap-3 text-muted-foreground tabular-nums'>
+                                <span>{formatDuration(taskDuration)}</span>
+                                {pendingHuman && (
                                   <Button
-                                    className='w-fit'
+                                    data-testid='execution-complete-human'
+                                    onClick={() =>
+                                      openHumanDialog({
+                                        taskId: task.taskId!,
+                                        referenceTaskName:
+                                          task.referenceTaskName,
+                                        inputData: task.inputData,
+                                      })
+                                    }
                                     size='sm'
-                                    variant='ghost'
                                   >
-                                    <ChevronDown data-icon='inline-start' />
-                                    查看输入输出
+                                    <UserCheck data-icon='inline-start' />
+                                    处理人工任务
                                   </Button>
-                                </CollapsibleTrigger>
-                                <CollapsibleContent>
-                                  <div className='mt-2 grid gap-2 sm:grid-cols-2'>
-                                    <pre className='max-h-48 overflow-auto rounded bg-muted/50 p-2 font-mono'>
-                                      输入：{'\n'}
-                                      {JSON.stringify(task.inputData, null, 2)}
-                                    </pre>
-                                    <pre className='max-h-48 overflow-auto rounded bg-muted/50 p-2 font-mono'>
-                                      输出：{'\n'}
-                                      {task.outputData
-                                        ? JSON.stringify(
-                                            task.outputData,
-                                            null,
-                                            2
-                                          )
-                                        : '暂无输出'}
-                                    </pre>
-                                  </div>
-                                </CollapsibleContent>
-                              </Collapsible>
+                                )}
+                              </div>
                             </div>
+                            {task.reasonForIncompletion && (
+                              <p className='text-destructive'>
+                                {readableReason(task.reasonForIncompletion)}
+                              </p>
+                            )}
+                            <Collapsible defaultOpen={isFocused}>
+                              <CollapsibleTrigger asChild>
+                                <Button
+                                  className='-ml-2 w-fit'
+                                  size='sm'
+                                  variant='ghost'
+                                >
+                                  <ChevronDown data-icon='inline-start' />
+                                  查看步骤输入与输出
+                                </Button>
+                              </CollapsibleTrigger>
+                              <CollapsibleContent>
+                                <div className='mt-2 space-y-3'>
+                                  <div className='space-y-1'>
+                                    <span className='text-muted-foreground text-[11px] font-medium'>
+                                      步骤输入
+                                    </span>
+                                    <RichResultView
+                                      compact
+                                      data={task.inputData}
+                                      emptyText='无输入数据'
+                                    />
+                                  </div>
+                                  <div className='space-y-1'>
+                                    <span className='text-muted-foreground text-[11px] font-medium'>
+                                      步骤输出
+                                    </span>
+                                    <RichResultView
+                                      compact
+                                      data={task.outputData}
+                                      emptyText='暂无输出'
+                                    />
+                                  </div>
+                                </div>
+                              </CollapsibleContent>
+                            </Collapsible>
                           </div>
                         )
                       })}
                     </div>
                   )}
                 </TabsContent>
-                <TabsContent value='events'>
+
+                <TabsContent className='mt-4' value='events'>
                   {events.length === 0 ? (
                     <p className='text-sm text-muted-foreground'>暂无事件</p>
                   ) : (
-                    <div className='flex flex-col gap-1 rounded-md bg-muted/50 p-3 font-mono text-xs'>
+                    <div className='flex flex-col gap-1.5 rounded-lg border bg-muted/25 p-3 font-mono text-xs tabular-nums'>
                       {events.map((event, index) => (
                         <div
-                          className='flex gap-2'
+                          className='flex gap-3'
                           key={`${event.timestamp}-${index}`}
                         >
                           <span className='shrink-0 text-muted-foreground'>
                             {formatDateTime(event.timestamp)}
                           </span>
-                          <span>{event.message}</span>
+                          <span className='font-sans'>{event.message}</span>
                         </div>
                       ))}
                     </div>
@@ -1231,12 +1094,12 @@ export function ExecutionsPage({
       </Sheet>
 
       <ConfirmDialog
+        confirmLabel='取消运行'
         description='取消后该运行会立即终止，后续步骤不会继续执行。'
         onConfirm={() => handleAction('cancel')}
         onOpenChange={setCancelOpen}
         open={cancelOpen}
         title='确认取消这次运行？'
-        confirmLabel='取消运行'
       />
 
       <Dialog
@@ -1249,7 +1112,7 @@ export function ExecutionsPage({
           <DialogHeader>
             <DialogTitle>处理人工任务</DialogTitle>
             <DialogDescription>
-              步骤「{humanTask?.nodeName}」正在等待人工处理，提交后流程会继续执行。
+              步骤「{humanTask?.nodeName}」正在等待人工确认，提交后流程将继续执行。
             </DialogDescription>
           </DialogHeader>
           {humanTask && (
@@ -1262,10 +1125,12 @@ export function ExecutionsPage({
                       查看任务上下文
                     </Button>
                   </CollapsibleTrigger>
-                  <CollapsibleContent>
-                    <pre className='mt-2 max-h-40 overflow-auto rounded-md border bg-muted/50 p-2 font-mono text-xs'>
-                      {JSON.stringify(humanTask.inputData, null, 2)}
-                    </pre>
+                  <CollapsibleContent className='mt-2'>
+                    <RichResultView
+                      compact
+                      data={humanTask.inputData}
+                      emptyText='无上下文数据'
+                    />
                   </CollapsibleContent>
                 </Collapsible>
               )}

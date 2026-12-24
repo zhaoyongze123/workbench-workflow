@@ -1,6 +1,7 @@
 import { useNavigate } from '@tanstack/react-router'
+import { useQueryClient } from '@tanstack/react-query'
 import { ReactFlowProvider } from '@xyflow/react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { JsonValue } from '@workbench-workflow/contracts'
 import {
@@ -10,6 +11,11 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import {
+  invalidateRunData,
+  invalidateWorkflowData,
+} from '@/features/operations/queries'
+import { useRunStream } from '@/features/operations/use-run-stream'
 import * as api from './api/workflows-api'
 import { WorkflowCanvas } from './components/workflow-canvas'
 import { NodeConfigPanel, type NodeConfigPanelTab } from './node-config-panel'
@@ -18,7 +24,7 @@ import {
   type NodeRunStatus,
 } from './store/workflow-editor-store'
 import { ValidationIssuesDialog } from './validation-issues-dialog'
-import { WorkflowToolbar } from './workflow-toolbar'
+import { WorkflowToolbar, type AutoSaveStatus } from './workflow-toolbar'
 
 function formatError(error: unknown): string {
   if (error instanceof api.ApiError) {
@@ -29,23 +35,75 @@ function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function formatClockTime(isoOrDate: string | Date): string {
+  const date = typeof isoOrDate === 'string' ? new Date(isoOrDate) : isoOrDate
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  })
+}
+
+function deriveNodeRunStatuses(
+  run: api.RunView
+): Record<string, NodeRunStatus> {
+  const statuses: Record<string, NodeRunStatus> = {}
+  for (const task of run.tasks) {
+    if (!task.referenceTaskName) continue
+    const nodeId = task.referenceTaskName.replace(/(__\d+)+$/, '')
+    const current = statuses[nodeId]
+    let nextStatus: NodeRunStatus = 'pending'
+    if (task.status === 'COMPLETED') {
+      nextStatus = 'success'
+    } else if (
+      task.status === 'FAILED' ||
+      task.status === 'FAILED_WITH_TERMINAL_ERROR' ||
+      task.status === 'TIMED_OUT' ||
+      task.status === 'TERMINATED'
+    ) {
+      nextStatus = 'error'
+    } else if (task.status === 'IN_PROGRESS') {
+      nextStatus = 'running'
+    }
+    const priority: Record<NodeRunStatus, number> = {
+      pending: 0,
+      success: 1,
+      running: 2,
+      error: 3,
+    }
+    if (!current || priority[nextStatus] >= priority[current]) {
+      statuses[nodeId] = nextStatus
+    }
+  }
+  return statuses
+}
+
 interface WorkflowEditorWorkspaceProps {
   initialWorkflow: api.WorkflowDraftResponse
   workflows: api.WorkflowSummary[]
 }
 
+const AUTOSAVE_DEBOUNCE_MS = 2000
+
 /**
- * 正式工作流编辑器工作区：画布 + 工具栏 + 属性面板（属性/运行记录/版本/定义）。
- * 草稿保存、发布、真实运行、草稿测试与版本回滚全部走后端 API；不伪造执行或定义。
+ * 工作流画布编辑器工作区：
+ * - 左侧可折叠节点库 + 中央 React Flow 画布 + 右侧配置/运行/版本面板
+ * - 草稿自动保存防丢失（2 秒防抖 + 页面离开提醒）
+ * - 运行过程通过 SSE 实时点亮画布节点（异常时自动降级轮询）
  */
 export function WorkflowEditorWorkspace({
   initialWorkflow,
   workflows,
 }: WorkflowEditorWorkspaceProps) {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const [workflow, setWorkflow] = useState(initialWorkflow)
   const [activeTab, setActiveTab] = useState<NodeConfigPanelTab>('properties')
   const [saving, setSaving] = useState(false)
+  const [autoSaveStatus, setAutoSaveStatus] = useState<AutoSaveStatus>('idle')
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null)
   const [publishing, setPublishing] = useState(false)
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
   const [activeRunId, setActiveRunId] = useState<string | null>(null)
@@ -58,6 +116,7 @@ export function WorkflowEditorWorkspace({
   )
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false)
   const runsRefreshRef = useRef<(() => Promise<void>) | null>(null)
+  const savingInFlightRef = useRef(false)
 
   useEffect(() => {
     const query = window.matchMedia('(min-width: 768px)')
@@ -68,38 +127,93 @@ export function WorkflowEditorWorkspace({
     query.addEventListener('change', handleChange)
     return () => query.removeEventListener('change', handleChange)
   }, [])
+
   const { canvas, business, dirty, markSaved, setNodeRunStatuses } =
     useWorkflowEditorStore()
 
-  // 草稿变化后上一次校验结果失效，避免展示过期问题
+  // 保存时用于比对当前草稿引用，防止保存请求返回前用户继续编辑而被误标为 clean
+  const latestDraftRef = useRef({ canvas, business })
+  useEffect(() => {
+    latestDraftRef.current = { canvas, business }
+  }, [canvas, business])
+
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setValidationResult(null)
     setValidationOpen(false)
   }, [canvas, business])
 
-  const handleSave = async (): Promise<boolean> => {
-    setSaving(true)
-    try {
-      const saved = await api.saveWorkflowDraft(workflow.id, {
-        canvas,
-        business,
-      })
-      setWorkflow((prev) => ({
-        ...prev,
-        draftRevision: saved.draftRevision,
-        updatedAt: saved.updatedAt,
-      }))
-      markSaved()
-      toast.success('草稿已保存')
-      return true
-    } catch (error) {
-      toast.error(`保存失败：${formatError(error)}`)
-      return false
-    } finally {
-      setSaving(false)
+  const persistDraft = useCallback(
+    async (options: { silent?: boolean } = {}): Promise<boolean> => {
+      if (savingInFlightRef.current) return false
+      savingInFlightRef.current = true
+      if (options.silent) {
+        setAutoSaveStatus('saving')
+      } else {
+        setSaving(true)
+      }
+      const snapshotCanvas = latestDraftRef.current.canvas
+      const snapshotBusiness = latestDraftRef.current.business
+      try {
+        const saved = await api.saveWorkflowDraft(workflow.id, {
+          canvas: snapshotCanvas,
+          business: snapshotBusiness,
+        })
+        setWorkflow((prev) => ({
+          ...prev,
+          draftRevision: saved.draftRevision,
+          updatedAt: saved.updatedAt,
+        }))
+        const unchangedDuringRequest =
+          latestDraftRef.current.canvas === snapshotCanvas &&
+          latestDraftRef.current.business === snapshotBusiness
+        if (unchangedDuringRequest) {
+          markSaved()
+        }
+        setLastSavedAt(formatClockTime(saved.updatedAt))
+        setAutoSaveStatus('saved')
+        void invalidateWorkflowData(queryClient)
+        if (!options.silent) {
+          toast.success('草稿已保存')
+        }
+        return true
+      } catch (error) {
+        if (options.silent) {
+          setAutoSaveStatus('error')
+        } else {
+          toast.error(`保存失败：${formatError(error)}`)
+        }
+        return false
+      } finally {
+        savingInFlightRef.current = false
+        if (!options.silent) {
+          setSaving(false)
+        }
+      }
+    },
+    [workflow.id, markSaved, queryClient]
+  )
+
+  const handleSave = () => persistDraft({ silent: false })
+
+  // 草稿自动保存防丢失：每次改动 2 秒后自动持久化
+  useEffect(() => {
+    if (!dirty || saving || publishing) return
+    const timer = window.setTimeout(() => {
+      void persistDraft({ silent: true })
+    }, AUTOSAVE_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [dirty, canvas, business, saving, publishing, persistDraft])
+
+  // 页面存在未保存草稿时阻止误关标签页
+  useEffect(() => {
+    if (!dirty) return
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
     }
-  }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload)
+  }, [dirty])
 
   const runValidation = async (openDialog = true) => {
     setValidating(true)
@@ -122,10 +236,12 @@ export function WorkflowEditorWorkspace({
   const handlePublish = async () => {
     setPublishing(true)
     try {
-      // 发布固定使用已保存草稿，未保存修改先落库，避免校验与发布内容不一致
       if (dirty) {
-        const saved = await handleSave()
-        if (!saved) return
+        const saved = await persistDraft({ silent: true })
+        if (!saved) {
+          toast.error('发布前自动保存失败，请先手动保存草稿')
+          return
+        }
       }
 
       const validation = await runValidation(false)
@@ -135,7 +251,7 @@ export function WorkflowEditorWorkspace({
           (issue) => issue.severity === 'error'
         ).length
         setValidationOpen(true)
-        toast.error(`发布前校验存在 ${errors} 个阻断问题，请先修复`)
+        toast.error(`发布前检查存在 ${errors} 个阻断问题，请先修复`)
         return
       }
 
@@ -146,10 +262,10 @@ export function WorkflowEditorWorkspace({
         publishedDefinition: result.workflowDef,
       }))
       setValidationOpen(false)
-      toast.success(`已发布 v${result.version}（正式运行固定使用该发布版本）`)
+      void invalidateWorkflowData(queryClient)
+      toast.success(`已发布 v${result.version}，正式运行将使用该稳定版本`)
     } catch (error) {
       toast.error(`发布失败：${formatError(error)}`)
-      // 发布失败时刷新校验面板，展示可定位的问题
       const validation = await api
         .validateWorkflow(workflow.id, { canvas, business })
         .catch(() => null)
@@ -175,6 +291,8 @@ export function WorkflowEditorWorkspace({
       updatedAt: saved.updatedAt,
     }))
     markSaved()
+    setLastSavedAt(formatClockTime(saved.updatedAt))
+    void invalidateWorkflowData(queryClient)
   }
 
   const handleRun = async (input: Record<string, JsonValue>) => {
@@ -182,6 +300,7 @@ export function WorkflowEditorWorkspace({
     setSelectedRunId(started.runId)
     setActiveRunId(started.runId)
     setActiveTab('runs')
+    void invalidateRunData(queryClient, started.runId)
   }
 
   const handleTestRun = async (
@@ -197,10 +316,11 @@ export function WorkflowEditorWorkspace({
     setSelectedRunId(started.runId)
     setActiveRunId(started.runId)
     setActiveTab('runs')
+    void invalidateRunData(queryClient, started.runId)
     toast.success(
       options?.nodeId
-        ? `已启动节点「${options.nodeId}」单节点测试（使用当前草稿快照）`
-        : '已启动草稿流程测试（使用当前草稿快照）'
+        ? '已启动单节点测试（基于当前草稿快照）'
+        : '已启动草稿流程测试（不影响已发布版本）'
     )
   }
 
@@ -212,69 +332,58 @@ export function WorkflowEditorWorkspace({
         publishedVersion: result.version,
         publishedDefinition: result.workflowDef,
       }))
-      toast.success(
-        `已切换到发布版本 v${result.version}；当前草稿未被修改`
-      )
+      void invalidateWorkflowData(queryClient)
+      toast.success(`已切换到发布版本 v${result.version}；当前草稿不受影响`)
     } catch (error) {
       toast.error(`回滚失败：${formatError(error)}`)
       throw error
     }
   }
 
-  // 轮询当前运行的真实 Conductor 状态，同步到画布节点状态徽标
+  // 实时 SSE 执行进度流：节点状态随运行逐步点亮
+  const streamState = useRunStream(activeRunId, {
+    enabled: Boolean(activeRunId),
+    onUpdate: (run) => {
+      setNodeRunStatuses(deriveNodeRunStatuses(run))
+    },
+    onComplete: (run) => {
+      setNodeRunStatuses(deriveNodeRunStatuses(run))
+      setActiveRunId(null)
+      const prefix = run.kind === 'test' ? '草稿测试' : '工作流运行'
+      if (run.status === 'COMPLETED') {
+        toast.success(`${prefix}已完成`)
+      } else {
+        toast.error(`${prefix}失败：${run.reasonForIncompletion ?? run.status}`)
+      }
+      void runsRefreshRef.current?.()
+    },
+  })
+
+  // SSE 降级兜底：仅当 EventSource 不可用或连接失败时启用轻量轮询
   useEffect(() => {
-    if (!activeRunId) return
+    if (!activeRunId || streamState !== 'fallback') return
     let cancelled = false
     let timer: number | undefined
     const poll = async () => {
       try {
         const run = await api.getWorkflowRun(activeRunId)
         if (cancelled) return
-        const statuses: Record<string, NodeRunStatus> = {}
-        for (const task of run.tasks) {
-          if (!task.referenceTaskName) continue
-          // Conductor 循环轮次任务命名为 `<ref>__<iteration>`，回显时归一到画布节点 id
-          const nodeId = task.referenceTaskName.replace(/(__\d+)+$/, '')
-          const current = statuses[nodeId]
-          let nextStatus: NodeRunStatus = 'pending'
-          if (task.status === 'COMPLETED') {
-            nextStatus = 'success'
-          } else if (
-            task.status === 'FAILED' ||
-            task.status === 'FAILED_WITH_TERMINAL_ERROR' ||
-            task.status === 'TIMED_OUT' ||
-            task.status === 'TERMINATED'
-          ) {
-            nextStatus = 'error'
-          } else if (task.status === 'IN_PROGRESS') {
-            nextStatus = 'running'
-          }
-          // 同一节点多轮次时，错误优先于运行中，运行中优先于成功
-          const priority: Record<NodeRunStatus, number> = {
-            pending: 0,
-            success: 1,
-            running: 2,
-            error: 3,
-          }
-          if (!current || priority[nextStatus] >= priority[current]) {
-            statuses[nodeId] = nextStatus
-          }
-        }
-        setNodeRunStatuses(statuses)
+        setNodeRunStatuses(deriveNodeRunStatuses(run))
         if (['COMPLETED', 'FAILED', 'TERMINATED'].includes(run.status)) {
           setActiveRunId(null)
           const prefix = run.kind === 'test' ? '草稿测试' : '工作流运行'
           if (run.status === 'COMPLETED') {
-            toast.success(`${prefix}完成`)
+            toast.success(`${prefix}已完成`)
           } else {
             toast.error(
               `${prefix}失败：${run.reasonForIncompletion ?? run.status}`
             )
           }
           void runsRefreshRef.current?.()
+          void invalidateRunData(queryClient, run.runId)
           return
         }
-        timer = window.setTimeout(() => void poll(), 800)
+        timer = window.setTimeout(() => void poll(), 1000)
       } catch (error) {
         if (!cancelled) {
           toast.error(`查询运行状态失败：${formatError(error)}`)
@@ -287,7 +396,7 @@ export function WorkflowEditorWorkspace({
       cancelled = true
       if (timer) window.clearTimeout(timer)
     }
-  }, [activeRunId, setNodeRunStatuses])
+  }, [activeRunId, streamState, queryClient, setNodeRunStatuses])
 
   const configPanel = (
     <NodeConfigPanel
@@ -300,71 +409,80 @@ export function WorkflowEditorWorkspace({
       publishedVersion={workflow.publishedVersion}
       runsRefreshRef={runsRefreshRef}
       selectedRunId={selectedRunId}
-      workflowId={workflow.id}
       workflowEnabled={workflow.enabled}
+      workflowId={workflow.id}
       workflowName={workflow.name}
     />
   )
 
   return (
-    <div className='bg-background flex h-svh w-full overflow-hidden'>
-      <div className='relative min-w-0 flex-1'>
-        <ReactFlowProvider>
-          <div className='absolute inset-0'>
-            <WorkflowCanvas />
+    <div className='flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-background'>
+      <ReactFlowProvider>
+        <WorkflowToolbar
+          autoSaveStatus={autoSaveStatus}
+          isPublishing={publishing}
+          isSaving={saving}
+          lastSavedAt={lastSavedAt}
+          onBackToList={() => void navigate({ to: '/workflows' })}
+          onOpenPanel={() => setMobilePanelOpen(true)}
+          onPublish={() => void handlePublish()}
+          onRun={handleRun}
+          onSave={() => void handleSave()}
+          onSwitchWorkflow={(nextId) =>
+            void navigate({
+              to: '/workflows/$workflowId',
+              params: { workflowId: nextId },
+            })
+          }
+          onTestRun={handleTestRun}
+          onValidate={() => void runValidation(true)}
+          publishedVersion={workflow.publishedVersion}
+          validationSummary={
+            validationResult
+              ? {
+                  errors: validationResult.issues.filter(
+                    (issue) => issue.severity === 'error'
+                  ).length,
+                  warnings: validationResult.issues.filter(
+                    (issue) => issue.severity === 'warning'
+                  ).length,
+                }
+              : null
+          }
+          workflowId={workflow.id}
+          workflowName={workflow.name}
+          workflows={workflows}
+        />
+
+        <div className='flex min-h-0 flex-1 overflow-hidden'>
+          <div className='relative min-w-0 flex-1'>
+            <div className='absolute inset-0'>
+              <WorkflowCanvas />
+            </div>
           </div>
-          <WorkflowToolbar
-            isPublishing={publishing}
-            isSaving={saving}
-            onBackToList={() => void navigate({ to: '/workflows' })}
-            onOpenPanel={() => setMobilePanelOpen(true)}
-            onPublish={() => void handlePublish()}
-            onRun={handleRun}
-            onSave={() => void handleSave()}
-            onSwitchWorkflow={(nextId) =>
-              void navigate({
-                to: '/workflows/$workflowId',
-                params: { workflowId: nextId },
-              })
-            }
-            onTestRun={handleTestRun}
-            onValidate={() => void runValidation(true)}
-            publishedVersion={workflow.publishedVersion}
-            validationSummary={
-              validationResult
-                ? {
-                    errors: validationResult.issues.filter(
-                      (issue) => issue.severity === 'error'
-                    ).length,
-                    warnings: validationResult.issues.filter(
-                      (issue) => issue.severity === 'warning'
-                    ).length,
-                  }
-                : null
-            }
-            workflowId={workflow.id}
-            workflowName={workflow.name}
-            workflows={workflows}
-          />
-        </ReactFlowProvider>
-      </div>
-      {isDesktopPanel ? (
-        <aside className='bg-background flex w-[380px] shrink-0 flex-col border-l xl:w-[420px]'>
-          {configPanel}
-        </aside>
-      ) : (
-        <Sheet onOpenChange={setMobilePanelOpen} open={mobilePanelOpen}>
-          <SheetContent className='w-full gap-0 p-0 sm:max-w-md' side='right'>
-            <SheetHeader className='sr-only'>
-              <SheetTitle>流程配置</SheetTitle>
-              <SheetDescription>
-                查看并编辑节点属性、运行记录、版本和定义
-              </SheetDescription>
-            </SheetHeader>
-            <div className='min-h-0 flex-1'>{configPanel}</div>
-          </SheetContent>
-        </Sheet>
-      )}
+
+          {isDesktopPanel ? (
+            <aside className='flex w-[360px] shrink-0 flex-col border-l bg-background xl:w-[388px]'>
+              {configPanel}
+            </aside>
+          ) : (
+            <Sheet onOpenChange={setMobilePanelOpen} open={mobilePanelOpen}>
+              <SheetContent
+                className='w-full gap-0 p-0 sm:max-w-md'
+                side='right'
+              >
+                <SheetHeader className='sr-only'>
+                  <SheetTitle>流程配置</SheetTitle>
+                  <SheetDescription>
+                    查看并编辑节点属性、运行记录与版本
+                  </SheetDescription>
+                </SheetHeader>
+                <div className='min-h-0 flex-1'>{configPanel}</div>
+              </SheetContent>
+            </Sheet>
+          )}
+        </div>
+      </ReactFlowProvider>
 
       <ValidationIssuesDialog
         loading={validating}

@@ -12,9 +12,9 @@ export function buildSkeletonDraft(): {
     canvas: {
       nodes: [
         { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 120 } },
-        { id: 'agent_a', kind: 'agent', label: 'Agent A', position: { x: 260, y: 120 } },
-        { id: 'agent_b', kind: 'agent', label: 'Agent B', position: { x: 520, y: 120 } },
-        { id: 'end', kind: 'end', label: '结束', position: { x: 780, y: 120 } },
+        { id: 'agent_a', kind: 'agent', label: 'Agent A', position: { x: 320, y: 120 } },
+        { id: 'agent_b', kind: 'agent', label: 'Agent B', position: { x: 640, y: 120 } },
+        { id: 'end', kind: 'end', label: '结束', position: { x: 960, y: 120 } },
       ],
       edges: [
         { id: 'e_start_a', source: 'start', target: 'agent_a' },

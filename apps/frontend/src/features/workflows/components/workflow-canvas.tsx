@@ -1,5 +1,12 @@
 import '@xyflow/react/dist/style.css'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+} from 'react'
 import {
   Background,
   Controls,
@@ -7,23 +14,85 @@ import {
   ReactFlow,
   useReactFlow,
   type Edge as FlowEdge,
+  type EdgeTypes,
   type Node as FlowNode,
   type NodeChangeset,
   type NodeTypes,
+  type OnConnectEnd,
+  type OnConnectStart,
   type OnEdgesChange,
   type OnNodeDrag,
   type OnNodesChange,
 } from '@xyflow/react'
-import { useWorkflowEditorStore } from '../store/workflow-editor-store'
+import {
+  Copy,
+  Crosshair,
+  LayoutGrid,
+  PlayCircle,
+  Plus,
+  Redo2,
+  Square,
+  Trash2,
+  Undo2,
+} from 'lucide-react'
+import type { WorkflowNodeKind } from '@workbench-workflow/contracts'
+import { Button } from '@/components/ui/button'
+import {
+  ButtonGroup,
+  ButtonGroupSeparator,
+} from '@/components/ui/button-group'
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from '@/components/ui/command'
+import { Kbd } from '@/components/ui/kbd'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
+import { useAgentsQuery } from '@/features/operations/queries'
+import type { WorkbenchAgentSummary } from '../api/workflows-api'
+import { computeLoopContainerBounds } from '../lib/dagre-layout'
+import { WORKFLOW_INPUT_PIN_KEY } from '../lib/data-pinning'
+import {
+  useWorkflowEditorStore,
+  type PinnedSamplesMap,
+} from '../store/workflow-editor-store'
+import { WORKFLOW_NODE_DRAG_MIME } from './node-palette'
+import { INSERTABLE_NODE_OPTIONS, WorkflowEdge } from './workflow-edge'
 import { WorkflowNodeCard, type WorkflowFlowNodeData } from './workflow-node'
 
 const nodeTypes: NodeTypes = {
   workflow: WorkflowNodeCard,
 }
 
+const edgeTypes: EdgeTypes = {
+  workflow: WorkflowEdge,
+}
+
 // React Flow 内部同步 effect 按引用比较这些配置，必须保持稳定引用，避免无限更新
 const FIT_VIEW_OPTIONS = { padding: 0.25, maxZoom: 1 }
 const PRO_OPTIONS = { hideAttribution: true }
+
+interface QuickAddMenuState {
+  screenX: number
+  screenY: number
+  flowX: number
+  flowY: number
+  sourceNodeId: string
+  sourceHandle?: string
+}
 
 function getSourceHandles(
   node: ReturnType<typeof useWorkflowEditorStore>['canvas']['nodes'][number],
@@ -47,30 +116,165 @@ function getSourceHandles(
   return undefined
 }
 
+function getNodeBusinessSummary(
+  node: ReturnType<typeof useWorkflowEditorStore>['canvas']['nodes'][number],
+  business: ReturnType<typeof useWorkflowEditorStore>['business'],
+  agentMap: Map<string, WorkbenchAgentSummary>
+): { summary: string; needsConfig: boolean } {
+  const config = business.nodes[node.id]
+  if (!config) {
+    return { summary: '缺少节点配置', needsConfig: true }
+  }
+  switch (config.kind) {
+    case 'start':
+      return {
+        summary:
+          config.inputSchema.length > 0
+            ? `${config.inputSchema.length} 个输入字段`
+            : '流程入口',
+        needsConfig: false,
+      }
+    case 'end':
+      return {
+        summary:
+          config.outputs.length > 0
+            ? `${config.outputs.length} 个输出字段`
+            : '流程终点',
+        needsConfig: false,
+      }
+    case 'agent': {
+      const hasAgent = config.agentCode.trim().length > 0
+      const hasInstruction = config.instruction.trim().length > 0
+      if (!hasAgent && !hasInstruction) {
+        return { summary: '待选择 Agent 并填写指令', needsConfig: true }
+      }
+      if (!hasAgent) {
+        return { summary: '待选择 Agent', needsConfig: true }
+      }
+      if (!hasInstruction) {
+        return { summary: '待填写任务指令', needsConfig: true }
+      }
+      const catalogAgent = agentMap.get(config.agentCode)
+      return {
+        summary: catalogAgent ? catalogAgent.name : config.agentCode,
+        needsConfig: false,
+      }
+    }
+    case 'human': {
+      const hasTitle = config.title.trim().length > 0
+      const hasRoles = config.assigneeRoles.some((r) => r.trim().length > 0)
+      if (!hasTitle || !hasRoles) {
+        return { summary: '待配置审批标题与角色', needsConfig: true }
+      }
+      return {
+        summary: `${config.title} · ${config.assigneeRoles.filter(Boolean).join('/')}`,
+        needsConfig: false,
+      }
+    }
+    case 'condition':
+      return {
+        summary: `${config.branches.length} 条分支规则`,
+        needsConfig: config.branches.length === 0,
+      }
+    case 'parallel':
+      return { summary: '并行执行多条下游路径', needsConfig: false }
+    case 'join':
+      return {
+        summary:
+          config.waitFor === 'any' ? '任一分支完成继续' : '等待全部分支完成',
+        needsConfig: false,
+      }
+    case 'loop':
+      return {
+        summary:
+          config.mode === 'collection'
+            ? `遍历集合 · 最多 ${config.maxIterations} 次`
+            : `条件循环 · 最多 ${config.maxIterations} 次`,
+        needsConfig: false,
+      }
+    case 'supervisor': {
+      const missingGoal = !config.goal.trim()
+      const validAgents = config.allowedAgents.filter((a) => a.trim().length > 0)
+      if (missingGoal || validAgents.length === 0) {
+        return { summary: '待配置目标与可用 Agent', needsConfig: true }
+      }
+      return {
+        summary: `调度 ${validAgents.length} 个 Agent · 最多 ${config.maxSteps} 步`,
+        needsConfig: false,
+      }
+    }
+  }
+}
+
 function toFlowNodes(
   canvas: ReturnType<typeof useWorkflowEditorStore>['canvas'],
   business: ReturnType<typeof useWorkflowEditorStore>['business'],
   selectedNodeIds: string[],
-  nodeRunStatuses: ReturnType<typeof useWorkflowEditorStore>['nodeRunStatuses']
+  nodeRunStatuses: ReturnType<typeof useWorkflowEditorStore>['nodeRunStatuses'],
+  pinnedSamples: PinnedSamplesMap,
+  agentMap: Map<string, WorkbenchAgentSummary>
 ): FlowNode[] {
   const selected = new Set(selectedNodeIds)
-  return canvas.nodes.map((node) => ({
-    id: node.id,
-    type: 'workflow',
-    position: node.position,
-    selected: selected.has(node.id),
-    data: {
-      label: node.label,
-      kind: node.kind,
-      status: nodeRunStatuses[node.id],
-      sourceHandles: getSourceHandles(node, business),
-    } satisfies WorkflowFlowNodeData,
-  }))
+  const loopBounds = computeLoopContainerBounds(canvas)
+  const childCountByLoop = new Map<string, number>()
+  for (const node of canvas.nodes) {
+    if (node.parentId) {
+      childCountByLoop.set(
+        node.parentId,
+        (childCountByLoop.get(node.parentId) ?? 0) + 1
+      )
+    }
+  }
+
+  // Loop 容器放前面且使用较低 zIndex，保证子节点始终浮在子画布容器上方可点击
+  const ordered = [
+    ...canvas.nodes.filter((n) => n.kind === 'loop'),
+    ...canvas.nodes.filter((n) => n.kind !== 'loop'),
+  ]
+
+  return ordered.map((node) => {
+    const { summary, needsConfig } = getNodeBusinessSummary(
+      node,
+      business,
+      agentMap
+    )
+    const bounds = node.kind === 'loop' ? loopBounds.get(node.id) : undefined
+    const hasPinnedSample =
+      node.kind === 'start'
+        ? Boolean(pinnedSamples[WORKFLOW_INPUT_PIN_KEY])
+        : Boolean(pinnedSamples[node.id])
+
+    return {
+      id: node.id,
+      type: 'workflow',
+      position: bounds ? { x: bounds.x, y: bounds.y } : node.position,
+      selected: selected.has(node.id),
+      zIndex: node.kind === 'loop' ? -1 : 10,
+      data: {
+        label: node.label,
+        kind: node.kind,
+        summary,
+        needsConfig,
+        hasPinnedSample,
+        status: nodeRunStatuses[node.id],
+        sourceHandles: getSourceHandles(node, business),
+        ...(bounds
+          ? {
+              loopBox: {
+                width: bounds.width,
+                height: bounds.height,
+                childCount: childCountByLoop.get(node.id) ?? 0,
+              },
+            }
+          : {}),
+      } satisfies WorkflowFlowNodeData,
+    }
+  })
 }
 
 /**
- * 完整编辑器画布：受控于 Editor Store，支持节点拖动、选择、连线、点击选中边、
- * MiniMap/Controls 与运行状态回显；节点位置变更持久化到草稿历史。
+ * 完整编辑器画布：支持拖拽添加、连线拖出空白处快捷添加节点、连线中点「+」插入节点、
+ * 循环可视化子画布容器、Dagre 自动规整排版与实时状态回显。
  */
 export function WorkflowCanvas() {
   const {
@@ -79,34 +283,79 @@ export function WorkflowCanvas() {
     selectedNodeIds,
     selectedEdgeIds,
     nodeRunStatuses,
+    pinnedSamples,
     focusRequest,
     fitViewNonce,
+    canUndo,
+    canRedo,
+    undo,
+    redo,
+    addNode,
+    addNodeAndConnect,
     moveNode,
     connectNodes,
     setSelectionFromFlow,
     deleteNode,
     deleteEdge,
+    deleteSelected,
+    duplicateSelected,
+    autoLayout,
   } = useWorkflowEditorStore()
-  const { fitView, setCenter, getZoom } = useReactFlow()
+  const agentsQuery = useAgentsQuery()
+  const agentMap = useMemo(
+    () =>
+      new Map((agentsQuery.data ?? []).map((agent) => [agent.code, agent])),
+    [agentsQuery.data]
+  )
+  const { fitView, setCenter, getZoom, screenToFlowPosition } = useReactFlow()
+  const wrapperRef = useRef<HTMLDivElement>(null)
   const handledFocusNonce = useRef(0)
   const handledFitNonce = useRef(0)
+  const connectingSourceRef = useRef<{
+    nodeId: string
+    handleId?: string
+  } | null>(null)
+  const [quickAddMenu, setQuickAddMenu] = useState<QuickAddMenuState | null>(
+    null
+  )
+  const [addPopoverOpen, setAddPopoverOpen] = useState(false)
 
   const selectedNodeIdsKey = selectedNodeIds.join(',')
   const selectedEdgeIdsKey = selectedEdgeIds.join(',')
 
   const [flowNodes, setFlowNodes] = useState<FlowNode[]>(() =>
-    toFlowNodes(canvas, business, selectedNodeIds, nodeRunStatuses)
+    toFlowNodes(
+      canvas,
+      business,
+      selectedNodeIds,
+      nodeRunStatuses,
+      pinnedSamples,
+      agentMap
+    )
   )
   const [flowEdges, setFlowEdges] = useState<FlowEdge[]>(() => [])
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setFlowNodes(
-      toFlowNodes(canvas, business, selectedNodeIds, nodeRunStatuses)
+      toFlowNodes(
+        canvas,
+        business,
+        selectedNodeIds,
+        nodeRunStatuses,
+        pinnedSamples,
+        agentMap
+      )
     )
-    // 依赖数组使用稳定 key，避免选择数组每次新引用导致无意义重绘
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canvas, business, selectedNodeIdsKey, nodeRunStatuses])
+  }, [
+    canvas,
+    business,
+    selectedNodeIdsKey,
+    nodeRunStatuses,
+    pinnedSamples,
+    agentMap,
+  ])
 
   useEffect(() => {
     const selected = new Set(selectedEdgeIds)
@@ -114,6 +363,7 @@ export function WorkflowCanvas() {
     setFlowEdges(
       canvas.edges.map((edge) => ({
         id: edge.id,
+        type: 'workflow',
         source: edge.source,
         target: edge.target,
         sourceHandle: edge.sourceHandle,
@@ -124,9 +374,12 @@ export function WorkflowCanvas() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canvas.edges, selectedEdgeIdsKey])
 
-  const handleNodesChange: OnNodesChange = useCallback((changes: NodeChangeset) => {
-    setFlowNodes((nodes) => changes.applyTo(nodes))
-  }, [])
+  const handleNodesChange: OnNodesChange = useCallback(
+    (changes: NodeChangeset) => {
+      setFlowNodes((nodes) => changes.applyTo(nodes))
+    },
+    []
+  )
 
   const handleEdgesChange: OnEdgesChange = useCallback((changes) => {
     setFlowEdges((edges) => changes.applyTo(edges))
@@ -134,6 +387,8 @@ export function WorkflowCanvas() {
 
   const handleConnect = useCallback(
     (connection: { source: string | null; target: string | null }) => {
+      connectingSourceRef.current = null
+      setQuickAddMenu(null)
       if (connection.source && connection.target) {
         const handleConnection = connection as {
           source: string | null
@@ -150,8 +405,65 @@ export function WorkflowCanvas() {
     [connectNodes]
   )
 
+  const handleConnectStart: OnConnectStart = useCallback((_, params) => {
+    setQuickAddMenu(null)
+    if (params.handleType === 'source' && params.nodeId) {
+      connectingSourceRef.current = {
+        nodeId: params.nodeId,
+        handleId:
+          params.handleId && params.handleId !== 'source'
+            ? params.handleId
+            : undefined,
+      }
+    } else {
+      connectingSourceRef.current = null
+    }
+  }, [])
+
+  const handleConnectEnd: OnConnectEnd = useCallback(
+    (event, connectionState) => {
+      const origin = connectingSourceRef.current
+      connectingSourceRef.current = null
+      if (!origin || connectionState?.isValid) return
+
+      const target = event.target as HTMLElement | null
+      if (!target || !target.closest('.react-flow__pane')) return
+
+      const point =
+        'changedTouches' in event && event.changedTouches.length > 0
+          ? event.changedTouches[0]
+          : (event as MouseEvent)
+
+      const wrapperRect = wrapperRef.current?.getBoundingClientRect()
+      const flowPosition = screenToFlowPosition({
+        x: point.clientX,
+        y: point.clientY,
+      })
+
+      const rawX = wrapperRect ? point.clientX - wrapperRect.left : point.clientX
+      const rawY = wrapperRect ? point.clientY - wrapperRect.top : point.clientY
+      const clampedX = wrapperRect
+        ? Math.min(Math.max(12, rawX), Math.max(12, wrapperRect.width - 248))
+        : rawX
+      const clampedY = wrapperRect
+        ? Math.min(Math.max(12, rawY), Math.max(12, wrapperRect.height - 320))
+        : rawY
+
+      setQuickAddMenu({
+        screenX: clampedX,
+        screenY: clampedY,
+        flowX: flowPosition.x,
+        flowY: flowPosition.y - 32,
+        sourceNodeId: origin.nodeId,
+        sourceHandle: origin.handleId,
+      })
+    },
+    [screenToFlowPosition]
+  )
+
   const handleEdgeClick = useCallback(
     (_: React.MouseEvent, edge: FlowEdge) => {
+      setQuickAddMenu(null)
       setSelectionFromFlow([], [edge.id])
     },
     [setSelectionFromFlow]
@@ -166,11 +478,10 @@ export function WorkflowCanvas() {
 
   const handleNodeDragStop: OnNodeDrag = useCallback(
     (_, node, draggedNodes) => {
-      // 多选拖动时每个被拖动节点都保存最终位置
       for (const dragged of draggedNodes ?? [node]) {
         moveNode(dragged.id, {
-          x: dragged.position.x,
-          y: dragged.position.y,
+          x: Math.round(dragged.position.x),
+          y: Math.round(dragged.position.y),
         })
       }
     },
@@ -179,6 +490,7 @@ export function WorkflowCanvas() {
 
   const handleNodeClick = useCallback(
     (_: React.MouseEvent, node: FlowNode) => {
+      setQuickAddMenu(null)
       setSelectionFromFlow([node.id], [])
     },
     [setSelectionFromFlow]
@@ -192,6 +504,7 @@ export function WorkflowCanvas() {
   )
 
   const handlePaneClick = useCallback(() => {
+    setQuickAddMenu(null)
     setSelectionFromFlow([], [])
   }, [setSelectionFromFlow])
 
@@ -205,7 +518,29 @@ export function WorkflowCanvas() {
     [setSelectionFromFlow]
   )
 
-  // 定位节点：将画布平滑移动到目标节点中心
+  const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
+    if (event.dataTransfer.types.includes(WORKFLOW_NODE_DRAG_MIME)) {
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'move'
+    }
+  }, [])
+
+  const handleDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      const kind = event.dataTransfer.getData(
+        WORKFLOW_NODE_DRAG_MIME
+      ) as WorkflowNodeKind
+      if (!kind) return
+      event.preventDefault()
+      const position = screenToFlowPosition({
+        x: event.clientX,
+        y: event.clientY,
+      })
+      addNode(kind, { x: position.x - 120, y: position.y - 28 })
+    },
+    [addNode, screenToFlowPosition]
+  )
+
   useEffect(() => {
     if (!focusRequest || focusRequest.nonce === handledFocusNonce.current) {
       return
@@ -214,13 +549,12 @@ export function WorkflowCanvas() {
     if (!node) return
     handledFocusNonce.current = focusRequest.nonce
     const zoom = Math.max(getZoom(), 1)
-    void setCenter(node.position.x + 110, node.position.y + 45, {
+    void setCenter(node.position.x + 120, node.position.y + 45, {
       zoom,
       duration: 300,
     })
   }, [focusRequest, canvas.nodes, getZoom, setCenter])
 
-  // 自动布局后等待节点位置同步到 React Flow，再适应视图
   useEffect(() => {
     if (fitViewNonce === 0 || fitViewNonce === handledFitNonce.current) return
     handledFitNonce.current = fitViewNonce
@@ -233,52 +567,415 @@ export function WorkflowCanvas() {
   const minimapNodeColor = useMemo(
     () => (node: FlowNode) => {
       const data = node.data as WorkflowFlowNodeData | undefined
-      switch (data?.kind) {
-        case 'start':
-        case 'end':
-          return '#94a3b8'
-        case 'agent':
-          return '#3b82f6'
-        case 'human':
-          return '#f97316'
-        default:
-          return '#a855f7'
-      }
+      if (data?.status === 'success') return '#10b981'
+      if (data?.status === 'error') return '#ef4444'
+      if (data?.kind === 'loop') return '#a1a1aa'
+      return '#52525b'
     },
     []
   )
 
+  const handleAddNodeAtCenter = useCallback(
+    (kind: WorkflowNodeKind) => {
+      const rect = wrapperRef.current?.getBoundingClientRect()
+      let position = { x: 220, y: 160 }
+      if (rect) {
+        position = screenToFlowPosition({
+          x: rect.left + rect.width / 2,
+          y: rect.top + rect.height / 2,
+        })
+      }
+      position = { x: position.x - 120, y: position.y - 28 }
+      let attempts = 0
+      while (
+        attempts < 16 &&
+        canvas.nodes.some(
+          (node) =>
+            Math.abs(node.position.x - position.x) < 24 &&
+            Math.abs(node.position.y - position.y) < 24
+        )
+      ) {
+        position = { x: position.x + 28, y: position.y + 28 }
+        attempts += 1
+      }
+      addNode(kind, position)
+      setAddPopoverOpen(false)
+    },
+    [addNode, canvas.nodes, screenToFlowPosition]
+  )
+
+  const hasStartNode = canvas.nodes.some((n) => n.kind === 'start')
+  const hasEndNode = canvas.nodes.some((n) => n.kind === 'end')
+  const selectionCount = selectedNodeIds.length + selectedEdgeIds.length
+  const canDuplicate =
+    selectedNodeIds.length > 0 &&
+    selectedNodeIds.some((id) => {
+      const node = canvas.nodes.find((item) => item.id === id)
+      return node && node.kind !== 'start' && node.kind !== 'end'
+    })
+  const agentOptions = INSERTABLE_NODE_OPTIONS.filter(
+    (opt) => opt.group === '智能体'
+  )
+  const controlOptions = INSERTABLE_NODE_OPTIONS.filter(
+    (opt) => opt.group === '流程控制'
+  )
+
   return (
-    <div className='h-full w-full'>
+    <div
+      className='relative h-full w-full'
+      onDragOver={handleDragOver}
+      onDrop={handleDrop}
+      ref={wrapperRef}
+    >
       <ReactFlow
+        deleteKeyCode={null}
+        edgeTypes={edgeTypes}
         edges={flowEdges}
+        elevateEdgesOnSelect={false}
         fitView
         fitViewOptions={FIT_VIEW_OPTIONS}
         minZoom={0.3}
         nodeTypes={nodeTypes}
         nodes={flowNodes}
         onConnect={handleConnect}
+        onConnectEnd={handleConnectEnd}
+        onConnectStart={handleConnectStart}
         onEdgeClick={handleEdgeClick}
         onEdgesChange={handleEdgesChange}
         onEdgesDelete={handleEdgesDelete}
-        onNodeDragStop={handleNodeDragStop}
         onNodeClick={handleNodeClick}
+        onNodeDragStop={handleNodeDragStop}
         onNodesChange={handleNodesChange}
         onNodesDelete={handleNodesDelete}
         onPaneClick={handlePaneClick}
         onSelectionChange={handleSelectionChange}
         proOptions={PRO_OPTIONS}
-        deleteKeyCode={null}
       >
         <Background />
         <Controls showInteractive={false} />
         <MiniMap
-          className='!bg-background/80 !border-border rounded-md border'
+          className='!bg-background/90 !border-border rounded-md border'
           nodeColor={minimapNodeColor}
           pannable
           zoomable
         />
       </ReactFlow>
+
+      {/* 左上角悬浮：官方 Popover + Command 节点选择器，替代笨重常驻节点侧栏 */}
+      <div className='absolute top-3 left-3 z-20'>
+        <Popover onOpenChange={setAddPopoverOpen} open={addPopoverOpen}>
+          <PopoverTrigger asChild>
+            <Button
+              className='shadow-xs'
+              data-testid='canvas-add-node-button'
+              size='sm'
+              type='button'
+              variant='outline'
+            >
+              <Plus data-icon='inline-start' />
+              添加节点
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align='start' className='w-56 p-0' sideOffset={6}>
+            <Command>
+              <CommandInput className='h-8 text-xs' placeholder='搜索节点…' />
+              <CommandList>
+                <CommandEmpty>无匹配节点</CommandEmpty>
+                <CommandGroup heading='智能体'>
+                  {agentOptions.map((option) => {
+                    const Icon = option.icon
+                    return (
+                      <CommandItem
+                        draggable
+                        key={option.kind}
+                        onDragStart={(event) => {
+                          event.dataTransfer.setData(
+                            WORKFLOW_NODE_DRAG_MIME,
+                            option.kind
+                          )
+                          event.dataTransfer.effectAllowed = 'move'
+                        }}
+                        onSelect={() => handleAddNodeAtCenter(option.kind)}
+                        value={`${option.label} ${option.kind}`}
+                      >
+                        <Icon className='text-muted-foreground' />
+                        <span>{option.label}</span>
+                      </CommandItem>
+                    )
+                  })}
+                </CommandGroup>
+                <CommandGroup heading='流程控制'>
+                  {controlOptions.map((option) => {
+                    const Icon = option.icon
+                    return (
+                      <CommandItem
+                        draggable
+                        key={option.kind}
+                        onDragStart={(event) => {
+                          event.dataTransfer.setData(
+                            WORKFLOW_NODE_DRAG_MIME,
+                            option.kind
+                          )
+                          event.dataTransfer.effectAllowed = 'move'
+                        }}
+                        onSelect={() => handleAddNodeAtCenter(option.kind)}
+                        value={`${option.label} ${option.kind}`}
+                      >
+                        <Icon className='text-muted-foreground' />
+                        <span>{option.label}</span>
+                      </CommandItem>
+                    )
+                  })}
+                </CommandGroup>
+                {(!hasStartNode || !hasEndNode) && (
+                  <CommandGroup heading='起止'>
+                    {!hasStartNode && (
+                      <CommandItem
+                        onSelect={() => handleAddNodeAtCenter('start')}
+                        value='开始 start'
+                      >
+                        <PlayCircle className='text-muted-foreground' />
+                        <span>开始</span>
+                      </CommandItem>
+                    )}
+                    {!hasEndNode && (
+                      <CommandItem
+                        onSelect={() => handleAddNodeAtCenter('end')}
+                        value='结束 end'
+                      >
+                        <Square className='text-muted-foreground' />
+                        <span>结束</span>
+                      </CommandItem>
+                    )}
+                  </CommandGroup>
+                )}
+              </CommandList>
+            </Command>
+          </PopoverContent>
+        </Popover>
+      </div>
+
+      {/* 底部居中悬浮：官方 ButtonGroup + Tooltip + Kbd 画布微工具栏 */}
+      <div
+        className='absolute bottom-4 left-1/2 z-20 -translate-x-1/2'
+        data-testid='canvas-floating-dock'
+      >
+        <TooltipProvider delayDuration={200}>
+          <ButtonGroup className='rounded-md bg-background shadow-sm'>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  aria-label='撤销'
+                  disabled={!canUndo}
+                  onClick={undo}
+                  size='icon-sm'
+                  type='button'
+                  variant='outline'
+                >
+                  <Undo2 />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent className='flex items-center gap-2'>
+                <span>撤销</span>
+                <Kbd>⌘Z</Kbd>
+              </TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  aria-label='重做'
+                  disabled={!canRedo}
+                  onClick={redo}
+                  size='icon-sm'
+                  type='button'
+                  variant='outline'
+                >
+                  <Redo2 />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent className='flex items-center gap-2'>
+                <span>重做</span>
+                <Kbd>⇧⌘Z</Kbd>
+              </TooltipContent>
+            </Tooltip>
+
+            <ButtonGroupSeparator />
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  aria-label='复制节点'
+                  disabled={!canDuplicate}
+                  onClick={duplicateSelected}
+                  size='icon-sm'
+                  type='button'
+                  variant='outline'
+                >
+                  <Copy />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent className='flex items-center gap-2'>
+                <span>复制</span>
+                <Kbd>⌘D</Kbd>
+              </TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  aria-label='删除选中'
+                  disabled={selectionCount === 0}
+                  onClick={deleteSelected}
+                  size='icon-sm'
+                  type='button'
+                  variant='outline'
+                >
+                  <Trash2 />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent className='flex items-center gap-2'>
+                <span>删除</span>
+                <Kbd>⌫</Kbd>
+              </TooltipContent>
+            </Tooltip>
+
+            <ButtonGroupSeparator />
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  aria-label='自动布局'
+                  data-testid='auto-layout-button'
+                  onClick={autoLayout}
+                  size='icon-sm'
+                  title='自动布局'
+                  type='button'
+                  variant='outline'
+                >
+                  <LayoutGrid />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>自动布局</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  aria-label='适应画布'
+                  onClick={() =>
+                    void fitView({ padding: 0.25, duration: 250, maxZoom: 1 })
+                  }
+                  size='icon-sm'
+                  title='适应画布'
+                  type='button'
+                  variant='outline'
+                >
+                  <Crosshair />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>适应画布</TooltipContent>
+            </Tooltip>
+          </ButtonGroup>
+        </TooltipProvider>
+      </div>
+
+      {/* 从端口拖线松手于空白处时弹出的官方 Command 快捷添加面板 */}
+      {quickAddMenu && (
+        <div
+          className='absolute z-30 w-52 overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md'
+          data-testid='connect-quick-add-menu'
+          style={{ left: quickAddMenu.screenX, top: quickAddMenu.screenY }}
+        >
+          <Command>
+            <CommandInput
+              autoFocus
+              className='h-8 text-xs'
+              placeholder='添加下一步…'
+            />
+            <CommandList>
+              <CommandEmpty>无匹配节点</CommandEmpty>
+              <CommandGroup heading='智能体'>
+                {agentOptions.map((option) => {
+                  const Icon = option.icon
+                  return (
+                    <CommandItem
+                      data-testid={`quick-add-${option.kind}`}
+                      key={option.kind}
+                      onSelect={() => {
+                        addNodeAndConnect({
+                          kind: option.kind,
+                          position: {
+                            x: quickAddMenu.flowX,
+                            y: quickAddMenu.flowY,
+                          },
+                          sourceNodeId: quickAddMenu.sourceNodeId,
+                          sourceHandle: quickAddMenu.sourceHandle,
+                        })
+                        setQuickAddMenu(null)
+                      }}
+                      value={`${option.label} ${option.kind}`}
+                    >
+                      <Icon className='text-muted-foreground' />
+                      <span>{option.label}</span>
+                    </CommandItem>
+                  )
+                })}
+              </CommandGroup>
+              <CommandGroup heading='流程控制'>
+                {controlOptions.map((option) => {
+                  const Icon = option.icon
+                  return (
+                    <CommandItem
+                      data-testid={`quick-add-${option.kind}`}
+                      key={option.kind}
+                      onSelect={() => {
+                        addNodeAndConnect({
+                          kind: option.kind,
+                          position: {
+                            x: quickAddMenu.flowX,
+                            y: quickAddMenu.flowY,
+                          },
+                          sourceNodeId: quickAddMenu.sourceNodeId,
+                          sourceHandle: quickAddMenu.sourceHandle,
+                        })
+                        setQuickAddMenu(null)
+                      }}
+                      value={`${option.label} ${option.kind}`}
+                    >
+                      <Icon className='text-muted-foreground' />
+                      <span>{option.label}</span>
+                    </CommandItem>
+                  )
+                })}
+              </CommandGroup>
+              {!hasEndNode && (
+                <CommandGroup heading='起止'>
+                  <CommandItem
+                    data-testid='quick-add-end'
+                    onSelect={() => {
+                      addNodeAndConnect({
+                        kind: 'end',
+                        position: {
+                          x: quickAddMenu.flowX,
+                          y: quickAddMenu.flowY,
+                        },
+                        sourceNodeId: quickAddMenu.sourceNodeId,
+                        sourceHandle: quickAddMenu.sourceHandle,
+                      })
+                      setQuickAddMenu(null)
+                    }}
+                    value='结束 end'
+                  >
+                    <Square className='text-muted-foreground' />
+                    <span>结束</span>
+                  </CommandItem>
+                </CommandGroup>
+              )}
+            </CommandList>
+          </Command>
+        </div>
+      )}
     </div>
   )
 }

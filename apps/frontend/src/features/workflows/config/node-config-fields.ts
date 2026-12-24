@@ -6,9 +6,8 @@ export type SelectOption = {
 }
 
 /**
- * 配置表单字段声明（结构迁移自 vercel-labs/workflow-builder-template plugins/registry.ts），
- * 字段类型收敛为本项目实际使用的 shadcn 表单控件；模板字段复用已验证的 TemplateBadgeInput，
- * 多行模板字段使用迁移后的 TemplateBadgeTextarea。
+ * 配置表单字段声明：面向业务用户使用清晰中文标签，隐藏底层引擎术语；
+ * Agent 选择器独立渲染在 AgentConfigForm 顶部，因此 agent 字段列表不含重复的 agentCode 文本框。
  */
 export type NodeConfigFieldBase = {
   key: string
@@ -41,13 +40,15 @@ export type NodeConfigFieldGroup = {
 
 export type NodeConfigField = NodeConfigFieldBase | NodeConfigFieldGroup
 
-export function isFieldGroup(field: NodeConfigField): field is NodeConfigFieldGroup {
+export function isFieldGroup(
+  field: NodeConfigField
+): field is NodeConfigFieldGroup {
   return field.type === 'group'
 }
 
 const OUTPUT_SCHEMA_FIELD: NodeConfigFieldBase = {
   key: 'outputSchema',
-  label: '输出约定',
+  label: '输出字段定义',
   type: 'schema-builder',
 }
 
@@ -56,43 +57,36 @@ export function getNodeConfigFields(kind: WorkflowNodeKind): NodeConfigField[] {
     case 'agent':
       return [
         {
-          key: 'agentCode',
-          label: 'Agent 引用（agentCode）',
-          type: 'text',
-          required: true,
-          placeholder: '例如 calc-agent',
-        },
-        {
           key: 'instruction',
           label: '任务指令',
           type: 'template-textarea',
           required: true,
           rows: 4,
-          placeholder: '输入 @ 引用可见变量，支持多行',
+          placeholder: '描述该步骤需要完成的任务，输入 @ 可引用上游字段',
         },
         {
-          label: '执行策略',
+          label: '重试与超时',
           type: 'group',
           defaultExpanded: false,
           fields: [
             {
               key: 'retryCount',
-              label: '重试次数',
+              label: '失败重试次数',
               type: 'number',
               min: 0,
-              placeholder: '使用 Conductor 默认值',
+              placeholder: '留空使用平台默认策略',
             },
             {
               key: 'timeoutSeconds',
-              label: '超时时间（秒）',
+              label: '单次超时（秒）',
               type: 'number',
               min: 1,
-              placeholder: '使用 Conductor 默认值',
+              placeholder: '留空使用平台默认策略',
             },
           ],
         },
         {
-          label: '输出约定',
+          label: '输出字段约定',
           type: 'group',
           defaultExpanded: true,
           fields: [OUTPUT_SCHEMA_FIELD],
@@ -102,16 +96,16 @@ export function getNodeConfigFields(kind: WorkflowNodeKind): NodeConfigField[] {
       return [
         {
           key: 'waitFor',
-          label: '汇聚等待规则',
+          label: '汇聚规则',
           type: 'select',
           options: [
-            { value: 'all', label: '等待全部分支（all）' },
-            { value: 'any', label: '任一分支满足即继续（any）' },
+            { value: 'all', label: '等待全部分支完成' },
+            { value: 'any', label: '任一分支完成即继续' },
           ],
           defaultValue: 'all',
         },
         {
-          label: '输出约定',
+          label: '输出字段约定',
           type: 'group',
           defaultExpanded: true,
           fields: [OUTPUT_SCHEMA_FIELD],
@@ -121,37 +115,37 @@ export function getNodeConfigFields(kind: WorkflowNodeKind): NodeConfigField[] {
       return [
         {
           key: 'mode',
-          label: '循环模式',
+          label: '循环方式',
           type: 'select',
           options: [
-            { value: 'condition', label: '条件循环（condition）' },
-            { value: 'collection', label: '集合遍历（collection）' },
+            { value: 'condition', label: '满足条件时继续' },
+            { value: 'collection', label: '逐项遍历列表' },
           ],
           defaultValue: 'condition',
         },
         {
           key: 'collection',
-          label: '集合输入',
+          label: '待遍历列表',
           type: 'template-input',
-          placeholder: '例如 @ 引用数组变量',
+          placeholder: '输入 @ 引用上游列表字段',
           showWhen: { field: 'mode', equals: 'collection' },
         },
         {
           key: 'condition',
-          label: '循环继续条件',
+          label: '继续循环条件',
           type: 'text',
-          placeholder: 'Conductor loopCondition 表达式',
+          placeholder: '填写继续循环的判断条件表达式',
           showWhen: { field: 'mode', equals: 'condition' },
         },
         {
           key: 'maxIterations',
-          label: '最大迭代次数',
+          label: '最大循环次数',
           type: 'number',
           min: 1,
           defaultValue: '3',
         },
         {
-          label: '输出约定',
+          label: '输出字段约定',
           type: 'group',
           defaultExpanded: true,
           fields: [OUTPUT_SCHEMA_FIELD],
@@ -161,27 +155,27 @@ export function getNodeConfigFields(kind: WorkflowNodeKind): NodeConfigField[] {
       return [
         {
           key: 'goal',
-          label: '编排目标',
+          label: '协作目标',
           type: 'text',
           required: true,
-          placeholder: '描述 Supervisor 要达成的业务目标',
+          placeholder: '描述本次多智能体协作要达成的最终目标',
         },
         {
           key: 'allowedAgents',
-          label: '允许调用的 Agent',
+          label: '可调用的 Agent 列表',
           type: 'text',
           required: true,
-          placeholder: '多个 agentCode 用英文逗号分隔',
+          placeholder: '多个 Agent 标识用英文逗号分隔，例如 research-agent, writer-agent',
         },
         {
           key: 'maxSteps',
-          label: '最大步数',
+          label: '最大协作轮数',
           type: 'number',
           min: 1,
           defaultValue: '3',
         },
         {
-          label: '输出约定',
+          label: '输出字段约定',
           type: 'group',
           defaultExpanded: false,
           fields: [OUTPUT_SCHEMA_FIELD],
@@ -191,27 +185,27 @@ export function getNodeConfigFields(kind: WorkflowNodeKind): NodeConfigField[] {
       return [
         {
           key: 'title',
-          label: '人工任务标题',
+          label: '任务标题',
           type: 'text',
           required: true,
-          placeholder: '例如 人工确认',
+          placeholder: '例如：审核日报内容并确认发布',
         },
         {
           key: 'description',
-          label: '任务说明',
+          label: '处理指引',
           type: 'template-textarea',
           rows: 3,
-          placeholder: '可引用上游变量 @',
+          placeholder: '说明处理人需要核对的内容，输入 @ 可插入上游结果',
         },
         {
           key: 'assigneeRoles',
-          label: '处理角色',
+          label: '负责角色',
           type: 'text',
           required: true,
-          placeholder: '多个角色用英文逗号分隔',
+          placeholder: '多个角色用英文逗号分隔，例如 reviewer, ops',
         },
         {
-          label: '输出约定',
+          label: '需填写的反馈字段',
           type: 'group',
           defaultExpanded: false,
           fields: [OUTPUT_SCHEMA_FIELD],

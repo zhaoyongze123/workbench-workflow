@@ -1,21 +1,36 @@
 /**
- * 统一变量选择器：面向业务用户的可视化变量插入入口。
- * 与原生 ${...} 表达式解耦：展示中文标签/类型/描述，选中后返回稳定 token。
+ * 统一变量选择器：使用官方 shadcn Command + Popover 模式，
+ * 结合 Data Pinning 样本展示每个上游字段的真实值预览。
  */
 import { useMemo, useState } from 'react'
-import { Braces, Search } from 'lucide-react'
+import { Braces, Pin } from 'lucide-react'
 import type { VisibleVariable } from '@workbench-workflow/contracts'
 import { cn } from '@/lib/utils'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from '@/components/ui/command'
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
 import {
+  WORKFLOW_INPUT_PIN_KEY,
+  extractSampleFields,
+  formatSamplePreview,
+  resolveTokenFromPinned,
+} from '../lib/data-pinning'
+import {
   useSelectedNodeId,
   useVisibleVariables,
+  useWorkflowEditorStore,
 } from '../store/workflow-editor-store'
 
 const TYPE_LABELS: Record<string, string> = {
@@ -32,7 +47,12 @@ const TYPE_LABELS: Record<string, string> = {
 export interface VariableGroup {
   key: string
   label: string
-  variables: VisibleVariable[]
+  variables: EnrichedVariable[]
+}
+
+export interface EnrichedVariable extends VisibleVariable {
+  samplePreview?: string
+  fromPinnedSample?: boolean
 }
 
 /** 展示层中文标签：不向普通用户暴露 ${...} 源码 */
@@ -62,7 +82,7 @@ export function formatVariableType(variable: VisibleVariable): string {
 
 /** 按来源节点分组，保留可见性算法给出的顺序 */
 export function groupVisibleVariables(
-  variables: VisibleVariable[],
+  variables: EnrichedVariable[]
 ): VariableGroup[] {
   const groups = new Map<string, VariableGroup>()
   for (const variable of variables) {
@@ -86,6 +106,30 @@ export function groupVisibleVariables(
   return Array.from(groups.values())
 }
 
+/** 查找当前节点的所有祖先上游节点（用于在有 Data Pinning 样本时补充真实字段） */
+function findUpstreamNodeIds(
+  targetNodeId: string,
+  edges: Array<{ source: string; target: string }>
+): Set<string> {
+  const incoming = new Map<string, string[]>()
+  for (const edge of edges) {
+    const list = incoming.get(edge.target) ?? []
+    list.push(edge.source)
+    incoming.set(edge.target, list)
+  }
+  const visited = new Set<string>()
+  const queue = [...(incoming.get(targetNodeId) ?? [])]
+  while (queue.length > 0) {
+    const current = queue.shift()!
+    if (visited.has(current)) continue
+    visited.add(current)
+    for (const prev of incoming.get(current) ?? []) {
+      if (!visited.has(prev)) queue.push(prev)
+    }
+  }
+  return visited
+}
+
 export interface VariablePickerPanelProps {
   nodeId?: string | null
   onSelect?: (variable: VisibleVariable) => void
@@ -99,90 +143,133 @@ export function VariablePickerPanel({
 }: VariablePickerPanelProps) {
   const selectedNodeId = useSelectedNodeId()
   const effectiveNodeId = nodeId ?? selectedNodeId
-  const variables = useVisibleVariables(effectiveNodeId)
-  const [query, setQuery] = useState('')
+  const declaredVariables = useVisibleVariables(effectiveNodeId)
+  const { canvas, pinnedSamples } = useWorkflowEditorStore()
 
-  const filtered = useMemo(() => {
-    const keyword = query.trim().toLowerCase()
-    if (!keyword) return variables
-    return variables.filter((variable) => {
-      const haystack = [
-        formatVariableLabel(variable),
-        formatVariableType(variable),
-        variable.description ?? '',
-        variable.path.join('.'),
-      ]
-        .join(' ')
-        .toLowerCase()
-      return haystack.includes(keyword)
+  // 合并声明的可见变量 + 上游节点固定样本中的真实字段与样本值预览
+  const variables = useMemo<EnrichedVariable[]>(() => {
+    const seenTokens = new Set<string>()
+    const enriched: EnrichedVariable[] = declaredVariables.map((variable) => {
+      seenTokens.add(variable.token)
+      const resolved = resolveTokenFromPinned(variable.token, pinnedSamples)
+      return {
+        ...variable,
+        ...(resolved.found
+          ? { samplePreview: formatSamplePreview(resolved.value, 42) }
+          : {}),
+      }
     })
-  }, [variables, query])
 
-  const groups = useMemo(() => groupVisibleVariables(filtered), [filtered])
+    if (effectiveNodeId) {
+      const upstreamIds = findUpstreamNodeIds(effectiveNodeId, canvas.edges)
+      for (const upstreamId of upstreamIds) {
+        const sample = pinnedSamples[upstreamId]
+        if (!sample) continue
+        const upstreamNode = canvas.nodes.find((n) => n.id === upstreamId)
+        if (!upstreamNode || upstreamNode.kind === 'start') continue
+        for (const field of extractSampleFields(sample, 2)) {
+          const token = `\${${upstreamId}.output.${field.path.join('.')}}`
+          if (seenTokens.has(token)) continue
+          seenTokens.add(token)
+          enriched.push({
+            source: 'nodeOutput',
+            nodeId: upstreamId,
+            nodeLabel: upstreamNode.label || upstreamId,
+            path: field.path,
+            token,
+            type: field.type,
+            samplePreview: field.previewText,
+            fromPinnedSample: true,
+          })
+        }
+      }
+
+      const inputSample = pinnedSamples[WORKFLOW_INPUT_PIN_KEY]
+      if (inputSample) {
+        for (const field of extractSampleFields(inputSample, 2)) {
+          const token = `\${workflow.input.${field.path.join('.')}}`
+          if (seenTokens.has(token)) continue
+          seenTokens.add(token)
+          enriched.push({
+            source: 'workflowInput',
+            nodeLabel: '工作流输入',
+            path: field.path,
+            token,
+            type: field.type,
+            samplePreview: field.previewText,
+            fromPinnedSample: true,
+          })
+        }
+      }
+    }
+
+    return enriched
+  }, [
+    declaredVariables,
+    effectiveNodeId,
+    canvas.edges,
+    canvas.nodes,
+    pinnedSamples,
+  ])
+
+  const groups = useMemo(() => groupVisibleVariables(variables), [variables])
 
   return (
-    <div
-      className={cn('flex max-h-96 flex-col overflow-hidden', className)}
+    <Command
+      className={cn('max-h-96', className)}
       data-testid='variable-picker-panel'
     >
-      <div className='border-b p-2'>
-        <div className='relative'>
-          <Search className='text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2' />
-          <Input
-            aria-label='搜索变量'
-            className='h-8 pl-8 text-xs'
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder='搜索变量名称、路径或说明…'
-            value={query}
-          />
-        </div>
-      </div>
-
-      <div className='min-h-0 flex-1 overflow-y-auto p-1'>
-        {groups.length === 0 ? (
-          <p className='text-muted-foreground px-2 py-6 text-center text-xs'>
-            {variables.length === 0
-              ? '暂无可引用的变量。请先为上游节点配置输出字段。'
-              : '没有匹配的变量'}
-          </p>
-        ) : (
-          groups.map((group) => (
-            <div className='mb-1 last:mb-0' key={group.key}>
-              <div className='text-muted-foreground px-2 py-1.5 text-[11px] font-medium'>
-                {group.label}
-              </div>
-              <div className='space-y-0.5'>
-                {group.variables.map((variable) => (
-                  <button
-                    className='hover:bg-accent flex w-full flex-col gap-0.5 rounded-sm px-2 py-1.5 text-left text-xs transition-colors'
-                    data-testid='variable-picker-option'
-                    data-token={variable.token}
-                    disabled={!onSelect}
-                    key={`${variable.source}:${variable.token}`}
-                    onClick={() => onSelect?.(variable)}
-                    type='button'
-                  >
-                    <span className='flex items-center justify-between gap-2'>
-                      <span className='truncate font-medium'>
-                        {formatVariableLabel(variable)}
-                      </span>
-                      <span className='bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-[10px]'>
-                        {formatVariableType(variable)}
-                      </span>
+      <CommandInput aria-label='搜索变量' placeholder='搜索字段或样本值…' />
+      <CommandList>
+        <CommandEmpty>
+          {variables.length === 0 ? '暂无可引用变量' : '无匹配变量'}
+        </CommandEmpty>
+        {groups.map((group) => (
+          <CommandGroup heading={group.label} key={group.key}>
+            {group.variables.map((variable) => (
+              <CommandItem
+                className='flex flex-col items-stretch gap-1 py-2'
+                data-testid='variable-picker-option'
+                data-token={variable.token}
+                disabled={!onSelect}
+                key={`${variable.source}:${variable.token}`}
+                onSelect={() => onSelect?.(variable)}
+                value={`${formatVariableLabel(variable)} ${formatVariableType(variable)} ${variable.description ?? ''} ${variable.samplePreview ?? ''} ${variable.path.join('.')}`}
+              >
+                <div className='flex items-center justify-between gap-2'>
+                  <span className='flex min-w-0 items-center gap-1.5 truncate text-xs font-medium'>
+                    {variable.fromPinnedSample && (
+                      <Pin className='text-foreground size-3 shrink-0' />
+                    )}
+                    <span className='truncate'>
+                      {formatVariableLabel(variable)}
                     </span>
-                    {variable.description ? (
-                      <span className='text-muted-foreground truncate text-[11px]'>
-                        {variable.description}
-                      </span>
-                    ) : null}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ))
-        )}
-      </div>
-    </div>
+                  </span>
+                  <Badge
+                    className='shrink-0 px-1.5 py-0 text-[10px] font-normal'
+                    variant='secondary'
+                  >
+                    {formatVariableType(variable)}
+                  </Badge>
+                </div>
+                {variable.samplePreview ? (
+                  <span
+                    className='text-muted-foreground truncate font-mono text-[11px]'
+                    data-testid='variable-sample-preview'
+                  >
+                    {variable.samplePreview}
+                  </span>
+                ) : variable.description ? (
+                  <span className='text-muted-foreground truncate text-[11px]'>
+                    {variable.description}
+                  </span>
+                ) : null}
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        ))}
+      </CommandList>
+    </Command>
   )
 }
 
@@ -202,22 +289,22 @@ export function VariablePicker({
   const [open, setOpen] = useState(false)
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover onOpenChange={setOpen} open={open}>
       <PopoverTrigger asChild>
         <Button
           aria-label='插入变量'
           className={cn(
-            'text-muted-foreground hover:text-foreground h-7 w-7',
-            className,
+            'text-muted-foreground hover:text-foreground size-7',
+            className
           )}
           data-testid='insert-variable-button'
           disabled={disabled}
-          size='icon'
+          size='icon-sm'
           title='插入变量'
           type='button'
           variant='ghost'
         >
-          <Braces className='h-3.5 w-3.5' />
+          <Braces className='size-3.5' />
         </Button>
       </PopoverTrigger>
       <PopoverContent align='end' className='w-80 p-0' side='bottom'>

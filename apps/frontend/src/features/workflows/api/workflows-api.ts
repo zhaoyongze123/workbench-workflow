@@ -17,6 +17,19 @@ export interface WorkflowSummary {
   enabled: boolean
   concurrencyPolicy: 'allow' | 'reject'
   updatedAt: string
+  nodeCount?: number
+  agentCount?: number
+  nodePreview?: string[]
+  triggerCount?: number
+  lastRunStatus?: string | null
+  lastRunAt?: string | null
+}
+
+export interface WorkbenchAgentSummary {
+  code: string
+  name: string
+  role: string
+  description: string
 }
 
 export interface WorkflowDraftResponse {
@@ -128,6 +141,18 @@ export function createWorkflow(payload: {
 
 export function getWorkflow(id: string): Promise<WorkflowDraftResponse> {
   return request<WorkflowDraftResponse>(`/api/workflows/${id}`)
+}
+
+export function deleteWorkflow(id: string): Promise<void> {
+  return request<void>(`/api/workflows/${id}`, { method: 'DELETE' })
+}
+
+export async function listAgents(): Promise<WorkbenchAgentSummary[]> {
+  try {
+    return await request<WorkbenchAgentSummary[]>('/api/agents')
+  } catch {
+    return []
+  }
 }
 
 export function saveWorkflowDraft(

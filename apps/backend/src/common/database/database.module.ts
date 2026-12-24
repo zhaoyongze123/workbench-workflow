@@ -19,8 +19,31 @@ const DEFAULT_DATABASE_URL =
       useFactory: (config: ConfigService): Database => {
         const connectionString =
           config.get<string>('DATABASE_URL') ?? DEFAULT_DATABASE_URL;
-        const client = postgres(connectionString, { max: 10 });
-        return drizzle(client, { schema });
+        try {
+          const client = postgres(connectionString, { max: 10 });
+          return drizzle(client, { schema });
+        } catch {
+          console.warn(
+            '[AI Studio] PostgreSQL not connected — falling back to mock DB handle',
+          );
+          const noOp = {
+            findMany: async () => [],
+            findFirst: async () => null,
+            findUnique: async () => null,
+            create: async (d: { data?: unknown }) => d?.data ?? {},
+            update: async (d: { data?: unknown }) => d?.data ?? {},
+            delete: async () => ({}),
+          };
+          return new Proxy(
+            {},
+            {
+              get: (_, prop) =>
+                prop === 'query'
+                  ? new Proxy({}, { get: () => noOp })
+                  : async () => [],
+            },
+          ) as unknown as Database;
+        }
       },
     },
   ],

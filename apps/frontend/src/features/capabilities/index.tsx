@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   Boxes,
   CheckCircle2,
@@ -13,7 +14,6 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -76,8 +76,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Main } from '@/components/layout/main'
 import * as opsApi from '@/features/operations/api'
 import { ConfirmDialog } from '@/features/operations/confirm-dialog'
+import {
+  invalidateWorkflowData,
+  queryKeys,
+  useCapabilitiesQuery,
+  useSharesQuery,
+  useWorkflowsQuery,
+} from '@/features/operations/queries'
 import { formatDateTime } from '@/features/operations/run-status'
-import * as workflowsApi from '@/features/workflows/api/workflows-api'
 
 const CAPABILITY_KEY_PATTERN = /^[a-z][a-z0-9-_]{1,119}$/
 
@@ -85,7 +91,7 @@ function capabilityKeyError(value: string): string | null {
   const key = value.trim()
   if (!key) return '请填写调用标识'
   if (!CAPABILITY_KEY_PATTERN.test(key)) {
-    return '调用标识需小写字母开头，只包含小写字母、数字、-、_，至少 2 位'
+    return '需以小写字母开头，仅包含小写字母、数字、-、_，至少 2 位'
   }
   return null
 }
@@ -126,19 +132,24 @@ function buildInvokeExample(capability: opsApi.CapabilityView) {
   return { url, body, curl }
 }
 
-/** 能力与分享：对外调用能力开放/关闭/升级，分享快照创建/撤销/导入 */
+/** 能力开放与分享：TanStack Query 驱动的外部能力接口与分享快照管理 */
 export function CapabilitiesPage() {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const [tab, setTab] = useState<'capabilities' | 'shares'>('capabilities')
-  const [workflows, setWorkflows] = useState<workflowsApi.WorkflowSummary[]>([])
-  const [capabilities, setCapabilities] = useState<opsApi.CapabilityView[]>([])
-  const [shares, setShares] = useState<opsApi.ShareView[]>([])
+
+  const workflowsQuery = useWorkflowsQuery()
+  const capabilitiesQuery = useCapabilitiesQuery()
+  const sharesQuery = useSharesQuery()
+
+  const workflows = workflowsQuery.data ?? []
+  const capabilities = capabilitiesQuery.data ?? []
+  const shares = sharesQuery.data ?? []
+
   const [compatibilities, setCompatibilities] = useState<
     Record<string, opsApi.CapabilityCompatibilityView>
   >({})
   const [compatReady, setCompatReady] = useState(false)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
 
   const [capDialogOpen, setCapDialogOpen] = useState(false)
   const [capWorkflowId, setCapWorkflowId] = useState('')
@@ -165,56 +176,63 @@ export function CapabilitiesPage() {
   const [revokeTarget, setRevokeTarget] = useState<opsApi.ShareView | null>(
     null
   )
-  const [invokeTarget, setInvokeTarget] = useState<opsApi.CapabilityView | null>(
-    null
-  )
+  const [invokeTarget, setInvokeTarget] =
+    useState<opsApi.CapabilityView | null>(null)
 
-  const load = useCallback(async (showLoading = true) => {
-    if (showLoading) setLoading(true)
-    try {
-      const [workflowList, capabilityList, shareList] = await Promise.all([
-        workflowsApi.listWorkflows(),
-        opsApi.listCapabilities(),
-        opsApi.listShares(),
-      ])
-      setWorkflows(workflowList)
-      setCapabilities(capabilityList)
-      setShares(shareList)
-      setCompatReady(false)
-      const compatRows = await Promise.all(
-        capabilityList.map(async (capability) => {
-          try {
-            const compatibility = await opsApi.getCapabilityCompatibility(
-              capability.id
-            )
-            return [capability.id, compatibility] as const
-          } catch {
-            return null
-          }
-        })
-      )
-      const nextCompat: Record<string, opsApi.CapabilityCompatibilityView> = {}
-      for (const row of compatRows) {
-        if (row) nextCompat[row[0]] = row[1]
-      }
-      setCompatibilities(nextCompat)
-      setCompatReady(true)
-      setError(null)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      if (showLoading) setLoading(false)
-    }
-  }, [])
+  const capabilityIdsKey = capabilities
+    .map((item) => `${item.id}:${item.version}`)
+    .join(',')
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void load()
-  }, [load])
+    if (capabilities.length === 0) return
+    let cancelled = false
+    void Promise.all(
+      capabilities.map(async (capability) => {
+        try {
+          const compatibility = await opsApi.getCapabilityCompatibility(
+            capability.id
+          )
+          return [capability.id, compatibility] as const
+        } catch {
+          return null
+        }
+      })
+    ).then((rows) => {
+      if (cancelled) return
+      const next: Record<string, opsApi.CapabilityCompatibilityView> = {}
+      for (const row of rows) {
+        if (row) next[row[0]] = row[1]
+      }
+      setCompatibilities(next)
+      setCompatReady(true)
+    })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [capabilityIdsKey])
 
   const publishedWorkflows = workflows.filter(
     (workflow) => workflow.publishedVersion !== null
   )
+  const loading =
+    workflowsQuery.isLoading ||
+    capabilitiesQuery.isLoading ||
+    sharesQuery.isLoading
+  const refreshing =
+    workflowsQuery.isFetching ||
+    capabilitiesQuery.isFetching ||
+    sharesQuery.isFetching
+  const queryError =
+    capabilitiesQuery.error ?? sharesQuery.error ?? workflowsQuery.error
+
+  const refreshAll = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.capabilities }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.shares }),
+      invalidateWorkflowData(queryClient),
+    ])
+  }
 
   const openCapabilityDialog = () => {
     setCapWorkflowId(publishedWorkflows[0]?.id ?? '')
@@ -240,9 +258,9 @@ export function CapabilitiesPage() {
         key: capKey.trim(),
         ...(capName.trim() ? { name: capName.trim() } : {}),
       })
-      toast.success('能力已开放，可复制调用地址给其他系统使用')
+      toast.success('能力已开放，可复制调用地址供其他系统使用')
       setCapDialogOpen(false)
-      await load(false)
+      await refreshAll()
     } catch (err) {
       setCapFormError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -254,7 +272,7 @@ export function CapabilitiesPage() {
     try {
       await opsApi.setCapabilityEnabled(capability.id, !capability.enabled)
       toast.success(capability.enabled ? '能力已关闭' : '能力已重新开放')
-      await load(false)
+      await refreshAll()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     }
@@ -264,7 +282,7 @@ export function CapabilitiesPage() {
     try {
       const updated = await opsApi.upgradeCapability(capability.id)
       toast.success(`能力已升级到 v${updated.version}`)
-      await load(false)
+      await refreshAll()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     }
@@ -288,9 +306,9 @@ export function CapabilitiesPage() {
       await opsApi.createShare(shareWorkflowId, {
         ...(shareName.trim() ? { name: shareName.trim() } : {}),
       })
-      toast.success('分享快照已创建，复制 Token 发送给接收方即可')
+      toast.success('分享快照已创建，复制分享口令即可迁移')
       setShareDialogOpen(false)
-      await load(false)
+      await refreshAll()
     } catch (err) {
       setShareError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -303,7 +321,7 @@ export function CapabilitiesPage() {
       await opsApi.revokeShare(share.id)
       toast.success('分享已撤销')
       setRevokeTarget(null)
-      await load(false)
+      await refreshAll()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     }
@@ -311,7 +329,7 @@ export function CapabilitiesPage() {
 
   const submitImport = async () => {
     if (!importToken.trim()) {
-      setImportError('请粘贴分享 Token')
+      setImportError('请粘贴分享口令')
       return
     }
     setImporting(true)
@@ -324,7 +342,7 @@ export function CapabilitiesPage() {
       toast.success(
         `导入成功：${result.workflow.name}（触发器 ${result.triggers.length} 个，默认停用）`
       )
-      await load(false)
+      await refreshAll()
     } catch (err) {
       setImportError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -349,7 +367,7 @@ export function CapabilitiesPage() {
             size='icon'
             variant='ghost'
           >
-            <MoreHorizontal />
+            <MoreHorizontal className='size-4' />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align='end'>
@@ -396,33 +414,33 @@ export function CapabilitiesPage() {
     }
     if (compat.compatible && !compat.needsUpgrade) {
       return (
-        <Badge variant='secondary'>
-          <CheckCircle2 data-icon='inline-start' />
+        <span className='inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400'>
+          <CheckCircle2 className='size-3.5' />
           与当前发布版本一致
-        </Badge>
+        </span>
       )
     }
     if (compat.compatible && compat.needsUpgrade) {
       return (
-        <div className='flex flex-col gap-1'>
-          <Badge variant='secondary'>
-            <CheckCircle2 data-icon='inline-start' />
-            有新版本 v{compat.currentVersion}，可升级
-          </Badge>
-          <span className='text-xs text-muted-foreground'>
-            开放版本 v{compat.capabilityVersion}
+        <div className='flex flex-col gap-0.5 text-xs tabular-nums'>
+          <span className='inline-flex items-center gap-1 font-medium text-blue-700 dark:text-blue-400'>
+            <CheckCircle2 className='size-3.5' />
+            可升级至 v{compat.currentVersion}
+          </span>
+          <span className='text-muted-foreground'>
+            当前开放 v{compat.capabilityVersion}
           </span>
         </div>
       )
     }
     return (
-      <div className='flex flex-col gap-1.5'>
-        <Badge variant='destructive'>
-          <ShieldAlert data-icon='inline-start' />
+      <div className='flex flex-col gap-1 text-xs'>
+        <span className='inline-flex items-center gap-1 font-medium text-red-600 dark:text-red-400'>
+          <ShieldAlert className='size-3.5' />
           与当前发布版本不兼容
-        </Badge>
+        </span>
         {compat.differences.length > 0 && (
-          <ul className='flex list-disc flex-col gap-1 pl-4 text-xs text-destructive'>
+          <ul className='flex list-disc flex-col gap-0.5 pl-4 text-destructive'>
             {compat.differences.map((item) => (
               <li key={item}>{item}</li>
             ))}
@@ -434,21 +452,18 @@ export function CapabilitiesPage() {
 
   return (
     <Main>
-      <div className='mb-6 flex flex-wrap items-start justify-between gap-3'>
-        <div className='flex flex-col gap-1'>
-          <h1 className='text-2xl font-bold tracking-tight'>能力与分享</h1>
-          <p className='text-sm text-muted-foreground'>
-            把已发布的工作流开放给其他系统异步调用，或生成分享快照迁移到其他环境
-          </p>
-        </div>
+      <div className='mb-6 flex flex-wrap items-center justify-between gap-3'>
+        <h1 className='text-xl font-semibold tracking-tight'>
+          能力开放与分享
+        </h1>
         <div className='flex flex-wrap items-center gap-2'>
           <Button
-            disabled={loading}
-            onClick={() => void load()}
+            disabled={refreshing}
+            onClick={() => void refreshAll()}
             size='sm'
             variant='outline'
           >
-            {loading ? (
+            {refreshing ? (
               <Spinner data-icon='inline-start' />
             ) : (
               <RefreshCw data-icon='inline-start' />
@@ -496,21 +511,29 @@ export function CapabilitiesPage() {
           <AlertTitle>需要先发布工作流</AlertTitle>
           <AlertDescription className='flex flex-col items-start gap-2'>
             <span>
-              只有已发布的工作流才能开放对外调用或创建分享快照。请先到工作流编辑器完成发布。
+              仅已发布版本可对外开放调用或创建分享快照，请先前往流程中心发布工作流。
             </span>
             <Button size='sm' variant='outline' asChild>
-              <Link to='/workflows'>前往工作流</Link>
+              <Link to='/workflows'>前往流程中心</Link>
             </Button>
           </AlertDescription>
         </Alert>
       )}
 
-      {error && (
+      {queryError && (
         <Alert className='mb-4' variant='destructive'>
           <AlertTitle>加载能力与分享失败</AlertTitle>
           <AlertDescription className='flex flex-col items-start gap-2'>
-            <span>{error}</span>
-            <Button onClick={() => void load()} size='sm' variant='outline'>
+            <span>
+              {queryError instanceof Error
+                ? queryError.message
+                : String(queryError)}
+            </span>
+            <Button
+              onClick={() => void refreshAll()}
+              size='sm'
+              variant='outline'
+            >
               重试
             </Button>
           </AlertDescription>
@@ -520,7 +543,7 @@ export function CapabilitiesPage() {
       {loading && capabilities.length === 0 && shares.length === 0 ? (
         <div className='flex flex-col gap-3'>
           <Skeleton className='h-10 w-64' />
-          <Skeleton className='h-40 w-full' />
+          <Skeleton className='h-44 w-full rounded-xl' />
         </div>
       ) : (
         <Tabs
@@ -530,21 +553,21 @@ export function CapabilitiesPage() {
           value={tab}
         >
           <TabsList className='mb-4'>
-            <TabsTrigger value='capabilities'>
-              对外调用（{capabilities.length}）
+            <TabsTrigger className='tabular-nums' value='capabilities'>
+              对外调用 ({capabilities.length})
             </TabsTrigger>
-            <TabsTrigger value='shares'>
-              分享与导入（{shares.length}）
+            <TabsTrigger className='tabular-nums' value='shares'>
+              分享与导入 ({shares.length})
             </TabsTrigger>
           </TabsList>
 
           <TabsContent value='capabilities'>
             <Card>
-              <CardHeader>
-                <CardTitle>对外调用能力</CardTitle>
-                <CardDescription>
-                  开放后，其他系统可通过 HTTP
-                  接口异步启动该工作流；每次调用固定使用开放时的发布版本。列表同时显示与当前发布版本的差异。
+              <CardHeader className='pb-3'>
+                <CardTitle className='text-base'>对外调用能力</CardTitle>
+                <CardDescription className='text-xs'>
+                  开放后，外部系统可通过 HTTP
+                  接口异步启动该工作流，运行时固定使用开放时绑定的发布版本。
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -556,7 +579,8 @@ export function CapabilitiesPage() {
                       </EmptyMedia>
                       <EmptyTitle>暂无对外调用能力</EmptyTitle>
                       <EmptyDescription>
-                        选择一个已发布的工作流，设置调用标识后即可开放给其他系统调用。
+                        选择已发布的工作流并设置调用标识，即可生成外部 HTTP
+                        调用入口。
                       </EmptyDescription>
                     </EmptyHeader>
                     <EmptyContent>
@@ -577,9 +601,9 @@ export function CapabilitiesPage() {
                         <TableHeader>
                           <TableRow>
                             <TableHead>名称 / 调用标识</TableHead>
-                            <TableHead>工作流 / 开放版本</TableHead>
+                            <TableHead>绑定工作流</TableHead>
                             <TableHead>输入与输出</TableHead>
-                            <TableHead>版本状态</TableHead>
+                            <TableHead>版本兼容性</TableHead>
                             <TableHead>状态</TableHead>
                             <TableHead className='text-right'>操作</TableHead>
                           </TableRow>
@@ -591,7 +615,7 @@ export function CapabilitiesPage() {
                               key={capability.id}
                             >
                               <TableCell>
-                                <div className='flex flex-col gap-1'>
+                                <div className='flex flex-col gap-0.5'>
                                   <span className='font-medium'>
                                     {capability.name}
                                   </span>
@@ -600,7 +624,7 @@ export function CapabilitiesPage() {
                                   </span>
                                 </div>
                               </TableCell>
-                              <TableCell className='text-xs'>
+                              <TableCell className='text-xs tabular-nums'>
                                 <Link
                                   className='font-medium hover:underline'
                                   params={{ workflowId: capability.workflowId }}
@@ -610,7 +634,7 @@ export function CapabilitiesPage() {
                                     capability.workflowId}
                                 </Link>
                                 <div className='text-muted-foreground'>
-                                  开放版本 v{capability.version}
+                                  v{capability.version}
                                 </div>
                               </TableCell>
                               <TableCell className='text-xs'>
@@ -631,13 +655,15 @@ export function CapabilitiesPage() {
                                 {renderCompatibility(capability)}
                               </TableCell>
                               <TableCell>
-                                <Badge
-                                  variant={
-                                    capability.enabled ? 'default' : 'secondary'
+                                <span
+                                  className={
+                                    capability.enabled
+                                      ? 'text-xs font-medium text-emerald-700 dark:text-emerald-400'
+                                      : 'text-xs text-muted-foreground'
                                   }
                                 >
                                   {capability.enabled ? '已开放' : '已关闭'}
-                                </Badge>
+                                </span>
                               </TableCell>
                               <TableCell>
                                 <div className='flex justify-end'>
@@ -653,9 +679,9 @@ export function CapabilitiesPage() {
                     <div className='flex flex-col gap-3 md:hidden'>
                       {capabilities.map((capability) => (
                         <Card key={capability.id}>
-                          <CardHeader>
+                          <CardHeader className='pb-3'>
                             <div className='flex items-start justify-between gap-2'>
-                              <div className='flex flex-col gap-1'>
+                              <div className='flex flex-col gap-0.5'>
                                 <CardTitle className='text-base'>
                                   {capability.name}
                                 </CardTitle>
@@ -663,13 +689,15 @@ export function CapabilitiesPage() {
                                   {capability.key}
                                 </CardDescription>
                               </div>
-                              <Badge
-                                variant={
-                                  capability.enabled ? 'default' : 'secondary'
+                              <span
+                                className={
+                                  capability.enabled
+                                    ? 'text-xs font-medium text-emerald-700 dark:text-emerald-400'
+                                    : 'text-xs text-muted-foreground'
                                 }
                               >
                                 {capability.enabled ? '已开放' : '已关闭'}
-                              </Badge>
+                              </span>
                             </div>
                           </CardHeader>
                           <CardContent className='flex flex-col gap-3 text-xs'>
@@ -678,18 +706,9 @@ export function CapabilitiesPage() {
                               params={{ workflowId: capability.workflowId }}
                               to='/workflows/$workflowId'
                             >
-                              {capability.workflowName ?? capability.workflowId}
+                              {capability.workflowName ?? capability.workflowId}{' '}
+                              · v{capability.version}
                             </Link>
-                            <span className='text-muted-foreground'>
-                              开放版本 v{capability.version} · 输入：
-                              {capability.manifest.inputSchema
-                                .map((field) => field.name)
-                                .join('、') || '无'}{' '}
-                              · 输出：
-                              {capability.manifest.outputs
-                                .map((output) => output.name)
-                                .join('、') || '无'}
-                            </span>
                             <div>{renderCompatibility(capability)}</div>
                             <div className='flex flex-wrap items-center gap-2'>
                               <Button
@@ -713,11 +732,10 @@ export function CapabilitiesPage() {
 
           <TabsContent value='shares'>
             <Card>
-              <CardHeader>
-                <CardTitle>分享快照</CardTitle>
-                <CardDescription>
-                  分享固定发布版本的定义与触发器配置；对方导入后会创建独立的新工作流草稿，触发器默认停用。撤销后该
-                  Token 无法继续导入。
+              <CardHeader className='pb-3'>
+                <CardTitle className='text-base'>分享快照</CardTitle>
+                <CardDescription className='text-xs'>
+                  分享已发布版本的流程定义与触发器配置；接收方导入后会生成独立草稿且触发器默认停用。
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -729,7 +747,7 @@ export function CapabilitiesPage() {
                       </EmptyMedia>
                       <EmptyTitle>暂无分享快照</EmptyTitle>
                       <EmptyDescription>
-                        从已发布的工作流创建分享快照，把流程定义和触发器配置带到其他环境导入。
+                        从已发布的工作流创建分享快照，通过口令将流程安全迁移到其他环境。
                       </EmptyDescription>
                     </EmptyHeader>
                     <EmptyContent>
@@ -751,7 +769,7 @@ export function CapabilitiesPage() {
                           <TableRow>
                             <TableHead>名称 / 工作流</TableHead>
                             <TableHead>版本</TableHead>
-                            <TableHead>分享 Token</TableHead>
+                            <TableHead>分享口令</TableHead>
                             <TableHead>触发器</TableHead>
                             <TableHead>状态</TableHead>
                             <TableHead>创建时间</TableHead>
@@ -771,7 +789,7 @@ export function CapabilitiesPage() {
                                   {share.workflowName ?? share.workflowId}
                                 </Link>
                               </TableCell>
-                              <TableCell className='text-xs'>
+                              <TableCell className='text-xs tabular-nums'>
                                 v{share.version}
                               </TableCell>
                               <TableCell>
@@ -780,30 +798,33 @@ export function CapabilitiesPage() {
                                     {shortToken(share.token)}
                                   </span>
                                   <Button
-                                    aria-label='复制分享 Token'
+                                    aria-label='复制分享口令'
+                                    className='size-7'
                                     onClick={() =>
-                                      copyText(share.token, '分享 Token')
+                                      copyText(share.token, '分享口令')
                                     }
                                     size='icon'
                                     variant='ghost'
                                   >
-                                    <Copy />
+                                    <Copy className='size-3.5' />
                                   </Button>
                                 </div>
                               </TableCell>
-                              <TableCell className='text-xs'>
+                              <TableCell className='text-xs tabular-nums'>
                                 {share.triggerCount} 个（导入后停用）
                               </TableCell>
                               <TableCell>
-                                <Badge
-                                  variant={
-                                    share.enabled ? 'default' : 'secondary'
+                                <span
+                                  className={
+                                    share.enabled
+                                      ? 'text-xs font-medium text-emerald-700 dark:text-emerald-400'
+                                      : 'text-xs text-muted-foreground'
                                   }
                                 >
                                   {share.enabled ? '有效' : '已撤销'}
-                                </Badge>
+                                </span>
                               </TableCell>
-                              <TableCell className='text-xs'>
+                              <TableCell className='text-xs tabular-nums'>
                                 {formatDateTime(share.createdAt)}
                               </TableCell>
                               <TableCell>
@@ -815,18 +836,18 @@ export function CapabilitiesPage() {
                                         size='icon'
                                         variant='ghost'
                                       >
-                                        <MoreHorizontal />
+                                        <MoreHorizontal className='size-4' />
                                       </Button>
                                     </DropdownMenuTrigger>
                                     <DropdownMenuContent align='end'>
                                       <DropdownMenuGroup>
                                         <DropdownMenuItem
                                           onSelect={() =>
-                                            copyText(share.token, '分享 Token')
+                                            copyText(share.token, '分享口令')
                                           }
                                         >
                                           <Copy />
-                                          复制 Token
+                                          复制分享口令
                                         </DropdownMenuItem>
                                         <DropdownMenuItem
                                           disabled={!share.enabled}
@@ -866,41 +887,43 @@ export function CapabilitiesPage() {
                     <div className='flex flex-col gap-3 md:hidden'>
                       {shares.map((share) => (
                         <Card key={share.id}>
-                          <CardHeader>
+                          <CardHeader className='pb-3'>
                             <div className='flex items-start justify-between gap-2'>
-                              <div className='flex flex-col gap-1'>
+                              <div className='flex flex-col gap-0.5'>
                                 <CardTitle className='text-base'>
                                   {share.name}
                                 </CardTitle>
-                                <CardDescription className='text-xs'>
+                                <CardDescription className='text-xs tabular-nums'>
                                   {share.workflowName ?? share.workflowId} · v
                                   {share.version}
                                 </CardDescription>
                               </div>
-                              <Badge
-                                variant={
-                                  share.enabled ? 'default' : 'secondary'
+                              <span
+                                className={
+                                  share.enabled
+                                    ? 'text-xs font-medium text-emerald-700 dark:text-emerald-400'
+                                    : 'text-xs text-muted-foreground'
                                 }
                               >
                                 {share.enabled ? '有效' : '已撤销'}
-                              </Badge>
+                              </span>
                             </div>
                           </CardHeader>
                           <CardContent className='flex flex-col gap-3 text-xs'>
-                            <span className='text-muted-foreground'>
-                              触发器 {share.triggerCount} 个（导入后停用） ·
-                              创建于 {formatDateTime(share.createdAt)}
+                            <span className='text-muted-foreground tabular-nums'>
+                              触发器 {share.triggerCount} 个 · 创建于{' '}
+                              {formatDateTime(share.createdAt)}
                             </span>
                             <div className='flex flex-wrap items-center gap-2'>
                               <Button
                                 onClick={() =>
-                                  copyText(share.token, '分享 Token')
+                                  copyText(share.token, '分享口令')
                                 }
                                 size='sm'
                                 variant='outline'
                               >
                                 <Copy data-icon='inline-start' />
-                                复制 Token
+                                复制口令
                               </Button>
                               <Button
                                 disabled={!share.enabled}
@@ -937,12 +960,13 @@ export function CapabilitiesPage() {
         </Tabs>
       )}
 
+      {/* 开放能力弹窗 */}
       <Dialog onOpenChange={setCapDialogOpen} open={capDialogOpen}>
         <DialogContent className='sm:max-w-md'>
           <DialogHeader>
-            <DialogTitle>开放能力</DialogTitle>
+            <DialogTitle>开放外部调用能力</DialogTitle>
             <DialogDescription>
-              使用当前发布版本创建调用入口；外部系统调用时会固定执行该版本。
+              基于当前发布版本生成稳定调用入口，外部调用固定执行该版本。
             </DialogDescription>
           </DialogHeader>
           <FieldGroup>
@@ -988,8 +1012,7 @@ export function CapabilitiesPage() {
                 value={capKey}
               />
               <FieldDescription>
-                用于接口地址：/api/open/capabilities/{'{调用标识}'}
-                /invoke；需小写字母开头，只能包含小写字母、数字、-、_，至少 2 位。
+                用于拼接接口路径 /api/open/capabilities/{'{调用标识}'}/invoke
               </FieldDescription>
               {capKeyError && <FieldError>{capKeyError}</FieldError>}
             </Field>
@@ -1024,19 +1047,20 @@ export function CapabilitiesPage() {
               onClick={() => void submitCapability()}
             >
               {savingCap && <Spinner data-icon='inline-start' />}
-              开放能力
+              确认开放
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
+      {/* 创建分享弹窗 */}
       <Dialog onOpenChange={setShareDialogOpen} open={shareDialogOpen}>
         <DialogContent className='sm:max-w-md'>
           <DialogHeader>
             <DialogTitle>创建分享快照</DialogTitle>
             <DialogDescription>
-              基于当前已发布版本生成不可变的分享快照，包含触发器配置（不包含
-              Webhook 密钥）；对方导入后触发器默认停用。
+              打包当前发布版本与触发器配置（自动剔除 Webhook
+              密钥），对方导入后触发器默认停用。
             </DialogDescription>
           </DialogHeader>
           <FieldGroup>
@@ -1095,6 +1119,7 @@ export function CapabilitiesPage() {
         </DialogContent>
       </Dialog>
 
+      {/* 导入分享弹窗 */}
       <Dialog
         onOpenChange={(open) => {
           if (!open && !importing) setImportOpen(false)
@@ -1103,15 +1128,15 @@ export function CapabilitiesPage() {
       >
         <DialogContent className='max-h-[85vh] overflow-y-auto sm:max-w-md'>
           <DialogHeader>
-            <DialogTitle>导入分享</DialogTitle>
+            <DialogTitle>导入分享工作流</DialogTitle>
             <DialogDescription>
-              粘贴对方提供的分享 Token，导入后会创建独立的新工作流草稿；触发器默认停用，发布并启用后才会接收触发。
+              粘贴分享口令后会在当前工作区生成独立草稿，触发器默认停用。
             </DialogDescription>
           </DialogHeader>
           <FieldGroup>
             <Field data-invalid={importError !== null || undefined}>
               <FieldLabel htmlFor='import-token'>
-                分享 Token
+                分享口令
                 <span className='text-destructive' aria-hidden='true'>
                   *
                 </span>
@@ -1120,7 +1145,7 @@ export function CapabilitiesPage() {
                 aria-invalid={importError !== null || undefined}
                 id='import-token'
                 onChange={(event) => setImportToken(event.target.value)}
-                placeholder='在对方的「分享与导入」中复制 Token'
+                placeholder='粘贴对方复制的分享口令'
                 value={importToken}
               />
               {importError && <FieldError>{importError}</FieldError>}
@@ -1139,7 +1164,7 @@ export function CapabilitiesPage() {
           </FieldGroup>
           {importResult && (
             <Alert>
-              <AlertTitle>导入完成，已创建草稿</AlertTitle>
+              <AlertTitle>导入完成，已生成新草稿</AlertTitle>
               <AlertDescription className='flex flex-col gap-1.5'>
                 <Link
                   className='underline underline-offset-4'
@@ -1149,8 +1174,7 @@ export function CapabilitiesPage() {
                   {importResult.workflow.name}
                 </Link>
                 <span>
-                  导入触发器 {importResult.triggers.length} 个（全部默认停用）；
-                  工作流默认停用，发布并启用后才会接收触发。
+                  导入触发器 {importResult.triggers.length} 个（默认停用）。
                 </span>
                 {importResult.validation.issues.length > 0 && (
                   <ul className='flex list-disc flex-col gap-1 pl-4'>
@@ -1193,6 +1217,7 @@ export function CapabilitiesPage() {
         </DialogContent>
       </Dialog>
 
+      {/* 查看调用方式弹窗 */}
       <Dialog
         onOpenChange={(open) => {
           if (!open) setInvokeTarget(null)
@@ -1202,19 +1227,21 @@ export function CapabilitiesPage() {
         <DialogContent className='max-h-[85vh] overflow-y-auto sm:max-w-xl'>
           <DialogHeader>
             <DialogTitle>
-              如何调用：{invokeTarget?.name ?? invokeTarget?.key}
+              调用指引：{invokeTarget?.name ?? invokeTarget?.key}
             </DialogTitle>
             <DialogDescription>
-              其他系统通过 HTTP POST 异步启动该工作流，运行时固定使用开放版本
-              v{invokeTarget?.version}。
+              通过 HTTP POST 异步触发该工作流，固定执行开放版本 v
+              {invokeTarget?.version}。
             </DialogDescription>
           </DialogHeader>
           {invokeTarget && (
             <div className='flex flex-col gap-4 text-sm'>
               <div className='flex flex-col gap-2'>
-                <span className='text-sm font-medium'>调用地址</span>
+                <span className='text-xs font-medium'>调用地址</span>
                 <div className='flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 p-2'>
-                  <Badge variant='outline'>POST</Badge>
+                  <span className='font-mono text-xs font-semibold text-primary'>
+                    POST
+                  </span>
                   <span className='min-w-0 flex-1 font-mono text-xs break-all'>
                     {buildInvokeExample(invokeTarget).url}
                   </span>
@@ -1231,11 +1258,11 @@ export function CapabilitiesPage() {
                 </div>
               </div>
               <div className='flex flex-col gap-2'>
-                <span className='text-sm font-medium'>请求示例</span>
+                <span className='text-xs font-medium'>cURL 示例</span>
                 <pre className='overflow-x-auto rounded-md border bg-muted/40 p-3 font-mono text-xs'>
                   {buildInvokeExample(invokeTarget).curl}
                 </pre>
-                <div className='flex flex-wrap gap-2'>
+                <div>
                   <Button
                     onClick={() =>
                       copyText(
@@ -1247,12 +1274,12 @@ export function CapabilitiesPage() {
                     variant='outline'
                   >
                     <Copy data-icon='inline-start' />
-                    复制 curl 示例
+                    复制 cURL 示例
                   </Button>
                 </div>
               </div>
               <div className='flex flex-col gap-2'>
-                <span className='text-sm font-medium'>请求体字段</span>
+                <span className='text-xs font-medium'>请求体示例</span>
                 <pre className='overflow-x-auto rounded-md border bg-muted/40 p-3 font-mono text-xs'>
                   {buildInvokeExample(invokeTarget).body}
                 </pre>
@@ -1268,16 +1295,10 @@ export function CapabilitiesPage() {
                   </ul>
                 ) : (
                   <p className='text-xs text-muted-foreground'>
-                    该能力没有输入字段，请求体传 {'{"input": {}}'} 即可。
+                    该能力未定义入参字段，请求体传 {'{"input": {}}'} 即可。
                   </p>
                 )}
               </div>
-              <Alert>
-                <AlertTitle>说明</AlertTitle>
-                <AlertDescription>
-                  调用受理成功后可在执行中心查看对应运行；当前调用接口未启用身份鉴权，请仅在可信网络内使用。
-                </AlertDescription>
-              </Alert>
             </div>
           )}
           <DialogFooter>
@@ -1290,7 +1311,7 @@ export function CapabilitiesPage() {
 
       <ConfirmDialog
         confirmLabel='撤销分享'
-        description='撤销后该 Token 无法继续导入，已导入的工作流不受影响。'
+        description='撤销后该分享口令无法再用于导入，已导入的工作流不受影响。'
         onConfirm={async () => {
           if (revokeTarget) await revokeShare(revokeTarget)
         }}

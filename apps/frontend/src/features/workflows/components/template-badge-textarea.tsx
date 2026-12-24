@@ -7,11 +7,14 @@
  * 在多行容器中保留换行（BR ↔ \n），底层仍保存 Conductor 原生 ${...} 表达式。
  */
 import { useEffect, useRef, useState, type ClipboardEvent } from 'react'
+import { Eye } from 'lucide-react'
 import { parseReferenceExpression } from '@workbench-workflow/contracts'
 import { cn } from '@/lib/utils'
+import { renderTemplatePreview } from '../lib/data-pinning'
 import {
   useEditorNodes,
   useSelectedNodeId,
+  useWorkflowEditorStore,
 } from '../store/workflow-editor-store'
 import type { EditorNode } from '../types'
 import { TemplateAutocomplete } from './template-autocomplete'
@@ -97,6 +100,7 @@ export function TemplateBadgeTextarea({
   const shouldUpdateDisplay = useRef(true)
   const selectedNodeId = useSelectedNodeId()
   const nodes = useEditorNodes()
+  const { pinnedSamples } = useWorkflowEditorStore()
 
   const [showAutocomplete, setShowAutocomplete] = useState(false)
   const [autocompletePosition, setAutocompletePosition] = useState({
@@ -301,8 +305,8 @@ export function TemplateBadgeTextarea({
       const badge = document.createElement('span')
       const nodeExists = doesReferenceExist(fullMatch, nodes)
       badge.className = nodeExists
-        ? 'inline-flex items-center gap-1 rounded bg-blue-500/10 px-1.5 py-0.5 text-blue-600 dark:text-blue-400 font-mono text-xs border border-blue-500/20 mx-0.5'
-        : 'inline-flex items-center gap-1 rounded bg-red-500/10 px-1.5 py-0.5 text-red-600 dark:text-red-400 font-mono text-xs border border-red-500/20 mx-0.5'
+        ? 'inline-flex items-center gap-1 rounded bg-secondary px-1.5 py-0.5 text-secondary-foreground font-mono text-xs border border-border mx-0.5'
+        : 'inline-flex items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-destructive font-mono text-xs border border-destructive/20 mx-0.5'
       badge.contentEditable = 'false'
       badge.setAttribute('data-template', fullMatch)
       badge.textContent = getDisplayTextForTemplate(fullMatch, nodes)
@@ -514,6 +518,7 @@ export function TemplateBadgeTextarea({
   }, [internalValue, isFocused])
 
   const minHeight = `${rows * 1.5}rem`
+  const preview = renderTemplatePreview(internalValue || '', pinnedSamples)
 
   return (
     <>
@@ -546,6 +551,26 @@ export function TemplateBadgeTextarea({
           onSelect={insertToken}
         />
       </div>
+
+      {preview.tokenCount > 0 && (
+        <div
+          className='bg-muted/35 mt-2 rounded-md border p-2.5 text-xs'
+          data-testid='template-live-preview'
+        >
+          <div className='text-muted-foreground mb-1 flex items-center justify-between gap-2 text-[11px]'>
+            <span className='inline-flex items-center gap-1 font-medium'>
+              <Eye className='size-3' />
+              实时渲染预览
+            </span>
+            <span className='tabular-nums'>
+              已代入 {preview.resolvedCount}/{preview.tokenCount} 个变量
+            </span>
+          </div>
+          <p className='text-foreground/90 leading-relaxed whitespace-pre-wrap break-words'>
+            {preview.rendered}
+          </p>
+        </div>
+      )}
 
       <TemplateAutocomplete
         currentNodeId={selectedNodeId || undefined}

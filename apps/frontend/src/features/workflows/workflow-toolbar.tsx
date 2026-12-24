@@ -1,37 +1,15 @@
-/**
- * Adapted from vercel-labs/workflow-builder-template
- * components/workflow/workflow-toolbar.tsx (Apache-2.0).
- * Copyright 2025 Vercel, Inc.
- *
- * 本地改动：
- * - 移除 Jotai/Next/Overlay/认证/模板插件依赖，接入本项目 WorkflowEditor Context 与 API；
- * - 保留工具栏模块结构：工作流切换菜单、添加节点、撤销/重做、删除确认、保存/发布/运行；
- * - 运行入口使用真实启动输入 JSON，固定已发布版本，不再调用模板的 Vercel 执行逻辑。
- */
-import { useReactFlow } from '@xyflow/react'
+import { Link } from '@tanstack/react-router'
 import {
+  AlertCircle,
   Check,
   ChevronDown,
-  CircleDashed,
-  Copy,
-  Crosshair,
   FlaskConical,
-  GitBranch,
-  LayoutGrid,
   Loader2,
+  MoreHorizontal,
   PanelRight,
   Play,
-  Plus,
-  Redo2,
-  Rocket,
   Save,
   ShieldCheck,
-  Square,
-  Trash2,
-  Undo2,
-  UserCheck,
-  Workflow,
-  WorkflowIcon,
 } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import type { JsonValue, SchemaField } from '@workbench-workflow/contracts'
@@ -45,16 +23,18 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import {
-  ButtonGroup,
-  ButtonGroupSeparator,
-} from '@/components/ui/button-group'
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbSeparator,
+} from '@/components/ui/breadcrumb'
+import { Button } from '@/components/ui/button'
+import { ButtonGroup } from '@/components/ui/button-group'
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -62,19 +42,19 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import {
-  Field,
-  FieldDescription,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-} from '@/components/ui/field'
+import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Separator } from '@/components/ui/separator'
+import { SidebarTrigger } from '@/components/ui/sidebar'
+import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
+import { ThemeSwitch } from '@/components/theme-switch'
 import {
   initialRawValues,
   rawToStartInput,
@@ -84,6 +64,8 @@ import {
 import type { WorkflowSummary } from './api/workflows-api'
 import { useWorkflowEditorStore } from './store/workflow-editor-store'
 
+export type AutoSaveStatus = 'idle' | 'saving' | 'saved' | 'error'
+
 interface WorkflowToolbarProps {
   workflowId: string
   workflowName: string
@@ -91,6 +73,8 @@ interface WorkflowToolbarProps {
   publishedVersion: number | null
   isSaving: boolean
   isPublishing: boolean
+  autoSaveStatus?: AutoSaveStatus
+  lastSavedAt?: string | null
   validationSummary?: { errors: number; warnings: number } | null
   onSave: () => void | Promise<void>
   onValidate: () => void | Promise<void>
@@ -104,18 +88,6 @@ interface WorkflowToolbarProps {
   onBackToList: () => void
   onOpenPanel: () => void
 }
-
-const ADD_NODE_OPTIONS = [
-  { kind: 'start', label: '开始节点', icon: Play },
-  { kind: 'agent', label: 'Agent 节点', icon: Workflow },
-  { kind: 'human', label: '人工节点', icon: UserCheck },
-  { kind: 'condition', label: '条件分支', icon: GitBranch },
-  { kind: 'parallel', label: '并行', icon: GitBranch },
-  { kind: 'join', label: '汇聚', icon: GitBranch },
-  { kind: 'loop', label: '循环', icon: CircleDashed },
-  { kind: 'supervisor', label: 'Supervisor', icon: Workflow },
-  { kind: 'end', label: '结束节点', icon: Square },
-] as const
 
 function getStartInputSchema(
   business: ReturnType<typeof useWorkflowEditorStore>['business']
@@ -132,7 +104,6 @@ function RunDialog({
   inputSchema,
   onRun,
   title,
-  description,
   submitLabel,
 }: {
   open: boolean
@@ -140,7 +111,6 @@ function RunDialog({
   inputSchema: SchemaField[]
   onRun: (input: Record<string, JsonValue>) => Promise<void>
   title: string
-  description: string
   submitLabel: string
 }) {
   const [raw, setRaw] = useState<StartInputRaw>(() =>
@@ -199,7 +169,6 @@ function RunDialog({
       <DialogContent className='sm:max-w-lg'>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <form
           className='flex flex-col gap-4'
@@ -217,9 +186,7 @@ function RunDialog({
           ) : (
             <FieldGroup>
               <Field>
-                <FieldLabel htmlFor='run-input-json'>
-                  启动输入（JSON，可选）
-                </FieldLabel>
+                <FieldLabel htmlFor='run-input-json'>启动输入 (JSON)</FieldLabel>
                 <Textarea
                   className='font-mono text-xs'
                   id='run-input-json'
@@ -228,9 +195,6 @@ function RunDialog({
                   rows={5}
                   value={jsonText}
                 />
-                <FieldDescription>
-                  该工作流未定义开始输入字段，通常保持 {'{}'} 即可；如需传入额外数据可填写 JSON 对象。
-                </FieldDescription>
               </Field>
             </FieldGroup>
           )}
@@ -249,14 +213,11 @@ function RunDialog({
             <Button disabled={running} type='submit'>
               {running ? (
                 <>
-                  <Loader2 data-icon='inline-start' className='animate-spin' />
+                  <Spinner data-icon='inline-start' />
                   启动中…
                 </>
               ) : (
-                <>
-                  <Play data-icon='inline-start' />
-                  {submitLabel}
-                </>
+                submitLabel
               )}
             </Button>
           </DialogFooter>
@@ -268,6 +229,11 @@ function RunDialog({
 
 type RunDialogMode = 'formal' | 'test-draft' | 'test-node'
 
+/**
+ * 与 AppHeader 同规格的统一编辑器顶栏：
+ * 左侧为 SidebarTrigger + 官方 Breadcrumb（含内联工作流切换）+ 自动保存状态，
+ * 右侧仅保留高频核心操作（测试/运行 ButtonGroup、发布主按钮、更多菜单与主题切换）。
+ */
 export function WorkflowToolbar({
   workflowId,
   workflowName,
@@ -275,6 +241,8 @@ export function WorkflowToolbar({
   publishedVersion,
   isSaving,
   isPublishing,
+  autoSaveStatus = 'idle',
+  lastSavedAt = null,
   validationSummary,
   onSave,
   onValidate,
@@ -289,29 +257,23 @@ export function WorkflowToolbar({
     canvas,
     business,
     dirty,
-    canUndo,
-    canRedo,
     undo,
     redo,
-    addNode,
     deleteSelected,
     selectedNodeIds,
     selectedEdgeIds,
-    focusNode,
     copySelected,
     pasteClipboard,
     duplicateSelected,
-    autoLayout,
     selectAll,
     clearSelection,
   } = useWorkflowEditorStore()
-  const { screenToFlowPosition } = useReactFlow()
   const [showDeleteAlert, setShowDeleteAlert] = useState(false)
   const [runDialog, setRunDialog] = useState<{
     open: boolean
     mode: RunDialogMode
     nodeId?: string
-  }>({ open: false, mode: 'formal' })
+  }>({ open: false, mode: 'test-draft' })
 
   const selectionCount = selectedNodeIds.length + selectedEdgeIds.length
   const inputSchema = getStartInputSchema(business)
@@ -319,17 +281,10 @@ export function WorkflowToolbar({
     selectedNodeIds.length === 1
       ? canvas.nodes.find((node) => node.id === selectedNodeIds[0]) ?? null
       : null
-  const canDuplicate =
-    selectedNodeIds.length > 0 &&
-    selectedNodeIds.some((id) => {
-      const node = canvas.nodes.find((item) => item.id === id)
-      return node && node.kind !== 'start' && node.kind !== 'end'
-    })
   const canTestSelectedNode = Boolean(
     selectedNode && selectedNode.kind !== 'start'
   )
 
-  // 编辑器快捷键（输入框/编辑器内不拦截，保留原生编辑能力）
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
@@ -390,7 +345,6 @@ export function WorkflowToolbar({
         return
       }
       if (event.key === 'Escape') {
-        // 下拉菜单/选择器/浮层打开时，Esc 归浮层处理，避免清空节点选择与属性面板
         const targetEl = event.target as HTMLElement | null
         const activeEl = document.activeElement as HTMLElement | null
         const overlaySelector =
@@ -419,333 +373,300 @@ export function WorkflowToolbar({
     clearSelection,
   ])
 
-  const handleAddNode = (kind: (typeof ADD_NODE_OPTIONS)[number]['kind']) => {
-    const flowWrapper = document.querySelector('.react-flow')
-    let position = { x: 160, y: 120 }
-    if (flowWrapper) {
-      const rect = flowWrapper.getBoundingClientRect()
-      position = screenToFlowPosition({
-        x: rect.left + rect.width / 2,
-        y: rect.top + rect.height / 2,
-      })
-    }
-    position.x -= 112
-    position.y -= 24
-    // 避免与已有节点完全重叠
-    let attempts = 0
-    let hasOverlap = true
-    while (hasOverlap && attempts < 20) {
-      hasOverlap = canvas.nodes.some(
-        (node) =>
-          Math.abs(node.position.x - position.x) < 24 &&
-          Math.abs(node.position.y - position.y) < 24
-      )
-      if (hasOverlap) {
-        position = { x: position.x + 26, y: position.y + 26 }
-        attempts += 1
-      }
-    }
-    addNode(kind, position)
-  }
+  const hasIssues =
+    validationSummary &&
+    (validationSummary.errors > 0 || validationSummary.warnings > 0)
 
   return (
     <>
-      <div className='pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-wrap items-start justify-between gap-2 p-3'>
-        <div className='pointer-events-auto flex flex-wrap items-center gap-2'>
-          <div className='bg-secondary text-secondary-foreground flex h-9 max-w-[220px] items-center overflow-hidden rounded-md border sm:max-w-[320px]'>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  className='hover:bg-accent flex h-full items-center gap-2 px-3 text-sm font-medium transition-colors'
-                  type='button'
-                >
-                  <WorkflowIcon className='size-4 shrink-0' />
-                  <span className='truncate'>{workflowName}</span>
-                  <ChevronDown className='size-3 shrink-0 opacity-50' />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align='start' className='w-64'>
-                <DropdownMenuItem onClick={onBackToList}>
-                  <ChevronDown className='size-4 rotate-90' />
-                  返回工作流列表
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuLabel>切换工作流</DropdownMenuLabel>
-                {workflows.length === 0 ? (
-                  <DropdownMenuItem disabled>暂无其他工作流</DropdownMenuItem>
-                ) : (
-                  workflows.map((workflow) => (
-                    <DropdownMenuItem
-                      className='flex items-center justify-between gap-2'
-                      key={workflow.id}
-                      onClick={() => {
-                        if (workflow.id !== workflowId) {
-                          onSwitchWorkflow(workflow.id)
-                        }
-                      }}
-                    >
-                      <span className='truncate'>{workflow.name}</span>
-                      {workflow.id === workflowId && (
-                        <Check className='size-4 shrink-0' />
-                      )}
+      <header className='flex h-16 shrink-0 items-center gap-2 border-b bg-background px-4'>
+        <SidebarTrigger className='max-md:scale-125' variant='outline' />
+        <Separator className='h-6' orientation='vertical' />
+
+        <Breadcrumb className='min-w-0'>
+          <BreadcrumbList>
+            <BreadcrumbItem className='hidden sm:inline-flex'>
+              <BreadcrumbLink asChild>
+                <Link to='/workflows'>流程中心</Link>
+              </BreadcrumbLink>
+            </BreadcrumbItem>
+            <BreadcrumbSeparator className='hidden sm:inline-flex' />
+            <BreadcrumbItem className='min-w-0'>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    className='h-7 max-w-[220px] gap-1 px-2 text-sm font-medium'
+                    size='sm'
+                    variant='ghost'
+                  >
+                    <span className='truncate'>{workflowName}</span>
+                    <ChevronDown className='text-muted-foreground' />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align='start' className='w-64'>
+                  <DropdownMenuGroup>
+                    <DropdownMenuLabel>切换工作流</DropdownMenuLabel>
+                    {workflows.length === 0 ? (
+                      <DropdownMenuItem disabled>暂无其他工作流</DropdownMenuItem>
+                    ) : (
+                      workflows.map((workflow) => (
+                        <DropdownMenuItem
+                          className='flex items-center justify-between gap-2'
+                          key={workflow.id}
+                          onSelect={() => {
+                            if (workflow.id !== workflowId) {
+                              onSwitchWorkflow(workflow.id)
+                            }
+                          }}
+                        >
+                          <span className='truncate'>{workflow.name}</span>
+                          {workflow.id === workflowId && (
+                            <Check className='shrink-0' />
+                          )}
+                        </DropdownMenuItem>
+                      ))
+                    )}
+                  </DropdownMenuGroup>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem onSelect={onBackToList}>
+                      返回流程中心
                     </DropdownMenuItem>
-                  ))
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-          <div className='flex items-center gap-1.5'>
-            {dirty && (
-              <Badge data-testid='unsaved-indicator' variant='secondary'>
-                未保存
-              </Badge>
-            )}
-            {publishedVersion !== null ? (
-              <Badge>已发布 v{publishedVersion}</Badge>
-            ) : (
-              <Badge variant='secondary'>未发布草稿</Badge>
-            )}
-          </div>
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </BreadcrumbItem>
+          </BreadcrumbList>
+        </Breadcrumb>
+
+        <div className='hidden items-center gap-2 text-xs text-muted-foreground tabular-nums md:flex'>
+          <span>·</span>
+          <span
+            className={
+              publishedVersion !== null
+                ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                : undefined
+            }
+          >
+            {publishedVersion !== null ? `v${publishedVersion}` : '草稿'}
+          </span>
+          {autoSaveStatus === 'saving' ? (
+            <>
+              <span>·</span>
+              <span
+                className='inline-flex items-center gap-1'
+                data-testid='autosave-indicator'
+              >
+                <Loader2 className='size-3 animate-spin' />
+                保存中…
+              </span>
+            </>
+          ) : autoSaveStatus === 'error' ? (
+            <>
+              <span>·</span>
+              <button
+                className='text-destructive hover:underline'
+                data-testid='autosave-indicator'
+                onClick={() => void onSave()}
+                type='button'
+              >
+                保存失败，重试
+              </button>
+            </>
+          ) : dirty ? (
+            <>
+              <span>·</span>
+              <span data-testid='autosave-indicator'>未保存</span>
+            </>
+          ) : lastSavedAt ? (
+            <>
+              <span>·</span>
+              <span data-testid='autosave-indicator'>已保存 {lastSavedAt}</span>
+            </>
+          ) : null}
         </div>
 
-        <div className='pointer-events-auto flex flex-wrap items-center justify-end gap-2'>
+        <div className='ms-auto flex items-center gap-2'>
+          {hasIssues && (
+            <Button
+              className={
+                validationSummary.errors > 0
+                  ? 'text-destructive'
+                  : 'text-amber-600 dark:text-amber-400'
+              }
+              onClick={() => void onValidate()}
+              size='sm'
+              type='button'
+              variant='ghost'
+            >
+              <AlertCircle data-icon='inline-start' />
+              {validationSummary.errors > 0
+                ? `${validationSummary.errors} 项错误`
+                : `${validationSummary.warnings} 项提醒`}
+            </Button>
+          )}
+
           <ButtonGroup>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button size='sm' type='button' variant='secondary'>
-                  <Plus className='size-4' />
-                  添加节点
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align='end' className='w-48'>
-                {ADD_NODE_OPTIONS.map((option) => {
-                  const Icon = option.icon
-                  const existingSingle =
-                    (option.kind === 'start' || option.kind === 'end') &&
-                    canvas.nodes.some((node) => node.kind === option.kind)
-                  return (
-                    <DropdownMenuItem
-                      disabled={existingSingle}
-                      key={option.kind}
-                      onClick={() => handleAddNode(option.kind)}
-                    >
-                      <Icon className='size-4' />
-                      {option.label}
-                      {existingSingle && (
-                        <span className='text-muted-foreground ml-auto text-xs'>
-                          已存在
-                        </span>
-                      )}
-                    </DropdownMenuItem>
-                  )
-                })}
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <ButtonGroupSeparator />
             <Button
-              disabled={!canUndo}
-              onClick={undo}
-              size='icon'
-              title='撤销'
+              onClick={() =>
+                setRunDialog({ open: true, mode: 'test-draft' })
+              }
+              size='sm'
               type='button'
-              variant='secondary'
+              variant='outline'
             >
-              <Undo2 className='size-4' />
-            </Button>
-            <Button
-              disabled={!canRedo}
-              onClick={redo}
-              size='icon'
-              title='重做（⌘⇧Z）'
-              type='button'
-              variant='secondary'
-            >
-              <Redo2 className='size-4' />
-            </Button>
-            <Button
-              disabled={!canDuplicate}
-              onClick={duplicateSelected}
-              size='icon'
-              title='复制所选节点（⌘D）'
-              type='button'
-              variant='secondary'
-            >
-              <Copy className='size-4' />
-            </Button>
-            <Button
-              disabled={selectionCount === 0}
-              onClick={() => setShowDeleteAlert(true)}
-              size='icon'
-              title='删除所选（Delete）'
-              type='button'
-              variant='secondary'
-            >
-              <Trash2 className='size-4' />
-            </Button>
-            <Button
-              onClick={autoLayout}
-              size='icon'
-              title='自动布局'
-              type='button'
-              variant='secondary'
-            >
-              <LayoutGrid className='size-4' />
+              <FlaskConical data-icon='inline-start' />
+              测试
             </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
-                  aria-label='定位节点'
-                  size='icon'
-                  title='定位节点'
+                  aria-label='更多运行选项'
+                  size='icon-sm'
                   type='button'
-                  variant='secondary'
+                  variant='outline'
                 >
-                  <Crosshair className='size-4' />
+                  <ChevronDown />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align='end' className='max-h-72 w-56 overflow-y-auto'>
-                <DropdownMenuLabel>定位节点</DropdownMenuLabel>
-                {canvas.nodes.map((node) => (
+              <DropdownMenuContent align='end' className='w-48'>
+                <DropdownMenuGroup>
                   <DropdownMenuItem
-                    className='flex items-center justify-between gap-2'
-                    key={node.id}
-                    onClick={() => focusNode(node.id)}
+                    onSelect={() =>
+                      setRunDialog({ open: true, mode: 'test-draft' })
+                    }
                   >
-                    <span className='truncate'>{node.label}</span>
-                    <span className='text-muted-foreground font-mono text-[10px]'>
-                      {node.id}
-                    </span>
+                    <FlaskConical />
+                    测试当前草稿
                   </DropdownMenuItem>
-                ))}
+                  <DropdownMenuItem
+                    disabled={!canTestSelectedNode}
+                    onSelect={() => {
+                      if (!selectedNode) return
+                      setRunDialog({
+                        open: true,
+                        mode: 'test-node',
+                        nodeId: selectedNode.id,
+                      })
+                    }}
+                  >
+                    <Play />
+                    {canTestSelectedNode
+                      ? `单步测试「${selectedNode?.label}」`
+                      : '单步测试（先选节点）'}
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  <DropdownMenuItem
+                    disabled={publishedVersion === null}
+                    onSelect={() =>
+                      setRunDialog({ open: true, mode: 'formal' })
+                    }
+                  >
+                    <Play />
+                    {publishedVersion !== null
+                      ? `运行正式版 v${publishedVersion}`
+                      : '运行正式版（未发布）'}
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
               </DropdownMenuContent>
             </DropdownMenu>
           </ButtonGroup>
 
           <Button
-            aria-label='打开配置面板'
-            className='md:hidden'
-            onClick={onOpenPanel}
+            disabled={isPublishing}
+            onClick={() => void onPublish()}
             size='sm'
-            title='打开配置面板'
             type='button'
-            variant='outline'
           >
-            <PanelRight />
-            配置
-          </Button>
-
-          <Button
-            disabled={isSaving}
-            onClick={() => void onSave()}
-            size='sm'
-            title='保存草稿（⌘S）'
-            type='button'
-            variant='outline'
-          >
-            {isSaving ? (
-              <Loader2 className='size-4 animate-spin' />
-            ) : (
-              <Save className='size-4' />
-            )}
-            保存草稿
-          </Button>
-
-          <Button
-            onClick={() => void onValidate()}
-            size='sm'
-            title='检查阻断问题与风险提示'
-            type='button'
-            variant='outline'
-          >
-            <ShieldCheck className='size-4' />
-            检查
-            {validationSummary && validationSummary.errors > 0 && (
-              <Badge
-                className='ml-0.5 px-1.5 py-0 text-[10px]'
-                variant='destructive'
-              >
-                {validationSummary.errors}
-              </Badge>
-            )}
+            {isPublishing && <Spinner data-icon='inline-start' />}
+            发布
           </Button>
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button size='sm' type='button' variant='outline'>
-                <FlaskConical className='size-4' />
-                测试
-                <ChevronDown className='size-3 opacity-60' />
+              <Button
+                aria-label='更多操作'
+                size='icon-sm'
+                type='button'
+                variant='ghost'
+              >
+                <MoreHorizontal />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align='end' className='w-60'>
-              <DropdownMenuLabel>草稿测试（不改正式版本）</DropdownMenuLabel>
-              <DropdownMenuItem
-                onClick={() =>
-                  setRunDialog({ open: true, mode: 'test-draft' })
-                }
-              >
-                <FlaskConical className='size-4' />
-                测试整个草稿
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={!canTestSelectedNode}
-                onClick={() => {
-                  if (!selectedNode) return
-                  setRunDialog({
-                    open: true,
-                    mode: 'test-node',
-                    nodeId: selectedNode.id,
-                  })
-                }}
-              >
-                <Crosshair className='size-4' />
-                <span className='truncate'>
-                  {selectedNode
-                    ? selectedNode.kind === 'start'
-                      ? 'Start 节点无需单独测试'
-                      : `仅测试选中节点：${selectedNode.label}`
-                    : '仅测试选中节点（请先选择节点）'}
-                </span>
-              </DropdownMenuItem>
+            <DropdownMenuContent align='end' className='w-44'>
+              <DropdownMenuGroup>
+                <DropdownMenuItem
+                  disabled={isSaving}
+                  onSelect={() => void onSave()}
+                >
+                  <Save />
+                  保存草稿
+                  <DropdownMenuShortcut>⌘S</DropdownMenuShortcut>
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void onValidate()}>
+                  <ShieldCheck />
+                  校验流程
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuItem onSelect={onBackToList}>
+                  返回流程中心
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
+
           <Button
-            disabled={isPublishing}
-            onClick={() => void onPublish()}
-            size='sm'
-            title='发布后可用于正式运行、触发器和对外调用'
+            aria-label='打开配置面板'
+            className='md:hidden'
+            onClick={onOpenPanel}
+            size='icon-sm'
             type='button'
-            variant='secondary'
+            variant='outline'
           >
-            {isPublishing ? (
-              <Loader2 className='size-4 animate-spin' />
-            ) : (
-              <Rocket className='size-4' />
-            )}
-            发布
+            <PanelRight />
           </Button>
-          <Button
-            disabled={publishedVersion === null}
-            onClick={() =>
-              setRunDialog({ open: true, mode: 'formal' })
-            }
-            size='sm'
-            title={publishedVersion === null ? '请先发布' : '运行已发布版本'}
-            type='button'
-          >
-            <Play className='size-4' />
-            运行
-          </Button>
+
+          <ThemeSwitch />
         </div>
-      </div>
+      </header>
+
+      <RunDialog
+        inputSchema={inputSchema}
+        key={`${runDialog.mode}-${runDialog.nodeId ?? 'all'}-${runDialog.open ? 'open' : 'closed'}`}
+        onOpenChange={(open) => setRunDialog((prev) => ({ ...prev, open }))}
+        onRun={(input) => {
+          if (runDialog.mode === 'formal') {
+            return onRun(input)
+          }
+          return onTestRun(
+            input,
+            runDialog.mode === 'test-node'
+              ? { nodeId: runDialog.nodeId }
+              : undefined
+          )
+        }}
+        open={runDialog.open}
+        submitLabel={runDialog.mode === 'formal' ? '启动运行' : '开始测试'}
+        title={
+          runDialog.mode === 'formal'
+            ? `运行正式版 v${publishedVersion ?? ''}`
+            : runDialog.mode === 'test-node'
+              ? `单步测试：${selectedNode?.label ?? ''}`
+              : '测试当前草稿'
+        }
+      />
 
       <AlertDialog onOpenChange={setShowDeleteAlert} open={showDeleteAlert}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>删除所选对象</AlertDialogTitle>
+            <AlertDialogTitle>删除选中项</AlertDialogTitle>
             <AlertDialogDescription>
-              确认删除已选择的 {selectedNodeIds.length} 个节点和{' '}
-              {selectedEdgeIds.length} 条连线吗？相关业务配置会同步移除。
+              确认删除当前选中的 {selectedNodeIds.length} 个节点与{' '}
+              {selectedEdgeIds.length} 条连线吗？可通过撤销恢复。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -761,42 +682,6 @@ export function WorkflowToolbar({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-
-      <RunDialog
-        description={
-          runDialog.mode === 'formal'
-            ? '正式运行固定使用最近一次发布的版本；填写开始输入后启动。'
-            : runDialog.mode === 'test-node'
-              ? '仅测试选中节点及其上游步骤：使用当前编辑中的草稿生成独立测试快照，不改动正式发布版本。测试会真实调用 Agent，可能产生外部副作用。'
-              : '使用当前编辑中的草稿生成独立测试快照，不改动正式发布版本。测试会真实调用 Agent，可能产生外部副作用。'
-        }
-        inputSchema={inputSchema}
-        key={`${runDialog.open}-${runDialog.mode}-${runDialog.nodeId ?? ''}`}
-        onOpenChange={(open) =>
-          setRunDialog((prev) => ({ ...prev, open }))
-        }
-        onRun={async (input) => {
-          if (runDialog.mode === 'formal') {
-            await onRun(input)
-          } else {
-            await onTestRun(
-              input,
-              runDialog.mode === 'test-node' ? { nodeId: runDialog.nodeId } : undefined
-            )
-          }
-        }}
-        open={runDialog.open}
-        submitLabel={
-          runDialog.mode === 'formal' ? '启动运行' : '启动测试'
-        }
-        title={
-          runDialog.mode === 'formal'
-            ? '运行工作流'
-            : runDialog.mode === 'test-node'
-              ? '单节点测试'
-              : '草稿流程测试'
-        }
-      />
     </>
   )
 }

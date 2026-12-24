@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { Menu, Workflow, X } from 'lucide-react'
+import { Workflow, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import {
   SidebarMenu,
@@ -28,12 +28,14 @@ export function AppTitle() {
               onClick={() => setOpenMobile(false)}
               className='grid flex-1 text-start text-sm leading-tight'
             >
-              <span className='truncate font-bold'>Workbench Workflow</span>
+              <span className='truncate font-semibold tracking-tight'>
+                Workbench Workflow
+              </span>
               <span className='text-muted-foreground truncate text-xs'>
                 Agent 协作编排
               </span>
             </Link>
-            <ToggleSidebar />
+            <ToggleSidebar className='md:hidden' />
           </div>
         </SidebarMenuButton>
       </SidebarMenuItem>
@@ -54,16 +56,15 @@ function ToggleSidebar({
       data-slot='sidebar-trigger'
       variant='ghost'
       size='icon'
-      className={cn('aspect-square size-8 max-md:scale-125', className)}
+      className={cn('aspect-square size-8 max-md:scale-110', className)}
       onClick={(event) => {
         onClick?.(event)
         toggleSidebar()
       }}
       {...props}
     >
-      <X className='md:hidden' />
-      <Menu className='max-md:hidden' />
-      <span className='sr-only'>Toggle Sidebar</span>
+      <X className='size-4' />
+      <span className='sr-only'>Close Sidebar</span>
     </Button>
   )
 }

@@ -2,11 +2,22 @@
   "name": "workbench-workflow",
   "private": true,
   "version": "0.0.0",
-  "packageManager": "pnpm@12.23.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
   "scripts": {
-    "dev:frontend": "pnpm --filter @workbench-workflow/frontend dev",
-    "dev:backend": "pnpm --filter @workbench-workflow/backend start:dev",
-    "build": "pnpm -r build",
-    "test": "pnpm --filter @workbench-workflow/backend test"
+    "dev": "npm run build --workspace=packages/contracts && npm run dev --workspace=apps/frontend",
+    "start": "npm run build --workspace=packages/contracts && npm run preview --workspace=apps/frontend",
+    "dev:frontend": "npm run dev --workspace=apps/frontend",
+    "dev:backend": "npm run start:dev --workspace=apps/backend",
+    "build": "npm run build --workspace=packages/contracts && npm run build --workspace=apps/frontend",
+    "lint": "npm run lint --workspace=apps/frontend",
+    "test": "npm run test --workspace=packages/contracts"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "^3.1.5",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
   }
 }

@@ -270,8 +270,8 @@ export function TemplateBadgeInput({
       const badge = document.createElement('span')
       const nodeExists = doesReferenceExist(fullMatch, nodes)
       badge.className = nodeExists
-        ? 'inline-flex items-center gap-1 rounded bg-blue-500/10 px-1.5 py-0.5 text-blue-600 dark:text-blue-400 font-mono text-xs border border-blue-500/20 mx-0.5'
-        : 'inline-flex items-center gap-1 rounded bg-red-500/10 px-1.5 py-0.5 text-red-600 dark:text-red-400 font-mono text-xs border border-red-500/20 mx-0.5'
+        ? 'inline-flex items-center gap-1 rounded bg-secondary px-1.5 py-0.5 text-secondary-foreground font-mono text-xs border border-border mx-0.5'
+        : 'inline-flex items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-destructive font-mono text-xs border border-destructive/20 mx-0.5'
       badge.contentEditable = 'false'
       badge.setAttribute('data-template', fullMatch)
       badge.textContent = getDisplayTextForTemplate(fullMatch, nodes)

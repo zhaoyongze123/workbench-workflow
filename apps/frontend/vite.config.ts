@@ -5,6 +5,9 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { tanstackRouter } from '@tanstack/router-plugin/vite'
 import { playwright } from '@vitest/browser-playwright'
+import { localApiPlugin } from './server/local-api-plugin'
+
+const backendUrl = process.env.BACKEND_URL?.trim()
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -15,6 +18,7 @@ export default defineConfig({
     }),
     react(),
     tailwindcss(),
+    ...(!backendUrl ? [localApiPlugin()] : []),
   ],
   resolve: {
     alias: {
@@ -22,12 +26,24 @@ export default defineConfig({
     },
   },
   server: {
-    proxy: {
-      '/api': {
-        target: 'http://localhost:3000',
-        changeOrigin: true,
-      },
-    },
+    host: '0.0.0.0',
+    port: 3000,
+    allowedHosts: true,
+    ...(backendUrl
+      ? {
+          proxy: {
+            '/api': {
+              target: backendUrl,
+              changeOrigin: true,
+            },
+          },
+        }
+      : {}),
+  },
+  preview: {
+    host: '0.0.0.0',
+    port: 3000,
+    allowedHosts: true,
   },
   test: {
     // 仅收集 src 下的单元测试，避免把 e2e 目录的 Playwright 用例当作浏览器单测执行

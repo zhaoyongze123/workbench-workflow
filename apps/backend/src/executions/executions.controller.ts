@@ -1,10 +1,22 @@
-import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  type MessageEvent,
+  Param,
+  Post,
+  Query,
+  Sse,
+} from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Observable } from 'rxjs';
 import type {
   WorkflowRunKind,
   WorkflowRunSource,
 } from '../common/database/schema.js';
 import { ExecutionsService } from './executions.service.js';
+
+const TERMINAL_RUN_STATUSES = new Set(['COMPLETED', 'FAILED', 'TERMINATED']);
 
 @ApiTags('executions')
 @Controller()
@@ -114,6 +126,53 @@ export class ExecutionsController {
   @ApiOperation({ summary: '查询运行状态、实际任务输入输出与最终结果（实时读取 Conductor）' })
   getRun(@Param('runId') runId: string) {
     return this.executions.getRun(runId);
+  }
+
+  @Sse('runs/:runId/stream')
+  @ApiOperation({ summary: '实时推送运行状态与节点执行进度（SSE）' })
+  streamRun(@Param('runId') runId: string): Observable<MessageEvent> {
+    return new Observable<MessageEvent>((subscriber) => {
+      let stopped = false;
+      let timer: NodeJS.Timeout | undefined;
+      let lastDigest = '';
+
+      const tick = async () => {
+        if (stopped) return;
+        try {
+          const run = await this.executions.getRun(runId);
+          if (stopped) return;
+          const digest = JSON.stringify({
+            status: run.status,
+            endTime: run.endTime,
+            tasks: run.tasks.map((t) => [t.taskId, t.status, t.endTime]),
+          });
+          if (digest !== lastDigest) {
+            lastDigest = digest;
+            subscriber.next({ type: 'run', data: run });
+          }
+          if (TERMINAL_RUN_STATUSES.has(run.status)) {
+            subscriber.next({
+              type: 'done',
+              data: { runId, status: run.status },
+            });
+            subscriber.complete();
+            return;
+          }
+          timer = setTimeout(() => void tick(), 500);
+        } catch (error) {
+          if (!stopped) {
+            subscriber.error(error);
+          }
+        }
+      };
+
+      void tick();
+
+      return () => {
+        stopped = true;
+        if (timer) clearTimeout(timer);
+      };
+    });
   }
 
   @Post('runs/:runId/human-tasks/:taskId/complete')

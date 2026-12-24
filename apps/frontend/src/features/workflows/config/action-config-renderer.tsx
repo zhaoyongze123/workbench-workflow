@@ -1,15 +1,12 @@
-/**
- * Adapted from vercel-labs/workflow-builder-template
- * components/workflow/config/action-config-renderer.tsx (Apache-2.0).
- * Copyright 2025 Vercel, Inc.
- *
- * 本地改动：移除 Jotai 与插件注册表依赖，改为本项目的节点配置字段声明；
- * 模板输入复用已验证的 TemplateBadgeInput，SchemaBuilder 继续使用已有实现。
- */
-import { ChevronDown } from 'lucide-react'
-import { useState } from 'react'
+import type { SchemaField } from '@workbench-workflow/contracts'
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from '@/components/ui/accordion'
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -17,10 +14,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { SchemaBuilder } from '@/features/workflows/components/schema-builder'
 import { TemplateBadgeInput } from '@/features/workflows/components/template-badge-input'
 import { TemplateBadgeTextarea } from '@/features/workflows/components/template-badge-textarea'
-import { SchemaBuilder } from '@/features/workflows/components/schema-builder'
-import type { SchemaField } from '@workbench-workflow/contracts'
 import {
   isFieldGroup,
   type NodeConfigField,
@@ -155,59 +151,18 @@ function renderField(
   const FieldRenderer = FIELD_RENDERERS[field.type]
 
   return (
-    <div className='space-y-2' key={field.key}>
-      <Label className='ml-1' htmlFor={field.key}>
+    <Field className='gap-1.5' key={field.key}>
+      <FieldLabel className='text-xs' htmlFor={field.key}>
         {field.label}
-        {field.required && <span className='text-red-500'>*</span>}
-      </Label>
+        {field.required && <span className='text-destructive'>*</span>}
+      </FieldLabel>
       <FieldRenderer
         disabled={disabled}
         field={field}
         onChange={(val) => onUpdateConfig(field.key, val)}
         value={value}
       />
-    </div>
-  )
-}
-
-function FieldGroup({
-  label,
-  fields,
-  config,
-  onUpdateConfig,
-  disabled,
-  defaultExpanded = false,
-}: {
-  label: string
-  fields: NodeConfigFieldBase[]
-  config: Record<string, unknown>
-  onUpdateConfig: (key: string, value: unknown) => void
-  disabled?: boolean
-  defaultExpanded?: boolean
-}) {
-  const [isExpanded, setIsExpanded] = useState(defaultExpanded)
-  return (
-    <div className='space-y-2'>
-      <button
-        className='ml-1 flex items-center gap-1 text-left'
-        onClick={() => setIsExpanded(!isExpanded)}
-        type='button'
-      >
-        <span className='text-sm font-medium'>{label}</span>
-        <ChevronDown
-          className={`text-muted-foreground h-3.5 w-3.5 transition-transform duration-200 ${
-            isExpanded ? '' : '-rotate-90'
-          }`}
-        />
-      </button>
-      {isExpanded && (
-        <div className='border-primary/50 ml-1 space-y-4 border-l-2 py-2 pl-3'>
-          {fields.map((field) =>
-            renderField(field, config, onUpdateConfig, disabled)
-          )}
-        </div>
-      )}
-    </div>
+    </Field>
   )
 }
 
@@ -218,31 +173,42 @@ type ActionConfigRendererProps = {
   disabled?: boolean
 }
 
-/** 将声明式字段定义渲染为配置表单（节点属性面板复用入口） */
+/** 将声明式字段定义渲染为官方 shadcn FieldGroup + Accordion 表单 */
 export function ActionConfigRenderer({
   fields,
   config,
   onUpdateConfig,
   disabled,
 }: ActionConfigRendererProps) {
+  const flatFields = fields.filter((f): f is NodeConfigFieldBase => !isFieldGroup(f))
+  const groupFields = fields.filter(isFieldGroup)
+  const defaultOpenGroups = groupFields
+    .filter((group) => group.defaultExpanded)
+    .map((group) => group.label)
+
   return (
-    <>
-      {fields.map((field) => {
-        if (isFieldGroup(field)) {
-          return (
-            <FieldGroup
-              config={config}
-              defaultExpanded={field.defaultExpanded}
-              disabled={disabled}
-              fields={field.fields}
-              key={`group-${field.label}`}
-              label={field.label}
-              onUpdateConfig={onUpdateConfig}
-            />
-          )
-        }
-        return renderField(field, config, onUpdateConfig, disabled)
-      })}
-    </>
+    <FieldGroup className='gap-4'>
+      {flatFields.map((field) =>
+        renderField(field, config, onUpdateConfig, disabled)
+      )}
+      {groupFields.length > 0 && (
+        <Accordion defaultValue={defaultOpenGroups} type='multiple'>
+          {groupFields.map((group) => (
+            <AccordionItem key={group.label} value={group.label}>
+              <AccordionTrigger className='py-2.5 text-xs font-medium'>
+                {group.label}
+              </AccordionTrigger>
+              <AccordionContent>
+                <FieldGroup className='gap-3 pt-1'>
+                  {group.fields.map((field) =>
+                    renderField(field, config, onUpdateConfig, disabled)
+                  )}
+                </FieldGroup>
+              </AccordionContent>
+            </AccordionItem>
+          ))}
+        </Accordion>
+      )}
+    </FieldGroup>
   )
 }

@@ -89,3 +89,8 @@
     height: 0;
   }
 }
+
+.react-flow__edgelabel-renderer {
+  z-index: 30;
+}
+
