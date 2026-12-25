@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { validateWorkflowDraft } from './validation.js';
 import type { EditorCanvasDocument } from './canvas.js';

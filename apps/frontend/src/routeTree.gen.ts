@@ -21,7 +21,6 @@ import { Route as errors404RouteImport } from './routes/(errors)/404'
 import { Route as errors500RouteImport } from './routes/(errors)/500'
 import { Route as errors503RouteImport } from './routes/(errors)/503'
 import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
-import { Route as AuthenticatedCapabilitiesRouteImport } from './routes/_authenticated/capabilities'
 import { Route as AuthenticatedExecutionsRouteImport } from './routes/_authenticated/executions'
 import { Route as AuthenticatedHumanTasksRouteImport } from './routes/_authenticated/human-tasks'
 import { Route as AuthenticatedSettingsRouteRouteImport } from './routes/_authenticated/settings/route'
@@ -92,12 +91,6 @@ const AuthenticatedIndexRoute = AuthenticatedIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedCapabilitiesRoute =
-  AuthenticatedCapabilitiesRouteImport.update({
-    id: '/capabilities',
-    path: '/capabilities',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
 const AuthenticatedExecutionsRoute = AuthenticatedExecutionsRouteImport.update({
   id: '/executions',
   path: '/executions',
@@ -168,7 +161,6 @@ export interface FileRoutesByFullPath {
   '/404': typeof errors404Route
   '/500': typeof errors500Route
   '/503': typeof errors503Route
-  '/capabilities': typeof AuthenticatedCapabilitiesRoute
   '/executions': typeof AuthenticatedExecutionsRoute
   '/human-tasks': typeof AuthenticatedHumanTasksRoute
   '/triggers': typeof AuthenticatedTriggersRoute
@@ -190,7 +182,6 @@ export interface FileRoutesByTo {
   '/404': typeof errors404Route
   '/500': typeof errors500Route
   '/503': typeof errors503Route
-  '/capabilities': typeof AuthenticatedCapabilitiesRoute
   '/executions': typeof AuthenticatedExecutionsRoute
   '/human-tasks': typeof AuthenticatedHumanTasksRoute
   '/triggers': typeof AuthenticatedTriggersRoute
@@ -216,7 +207,6 @@ export interface FileRoutesById {
   '/(errors)/404': typeof errors404Route
   '/(errors)/500': typeof errors500Route
   '/(errors)/503': typeof errors503Route
-  '/_authenticated/capabilities': typeof AuthenticatedCapabilitiesRoute
   '/_authenticated/executions': typeof AuthenticatedExecutionsRoute
   '/_authenticated/human-tasks': typeof AuthenticatedHumanTasksRoute
   '/_authenticated/triggers': typeof AuthenticatedTriggersRoute
@@ -243,7 +233,6 @@ export interface FileRouteTypes {
     | '/404'
     | '/500'
     | '/503'
-    | '/capabilities'
     | '/executions'
     | '/human-tasks'
     | '/triggers'
@@ -265,7 +254,6 @@ export interface FileRouteTypes {
     | '/404'
     | '/500'
     | '/503'
-    | '/capabilities'
     | '/executions'
     | '/human-tasks'
     | '/triggers'
@@ -290,7 +278,6 @@ export interface FileRouteTypes {
     | '/(errors)/404'
     | '/(errors)/500'
     | '/(errors)/503'
-    | '/_authenticated/capabilities'
     | '/_authenticated/executions'
     | '/_authenticated/human-tasks'
     | '/_authenticated/triggers'
@@ -404,13 +391,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/capabilities': {
-      id: '/_authenticated/capabilities'
-      path: '/capabilities'
-      fullPath: '/capabilities'
-      preLoaderRoute: typeof AuthenticatedCapabilitiesRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
     '/_authenticated/executions': {
       id: '/_authenticated/executions'
       path: '/executions'
@@ -504,7 +484,6 @@ const AuthenticatedSettingsRouteRouteWithChildren =
 
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedSettingsRouteRoute: typeof AuthenticatedSettingsRouteRouteWithChildren
-  AuthenticatedCapabilitiesRoute: typeof AuthenticatedCapabilitiesRoute
   AuthenticatedExecutionsRoute: typeof AuthenticatedExecutionsRoute
   AuthenticatedHumanTasksRoute: typeof AuthenticatedHumanTasksRoute
   AuthenticatedTriggersRoute: typeof AuthenticatedTriggersRoute
@@ -515,7 +494,6 @@ interface AuthenticatedRouteRouteChildren {
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedSettingsRouteRoute: AuthenticatedSettingsRouteRouteWithChildren,
-  AuthenticatedCapabilitiesRoute: AuthenticatedCapabilitiesRoute,
   AuthenticatedExecutionsRoute: AuthenticatedExecutionsRoute,
   AuthenticatedHumanTasksRoute: AuthenticatedHumanTasksRoute,
   AuthenticatedTriggersRoute: AuthenticatedTriggersRoute,

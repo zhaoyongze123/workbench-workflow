@@ -11,6 +11,10 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  WorkbenchIdentities,
+  WorkbenchScope,
+} from '@basilos-ai/workbench-sdk/nestjs';
 import { Observable } from 'rxjs';
 import type {
   WorkflowRunKind,
@@ -72,6 +76,7 @@ export class ExecutionsController {
   }
 
   @Get('human-tasks')
+  @UseGuards(WorkbenchAuthGuard)
   @ApiOperation({ summary: '人工任务中心：列出等待处理或历史人工任务' })
   listHumanTasks(
     @Query('status') status?: 'pending' | 'all',
@@ -136,6 +141,8 @@ export class ExecutionsController {
   }
 
   @Get('runs/:runId')
+  @WorkbenchScope('workflow:runs:read')
+  @WorkbenchIdentities('application', 'user_delegated')
   @ApiOperation({ summary: '查询运行状态、实际任务输入输出与最终结果（实时读取 Conductor）' })
   getRun(@Param('runId') runId: string) {
     return this.executions.getRun(runId);
@@ -200,6 +207,8 @@ export class ExecutionsController {
 
   @Post('runs/:runId/human-tasks/:taskId/complete')
   @UseGuards(WorkbenchAuthGuard)
+  @WorkbenchScope('workflow:human-tasks:complete')
+  @WorkbenchIdentities('user_delegated')
   @ApiOperation({ summary: '提交人工任务输出并推进 Conductor HUMAN 任务完成（含输出 Schema 校验与权限审计）' })
   completeHumanTask(
     @Param('runId') runId: string,

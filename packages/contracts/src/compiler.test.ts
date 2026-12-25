@@ -504,7 +504,7 @@ describe('compileWorkflowDraft', () => {
     // 1. SET_VARIABLE init -> 2. DO_WHILE -> 3. SWITCH max_guard -> 4. notify_agent
     expect(compiled.workflowDef.tasks).toHaveLength(4);
     expect(compiled.workflowDef.tasks[0]).toMatchObject({
-      taskReferenceName: 'loop_review__init_vars',
+      taskReferenceName: 'loop_init_loop_review',
       type: 'SET_VARIABLE',
       inputParameters: {
         loop_loop_review_prevResult: '',
@@ -518,13 +518,13 @@ describe('compileWorkflowDraft', () => {
     const doWhile = compiled.workflowDef.tasks[1] as Record<string, unknown>;
     expect(doWhile.type).toBe('DO_WHILE');
     expect(String(doWhile.loopCondition)).toContain("$.loop_review['iteration'] >= 3");
-    expect(String(doWhile.loopCondition)).toContain("$.loop_review__eval_exit['result']['exitMet']");
+    expect(String(doWhile.loopCondition)).toContain("$.loop_eval_loop_review['result']['exitMet']");
     const loopOver = doWhile.loopOver as Array<Record<string, unknown>>;
     expect(loopOver.map((t) => t.taskReferenceName)).toEqual([
       'calc_agent',
       'review_agent',
-      'loop_review__eval_exit',
-      'loop_review__update_vars',
+      'loop_eval_loop_review',
+      'loop_update_loop_review',
     ]);
     // 跨轮变量引用被重写为原生 workflow.variables
     expect((loopOver[0].inputParameters as Record<string, unknown>).inputs).toEqual({
@@ -534,7 +534,7 @@ describe('compileWorkflowDraft', () => {
     });
     expect(loopOver[2]).toMatchObject({
       type: 'INLINE',
-      taskReferenceName: 'loop_review__eval_exit',
+      taskReferenceName: 'loop_eval_loop_review',
       inputParameters: expect.objectContaining({
         evaluatorType: 'graaljs',
         p0: '${review_agent.output.approved}',
@@ -542,19 +542,19 @@ describe('compileWorkflowDraft', () => {
     });
     expect(loopOver[3]).toMatchObject({
       type: 'SET_VARIABLE',
-      taskReferenceName: 'loop_review__update_vars',
+      taskReferenceName: 'loop_update_loop_review',
       inputParameters: {
         loop_loop_review_prevResult: '${calc_agent.output.planSummary}',
         loop_loop_review_reviewFeedback: '${review_agent.output.feedback}',
         loop_out_loop_review_finalAmount: '${calc_agent.output.finalAmount}',
         loop_out_loop_review_reviewSummary: '${review_agent.output.feedback}',
-        loop_exit_met_loop_review: '${loop_review__eval_exit.output.result.exitMet}',
+        loop_exit_met_loop_review: '${loop_eval_loop_review.output.result.exitMet}',
       },
     });
 
     // 超限守卫 SWITCH + TERMINATE(FAILED)
     expect(compiled.workflowDef.tasks[2]).toMatchObject({
-      taskReferenceName: 'loop_review__max_guard',
+      taskReferenceName: 'loop_guard_loop_review',
       type: 'SWITCH',
       inputParameters: {
         exitMet: '${workflow.variables.loop_exit_met_loop_review}',
@@ -564,7 +564,7 @@ describe('compileWorkflowDraft', () => {
         exceeded: [
           expect.objectContaining({
             type: 'TERMINATE',
-            taskReferenceName: 'loop_review__max_exceeded',
+            taskReferenceName: 'loop_exceeded_loop_review',
             inputParameters: expect.objectContaining({ terminationStatus: 'FAILED' }),
           }),
         ],
@@ -587,7 +587,7 @@ describe('compileWorkflowDraft', () => {
     }
     const continueCompiled = compileWorkflowDraft({ workflowId: 'quote-loop', version: 2, canvas, business });
     expect(continueCompiled.workflowDef.tasks.map((t) => t.taskReferenceName)).toEqual([
-      'loop_review__init_vars',
+      'loop_init_loop_review',
       'loop_review',
       'notify_agent',
     ]);

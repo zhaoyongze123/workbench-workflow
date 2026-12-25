@@ -232,3 +232,25 @@ export const workflowCapabilities = pgTable(
     ),
   ],
 );
+
+/**
+ * Agent 运行会话持久化：按 Conductor 实例与 agentCode 维度隔离保存，
+ * 避免进程重启丢失、多实例不共享或同 Run 不同 Agent 串用会话。
+ */
+export const workflowRunSessions = pgTable(
+  'workflow_run_sessions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    conductorWorkflowId: varchar('conductor_workflow_id', { length: 120 }).notNull(),
+    agentCode: varchar('agent_code', { length: 120 }).notNull(),
+    sessionId: varchar('session_id', { length: 200 }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('workflow_run_sessions_wf_agent_idx').on(
+      table.conductorWorkflowId,
+      table.agentCode,
+    ),
+  ],
+);

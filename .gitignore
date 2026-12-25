@@ -11,3 +11,4 @@ dist/
 
 # 真实浏览器验收证据（本地留存，不提交）
 .screenshots/
+.tanstack/

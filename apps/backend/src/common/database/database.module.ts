@@ -22,7 +22,7 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
     {
       provide: DATABASE_CLIENT,
       inject: [ConfigService],
-      useFactory: (config: ConfigService): Sql | null => {
+      useFactory: (config: ConfigService): Sql => {
         const connectionString =
           config.get<string>('DATABASE_URL') ?? DEFAULT_DATABASE_URL;
         const max = parsePositiveInt(
@@ -37,58 +37,26 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
           config.get<string>('DATABASE_CONNECT_TIMEOUT_SEC'),
           10,
         );
-        try {
-          return postgres(connectionString, {
-            max,
-            idle_timeout: idleTimeout,
-            max_lifetime: 1800,
-            connect_timeout: connectTimeout,
-          });
-        } catch {
-          return null;
-        }
+        return postgres(connectionString, {
+          max,
+          idle_timeout: idleTimeout,
+          max_lifetime: 1800,
+          connect_timeout: connectTimeout,
+        });
       },
     },
     {
       provide: DATABASE,
       inject: [DATABASE_CLIENT],
-      useFactory: (client: Sql | null): Database => {
-        if (client) {
-          return drizzle(client, { schema });
-        }
-        console.warn(
-          '[AI Studio] PostgreSQL not connected — falling back to mock DB handle',
-        );
-        const noOp = {
-          findMany: async () => [],
-          findFirst: async () => null,
-          findUnique: async () => null,
-          create: async (d: { data?: unknown }) => d?.data ?? {},
-          update: async (d: { data?: unknown }) => d?.data ?? {},
-          delete: async () => ({}),
-        };
-        return new Proxy(
-          {},
-          {
-            get: (_, prop) =>
-              prop === 'query'
-                ? new Proxy({}, { get: () => noOp })
-                : async () => [],
-          },
-        ) as unknown as Database;
-      },
+      useFactory: (client: Sql): Database => drizzle(client, { schema }),
     },
   ],
   exports: [DATABASE],
 })
 export class DatabaseModule implements OnModuleDestroy {
-  constructor(
-    @Inject(DATABASE_CLIENT) private readonly client: Sql | null,
-  ) {}
+  constructor(@Inject(DATABASE_CLIENT) private readonly client: Sql) {}
 
   async onModuleDestroy(): Promise<void> {
-    if (this.client) {
-      await this.client.end({ timeout: 5 });
-    }
+    await this.client.end({ timeout: 5 });
   }
 }

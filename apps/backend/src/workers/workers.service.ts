@@ -6,6 +6,7 @@ import {
   OnApplicationShutdown,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   WORKBENCH_AGENT_TASK_NAME,
@@ -16,6 +17,8 @@ import {
   type JsonValue,
   type SchemaField,
 } from '@workbench-workflow/contracts';
+import { DATABASE, type Database } from '../common/database/database.module.js';
+import { workflowRunSessions } from '../common/database/schema.js';
 import {
   ConductorAdapter,
   type ConductorPendingTask,
@@ -39,11 +42,11 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
   private running = false;
   private loopPromises: Promise<void>[] = [];
   private readonly inFlight = new Set<Promise<void>>();
-  private readonly runSessions = new Map<string, { sessionId: string; updatedAt: number }>();
 
   constructor(
     private readonly conductor: ConductorAdapter,
     @Inject(WORKBENCH_PORT) private readonly workbench: WorkbenchPort,
+    @Inject(DATABASE) private readonly db: Database,
     private readonly config: ConfigService,
   ) {}
 
@@ -154,7 +157,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         inputData.session === 'run' ? 'run' : 'isolated';
       const existingSessionId =
         session === 'run'
-          ? this.runSessions.get(task.workflowInstanceId)?.sessionId
+          ? await this.loadRunSession(task.workflowInstanceId, agentCode)
           : undefined;
       const idempotencyKey = `${task.workflowInstanceId}:${task.referenceTaskName ?? task.taskId}:${task.iteration ?? 0}`;
 
@@ -171,7 +174,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         idempotencyKey,
       });
       if (session === 'run' && sessionId) {
-        this.rememberRunSession(task.workflowInstanceId, sessionId);
+        await this.saveRunSession(task.workflowInstanceId, agentCode, sessionId);
       }
       await this.conductor.updateTask({
         workflowInstanceId: task.workflowInstanceId,
@@ -323,14 +326,46 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
     return parsed.data;
   }
 
-  private rememberRunSession(workflowInstanceId: string, sessionId: string): void {
-    const now = Date.now();
-    for (const [key, entry] of this.runSessions.entries()) {
-      if (now - entry.updatedAt > 60 * 60 * 1000) {
-        this.runSessions.delete(key);
-      }
-    }
-    this.runSessions.set(workflowInstanceId, { sessionId, updatedAt: now });
+  private async loadRunSession(
+    conductorWorkflowId: string,
+    agentCode: string,
+  ): Promise<string | undefined> {
+    const [row] = await this.db
+      .select({ sessionId: workflowRunSessions.sessionId })
+      .from(workflowRunSessions)
+      .where(
+        and(
+          eq(workflowRunSessions.conductorWorkflowId, conductorWorkflowId),
+          eq(workflowRunSessions.agentCode, agentCode),
+        ),
+      )
+      .limit(1);
+    return row?.sessionId;
+  }
+
+  private async saveRunSession(
+    conductorWorkflowId: string,
+    agentCode: string,
+    sessionId: string,
+  ): Promise<void> {
+    await this.db
+      .insert(workflowRunSessions)
+      .values({
+        conductorWorkflowId,
+        agentCode,
+        sessionId,
+        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: [
+          workflowRunSessions.conductorWorkflowId,
+          workflowRunSessions.agentCode,
+        ],
+        set: {
+          sessionId,
+          updatedAt: new Date(),
+        },
+      });
   }
 
   private async executeAgentOnce(params: {

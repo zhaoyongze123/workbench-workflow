@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { SDK_VERSION, WorkbenchClient } from '@basilos-ai/workbench-sdk';
 import {
   UnsupportedCapabilityError,
   type SyncedWorkbenchUser,
@@ -11,30 +12,19 @@ import {
   type WorkbenchUserIdentity,
 } from './workbench.port.js';
 
-interface CachedAppToken {
-  accessToken: string;
-  expiresAtMs: number;
-  scopeKey: string;
-}
-
-const TOKEN_EXPIRY_BUFFER_MS = 60_000;
 const GATEWAY_TIMESTAMP_SKEW_MS = 5 * 60 * 1000;
 
 /**
  * Workbench SDK 平台集成桥接服务：
- * 统一承载 SSO 身份识别、网关鉴权、用户同步、应用 Token 管理、
- * Open API Scope 声明、应用能力发现与调用；
+ * 基于官方 @basilos-ai/workbench-sdk 承载应用 Token 管理、网关浏览器身份校验、
+ * 目录发现与能力调用，并保留网关 HMAC 验签、SSO userinfo 与静态 Token 兼容；
  * 尚未开放的平台能力严格通过 UnsupportedCapabilityError 显式报告，不伪造结果。
- *
- * 注：当私有包 @basilos-ai/workbench-sdk 安装到运行环境后，可直接在本桥接层替换底层传输实现，
- * 业务模块始终只依赖 WORKBENCH_PLATFORM_PORT 与 WORKBENCH_PORT。
  */
 @Injectable()
 export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
   private readonly logger = new Logger(WorkbenchSdkBridge.name);
   private readonly syncedUsers = new Map<string, SyncedWorkbenchUser>();
-  private readonly tokenCache = new Map<string, CachedAppToken>();
-  private readonly pendingTokenRequests = new Map<string, Promise<string>>();
+  private sdkClientCache: { key: string; client: WorkbenchClient } | null = null;
 
   constructor(private readonly config: ConfigService) {}
 
@@ -84,9 +74,44 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     ).trim();
   }
 
+  private get audience(): string {
+    return (
+      this.config.get<string>('WORKBENCH_AUDIENCE') ?? 'workbench'
+    ).trim();
+  }
+
   private get requestTimeoutMs(): number {
     const raw = Number(this.config.get<string>('WORKBENCH_TIMEOUT_MS') ?? '15000');
     return Number.isFinite(raw) && raw > 0 ? raw : 15000;
+  }
+
+  private getSdkClient(): WorkbenchClient | null {
+    const origin = this.originOrNull;
+    if (!origin) return null;
+    const key = `${origin}|${this.appId}|${this.appSecret}|${this.audience}|${this.requestTimeoutMs}`;
+    if (this.sdkClientCache?.key === key) {
+      return this.sdkClientCache.client;
+    }
+    const parsed = new URL(origin);
+    const allowInsecureLocalhost =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    const client = new WorkbenchClient({
+      url: origin,
+      audience: this.audience,
+      ...(this.appId && this.appSecret
+        ? {
+            credentials: {
+              clientId: this.appId,
+              clientSecret: this.appSecret,
+            },
+          }
+        : {}),
+      timeoutMs: this.requestTimeoutMs,
+      allowInsecureLocalhost,
+    });
+    this.sdkClientCache = { key, client };
+    return client;
   }
 
   getAppManifest(): WorkbenchAppManifest {
@@ -94,7 +119,7 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
       appId: this.appId,
       appName: 'Workbench Workflow',
       version: '0.1.0',
-      sdkPackage: '@basilos-ai/workbench-sdk',
+      sdkPackage: `@basilos-ai/workbench-sdk@${SDK_VERSION}`,
       requiredPlatformScopes: [
         'openid',
         'profile',
@@ -243,6 +268,24 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     if (gatewayUser) {
       await this.syncUser(gatewayUser);
       return gatewayUser;
+    }
+
+    const sdkClient = this.getSdkClient();
+    if (sdkClient) {
+      try {
+        const browserUser = await sdkClient.readBrowserUser(headers, this.appId);
+        const identity: WorkbenchUserIdentity = {
+          userId: browserUser.userId,
+          username: browserUser.username ?? browserUser.userId,
+          displayName: browserUser.displayName ?? browserUser.username,
+          roles: [],
+          authSource: 'gateway_hmac',
+        };
+        await this.syncUser(identity);
+        return identity;
+      } catch {
+        // 未携带官方网关浏览器头或验签失败时继续尝试 SSO Bearer 校验
+      }
     }
 
     const authHeader = readSingleHeader(headers, 'authorization');
@@ -395,23 +438,13 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
   }
 
   async getAppAccessToken(scopes: string[] = []): Promise<string> {
-    const scopeKey = Array.from(new Set(scopes)).sort().join(' ');
-    const cached = this.tokenCache.get(scopeKey);
-    if (cached && cached.expiresAtMs - TOKEN_EXPIRY_BUFFER_MS > Date.now()) {
-      return cached.accessToken;
-    }
-
-    const origin = this.originOrNull;
-    if (origin && this.appId && this.appSecret) {
-      const inflight = this.pendingTokenRequests.get(scopeKey);
-      if (inflight) return inflight;
-
-      const requestPromise = this.fetchClientCredentialsToken(origin, scopeKey)
-        .finally(() => {
-          this.pendingTokenRequests.delete(scopeKey);
-        });
-      this.pendingTokenRequests.set(scopeKey, requestPromise);
-      return requestPromise;
+    const sdkClient = this.getSdkClient();
+    if (sdkClient && this.appId && this.appSecret) {
+      const token = await sdkClient.getApplicationToken({
+        audience: this.audience,
+        scopes,
+      });
+      return token.accessToken;
     }
 
     if (this.staticAccessToken) {
@@ -423,81 +456,28 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     );
   }
 
-  private async fetchClientCredentialsToken(
-    origin: string,
-    scopeKey: string,
-  ): Promise<string> {
-    const tokenPath = (
-      this.config.get<string>('WORKBENCH_TOKEN_PATH') ?? '/oauth/token'
-    ).trim();
-    const url = new URL(tokenPath.startsWith('/') ? tokenPath : `/${tokenPath}`, origin);
-    if (url.origin !== origin) {
-      throw new Error('WORKBENCH_TOKEN_PATH 不能指向外部域名');
-    }
-
-    const body = new URLSearchParams({
-      grant_type: 'client_credentials',
-      client_id: this.appId,
-      client_secret: this.appSecret,
-      ...(scopeKey ? { scope: scopeKey } : {}),
-    });
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
-      signal: AbortSignal.timeout(this.requestTimeoutMs),
-    });
-
-    if (!response.ok) {
-      throw new Error(`获取 Workbench 应用令牌失败 (HTTP ${response.status})`);
-    }
-    const payload = (await response.json()) as {
-      access_token?: string;
-      expires_in?: number;
-    };
-    if (!payload.access_token) {
-      throw new Error('Workbench 令牌接口未返回 access_token');
-    }
-    const expiresInSec =
-      typeof payload.expires_in === 'number' && payload.expires_in > 0
-        ? payload.expires_in
-        : 3600;
-    this.tokenCache.set(scopeKey, {
-      accessToken: payload.access_token,
-      expiresAtMs: Date.now() + expiresInSec * 1000,
-      scopeKey,
-    });
-    return payload.access_token;
-  }
-
   async discoverAppCapabilities(
     appKey?: string,
   ): Promise<WorkbenchAppCapability[]> {
-    const origin = this.requireOrigin();
-    const token = await this.getAppAccessToken(['apps.capabilities.discover']);
-    const path = appKey
-      ? `/api/application/v1/apps/${encodeURIComponent(appKey)}/capabilities`
-      : '/api/application/v1/capabilities';
-    const url = new URL(path, origin);
-
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(this.requestTimeoutMs),
-    });
-    if (!response.ok) {
-      throw new Error(`发现 Workbench 应用能力失败 (HTTP ${response.status})`);
+    this.requireOrigin();
+    const sdkClient = this.getSdkClient();
+    if (!sdkClient) {
+      throw new Error('未配置 WORKBENCH_ORIGIN，无法发现 Workbench 应用能力');
     }
-    const payload = (await response.json()) as {
-      data?: WorkbenchAppCapability[];
-      items?: WorkbenchAppCapability[];
-    };
-    return Array.isArray(payload.data)
-      ? payload.data
-      : Array.isArray(payload.items)
-        ? payload.items
-        : [];
+    const entries = await sdkClient.catalog('application');
+    const capabilities: WorkbenchAppCapability[] = [];
+    for (const entry of entries) {
+      if (appKey && entry.audience !== appKey) continue;
+      for (const action of entry.manifest?.api?.apiActions ?? []) {
+        capabilities.push({
+          appKey: entry.audience,
+          capabilityKey: action.key,
+          name: action.key,
+          description: `${action.method} ${action.path}`,
+        });
+      }
+    }
+    return capabilities;
   }
 
   async invokeAppCapability(params: {
@@ -506,25 +486,16 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     input: Record<string, unknown>;
     idempotencyKey?: string;
   }): Promise<unknown> {
-    const origin = this.requireOrigin();
-    const token = await this.getAppAccessToken(['apps.capabilities.invoke']);
-    const url = new URL(
-      `/api/application/v1/apps/${encodeURIComponent(params.appKey)}/capabilities/${encodeURIComponent(params.capabilityKey)}/invoke`,
-      origin,
-    );
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-        ...(params.idempotencyKey
-          ? { 'Idempotency-Key': params.idempotencyKey }
-          : {}),
-      },
-      body: JSON.stringify({ input: params.input }),
-      signal: AbortSignal.timeout(this.requestTimeoutMs),
-    });
+    this.requireOrigin();
+    const sdkClient = this.getSdkClient();
+    if (!sdkClient) {
+      throw new Error('未配置 WORKBENCH_ORIGIN，无法调用 Workbench 应用能力');
+    }
+    const response = await sdkClient
+      .asService()
+      .callAction(params.appKey, params.capabilityKey, {
+        body: params.input,
+      });
     if (!response.ok) {
       throw new Error(
         `调用 Workbench 应用能力 ${params.appKey}/${params.capabilityKey} 失败 (HTTP ${response.status})`,

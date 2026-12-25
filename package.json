@@ -11,9 +11,9 @@
     "start": "npm run build --workspace=packages/contracts && npm run preview --workspace=apps/frontend",
     "dev:frontend": "npm run dev --workspace=apps/frontend",
     "dev:backend": "npm run start:dev --workspace=apps/backend",
-    "build": "npm run build --workspace=packages/contracts && npm run build --workspace=apps/frontend",
+    "build": "npm run build --workspace=packages/contracts && npm run build --workspace=apps/backend && npm run build --workspace=apps/frontend",
     "lint": "npm run lint --workspace=apps/frontend",
-    "test": "npm run test --workspace=packages/contracts"
+    "test": "npm run test --workspace=packages/contracts && npm run test --workspace=apps/backend"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.5",

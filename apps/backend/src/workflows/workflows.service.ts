@@ -6,7 +6,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { and, desc, eq, max, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, max, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   CompileValidationError,
@@ -30,6 +30,7 @@ import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
   triggerRecords,
   workflowCapabilities,
+  workflowRunSessions,
   workflowRuns,
   workflowTriggers,
   workflowVersions,
@@ -647,7 +648,19 @@ export class WorkflowsService {
     }
 
     await this.db.transaction(async (tx) => {
-      // 先清理依赖工作流的外键关联，再删除运行投影、能力与草稿行
+      // 先清理依赖工作流的外键关联，再删除会话缓存、运行投影、能力与草稿行
+      const runRows = await tx
+        .select({ conductorWorkflowId: workflowRuns.conductorWorkflowId })
+        .from(workflowRuns)
+        .where(eq(workflowRuns.workflowId, row.id));
+      const conductorIds = runRows
+        .map((r) => r.conductorWorkflowId)
+        .filter((id) => id.length > 0);
+      if (conductorIds.length > 0) {
+        await tx
+          .delete(workflowRunSessions)
+          .where(inArray(workflowRunSessions.conductorWorkflowId, conductorIds));
+      }
       await tx
         .delete(triggerRecords)
         .where(eq(triggerRecords.workflowId, row.id));

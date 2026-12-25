@@ -86,13 +86,16 @@ function taskTypeLabel(type: string | null, refName?: string | null): string {
 
 function normalizeBaseNodeId(refName: string | null): string {
   if (!refName) return ''
-  const strippedSuffix = refName
+  const withoutIter = refName.replace(/(__\d+)+$/, '')
+  return withoutIter
     .replace(
       /(__init_vars|__eval_exit|__update_vars|__max_guard|__max_exceeded|__outputs)$/,
       ''
     )
-    .replace(/(__\d+)+$/, '')
-  return strippedSuffix
+    .replace(
+      /^(loop_init_|loop_eval_|loop_update_|loop_guard_|loop_exceeded_)/,
+      ''
+    )
 }
 
 /** 从 Conductor 内部变量名解析出人类可读的变量标识 */
@@ -200,7 +203,7 @@ function buildExecutionBlocks(
   }
 
   for (const task of tasks) {
-    const ref = task.referenceTaskName ?? ''
+    const ref = (task.referenceTaskName ?? '').replace(/(__\d+)+$/, '')
     if (task.taskType === 'DO_WHILE' && ref) {
       knownLoopIds.add(ref)
     }
@@ -215,6 +218,17 @@ function buildExecutionBlocks(
         knownLoopIds.add(ref.slice(0, -suffix.length))
       }
     }
+    for (const prefix of [
+      'loop_init_',
+      'loop_eval_',
+      'loop_update_',
+      'loop_guard_',
+      'loop_exceeded_',
+    ]) {
+      if (ref.startsWith(prefix)) {
+        knownLoopIds.add(ref.slice(prefix.length))
+      }
+    }
   }
 
   if (knownLoopIds.size === 0) {
@@ -223,7 +237,7 @@ function buildExecutionBlocks(
 
   // 辅助判断某任务归属于哪个 loopId
   const detectTaskLoopId = (task: RunTaskView): string | null => {
-    const ref = task.referenceTaskName ?? ''
+    const ref = (task.referenceTaskName ?? '').replace(/(__\d+)+$/, '')
     if (knownLoopIds.has(ref)) return ref
     for (const suffix of [
       '__init_vars',
@@ -234,6 +248,18 @@ function buildExecutionBlocks(
     ]) {
       if (ref.endsWith(suffix)) {
         const base = ref.slice(0, -suffix.length)
+        if (knownLoopIds.has(base)) return base
+      }
+    }
+    for (const prefix of [
+      'loop_init_',
+      'loop_eval_',
+      'loop_update_',
+      'loop_guard_',
+      'loop_exceeded_',
+    ]) {
+      if (ref.startsWith(prefix)) {
+        const base = ref.slice(prefix.length)
         if (knownLoopIds.has(base)) return base
       }
     }
@@ -298,8 +324,8 @@ function buildExecutionBlocks(
       return
     }
     const block = getOrCreateLoopBlock(loopId)
-    const ref = task.referenceTaskName ?? ''
-    if (ref === `${loopId}__init_vars`) {
+    const ref = (task.referenceTaskName ?? '').replace(/(__\d+)+$/, '')
+    if (ref === `${loopId}__init_vars` || ref === `loop_init_${loopId}`) {
       block.initVarsTask = task
       return
     }
@@ -307,11 +333,11 @@ function buildExecutionBlocks(
       block.doWhileTask = task
       return
     }
-    if (ref === `${loopId}__max_guard`) {
+    if (ref === `${loopId}__max_guard` || ref === `loop_guard_${loopId}`) {
       block.maxGuardTask = task
       return
     }
-    if (ref === `${loopId}__max_exceeded`) {
+    if (ref === `${loopId}__max_exceeded` || ref === `loop_exceeded_${loopId}`) {
       block.maxExceededTask = task
       return
     }
@@ -322,9 +348,9 @@ function buildExecutionBlocks(
         : Math.max(1, block.rounds.length)
     const round = getOrCreateRound(block, iter)
 
-    if (ref === `${loopId}__eval_exit`) {
+    if (ref === `${loopId}__eval_exit` || ref === `loop_eval_${loopId}`) {
       round.evalTask = task
-    } else if (ref === `${loopId}__update_vars`) {
+    } else if (ref === `${loopId}__update_vars` || ref === `loop_update_${loopId}`) {
       round.updateVarsTask = task
     } else {
       round.agentTasks.push(task)

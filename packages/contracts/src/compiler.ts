@@ -992,7 +992,7 @@ class DraftCompiler {
     const hasOutputMappings = outputMappings.length > 0;
     const hasStructuredExit = config.mode === 'condition' && config.exitCondition !== undefined;
     const failOnExceed = hasStructuredExit && (config.onMaxIterationsExceeded ?? 'fail') === 'fail';
-    const evalTaskRef = `${node.id}__eval_exit`;
+    const evalTaskRef = `loop_eval_${node.id}`;
     const exitMetVarKey = toLoopExitMetVariableKey(node.id);
 
     let loopCondition: string;
@@ -1072,9 +1072,10 @@ class DraftCompiler {
       if (hasStructuredExit) {
         initInputs[exitMetVarKey] = false;
       }
+      // 注意：referenceTaskName 不能以 `${node.id}__` 开头，否则 Conductor 3.34.12 的 DO_WHILE 会将其误判为循环内部任务而卡在 iteration=0
       emittedTasks.push({
-        name: `${node.id}__init_vars`,
-        taskReferenceName: `${node.id}__init_vars`,
+        name: `loop_init_${node.id}`,
+        taskReferenceName: `loop_init_${node.id}`,
         type: 'SET_VARIABLE',
         description: `${node.label} · 初始化循环变量`,
         inputParameters: initInputs,
@@ -1103,8 +1104,8 @@ class DraftCompiler {
       }
       if (Object.keys(updateInputs).length > 0) {
         loopOverTasks.push({
-          name: `${node.id}__update_vars`,
-          taskReferenceName: `${node.id}__update_vars`,
+          name: `loop_update_${node.id}`,
+          taskReferenceName: `loop_update_${node.id}`,
           type: 'SET_VARIABLE',
           description: `${node.label} · 更新跨轮变量与输出`,
           inputParameters: updateInputs,
@@ -1126,8 +1127,8 @@ class DraftCompiler {
     // 3. 达到最大次数仍未满足退出条件时，通过 Conductor 原生 SWITCH + TERMINATE 终止并标记失败
     if (failOnExceed) {
       emittedTasks.push({
-        name: `${node.id}__max_guard`,
-        taskReferenceName: `${node.id}__max_guard`,
+        name: `loop_guard_${node.id}`,
+        taskReferenceName: `loop_guard_${node.id}`,
         type: 'SWITCH',
         description: `${node.label} · 退出条件校验`,
         evaluatorType: 'javascript',
@@ -1139,8 +1140,8 @@ class DraftCompiler {
           passed: [],
           exceeded: [
             {
-              name: `${node.id}__max_exceeded`,
-              taskReferenceName: `${node.id}__max_exceeded`,
+              name: `loop_exceeded_${node.id}`,
+              taskReferenceName: `loop_exceeded_${node.id}`,
               type: 'TERMINATE',
               description: `${node.label} · 达到最大循环次数未通过`,
               inputParameters: {

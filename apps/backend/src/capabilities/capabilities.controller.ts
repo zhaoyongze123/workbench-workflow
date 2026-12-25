@@ -1,5 +1,9 @@
 import { Body, Controller, Get, Param, Post } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  WorkbenchIdentities,
+  WorkbenchScope,
+} from '@basilos-ai/workbench-sdk/nestjs';
 import { CapabilitiesService } from './capabilities.service.js';
 
 @ApiTags('capabilities')
@@ -53,12 +57,16 @@ export class CapabilitiesController {
   }
 
   @Get('open/capabilities/:key')
+  @WorkbenchScope('workflow:capabilities:read')
+  @WorkbenchIdentities('application', 'user_delegated')
   @ApiOperation({ summary: '按能力标识发现已开放能力' })
   discoverCapability(@Param('key') key: string) {
     return this.capabilities.getOpenCapability(key);
   }
 
   @Post('open/capabilities/:key/invoke')
+  @WorkbenchScope('workflow:capabilities:invoke')
+  @WorkbenchIdentities('application', 'user_delegated')
   @ApiOperation({ summary: '按能力标识异步调用并返回 Run' })
   invokeCapability(@Param('key') key: string, @Body() body: unknown) {
     return this.capabilities.invokeCapabilityByKey(key, body);
