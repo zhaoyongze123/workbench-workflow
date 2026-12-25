@@ -10,18 +10,17 @@
 
 ---
 
-## 1. 平台能力需求总览（按优先级排序，沿用原 CAP 编号）
+## 1. 平台能力需求总览（按优先级排序）
 
 | 编号 | 能力名称 | 优先级 | Workflow | OA | 平台现有接口参考（`Workbench-OpenAPI.md`） | 平台后端 & SDK 核心工作 |
 | --- | --- | --- | --- | --- | --- | --- |
 | **CAP-01** | **Agent 目录查询** | **P0** | 需要 | — | 已有 `GET /basilcraw/api/client/managed-agents`、`/agents`、`/{id}`（`oauthBearer`） | 开放面向应用的 Agent 列表与详情查询，声明 `x-workbench-identity` 与 `agents.read` Scope，按用户权限过滤；SDK 提供 `listAgents` / `getAgent` |
 | **CAP-02** | **Agent 执行与结果恢复** | **P0** | 需要 | — | 已有 `public/v1/agents/{agentId}/chat`、`client/chat/runs/{runId}` 及入口 A `/application/v1/agents/{agentCode}/chat` | 固化入口 A `x-workbench-identity` 与 `agents.invoke`、保障 `Idempotency-Key` 强幂等、支持用户委托执行及 `context`/`outputSchema`/`artifactRefs`/`attachments`；SDK 封装 `invokeAgent` / `getAgentRun` |
-| **CAP-08** | **Agent 上下文与产物传递** | **P0** | 需要 | — | 已有用户读取侧 `GET /basilcraw/api/client/task-outputs/...` 与 `POST /client/chat/attachments/upload` | 开放应用/委托态按 `runId` 查产物及单产物详情/下载接口，支持上游 `outputId` 跨会话只读授权挂载至下游独立 Agent；SDK 提供 `listAgentRunOutputs` / `getOutput` / `downloadOutput` |
-| **CAP-03** | **离线用户委托** | **P0** | 需要 | — | 已有 `POST /basilcraw/api/client/application-authorizations`（短时一次性委托码）与 `/application/token` | 扩展长期可撤销离线委托记录及 `/application/token` 换票协议；SDK 提供 `createOfflineDelegation` / `revokeOfflineDelegation` / `asDelegatedUser` |
-| **CAP-04** | **Agent 执行取消** | **P1** | 需要 | — | 已有 `POST /client/chat/runs/{runId}/cancel` 与 `POST /public/v1/.../runs/{runId}/cancel` | 为入口 A 补齐 `POST /basilcraw/api/application/v1/agents/runs/{runId}/cancel` 及幂等终态返回；SDK 提供 `cancelAgentRun` |
+| **CAP-03** | **Agent 上下文与产物传递** | **P0** | 需要 | — | 已有用户读取侧 `GET /basilcraw/api/client/task-outputs/...` 与 `POST /client/chat/attachments/upload` | 开放应用/委托态按 `runId` 查产物及单产物详情/下载接口，支持上游 `outputId` 跨会话只读授权挂载至下游独立 Agent；SDK 提供 `listAgentRunOutputs` / `getOutput` / `downloadOutput` |
+| **CAP-04** | **离线用户委托** | **P0** | 需要 | — | 已有 `POST /basilcraw/api/client/application-authorizations`（短时一次性委托码）与 `/application/token` | 扩展长期可撤销离线委托记录及 `/application/token` 换票协议；SDK 提供 `createOfflineDelegation` / `revokeOfflineDelegation` / `asDelegatedUser` |
+| **CAP-05** | **Agent 执行取消** | **P1** | 需要 | — | 已有 `POST /client/chat/runs/{runId}/cancel` 与 `POST /public/v1/.../runs/{runId}/cancel` | 为入口 A 补齐 `POST /basilcraw/api/application/v1/agents/runs/{runId}/cancel` 及幂等终态返回；SDK 提供 `cancelAgentRun` |
 | **CAP-06** | **统一站内消息与交互式待办能力** | **P1** | 需要 | 需要 | 仅有用户读取侧 `GET /basilcraw/api/client/notifications`（列表/未读/已读） | 提供业务无关的站内消息与交互卡片发送、更新能力，及按钮点击后带 `user_delegated` 身份回调来源 APP 的通道；SDK 提供 `sendInboxNotification` / `updateInboxNotification` / `receiveNotificationAction` |
 | **CAP-07** | **统一事件中心** | **P2** | 需要 | 需要 | 当前无统一业务事件目录与订阅 CRUD（见 `Workbench-OpenAPI.md` 第 2 节） | 建设 Workbench Event Center：支持**主平台**与**接入 APP**双源事件注册、目录发现、权限控制、订阅管理、事件路由与可靠投递；SDK 提供注册/发布/订阅/验签方法 |
-| **CAP-05** | ~~组织架构目录~~ | — | 移除 | 移除 | — | Workflow 移除业务型审批指派，不再要求平台开放组织架构全量查询接口（保留编号避免影响历史追踪） |
 
 ---
 
@@ -33,7 +32,7 @@
 2. **调用身份模式（Identity Modes）**：
    - `application`：应用身份（`POST /basilcraw/api/application/token` + `client_credentials`）。
    - `user_delegated`：在线用户委托（网关签名或用户委托令牌）。
-   - `offline_user_delegated` *(CAP-03 新增)*：定时任务 / Webhook / Conductor Worker 持长期委托 `grantId` 换取短期用户委托令牌。
+   - `offline_user_delegated` *(CAP-04 新增)*：定时任务 / Webhook / Conductor Worker 持长期委托 `grantId` 换取短期用户委托令牌。
 3. **统一响应信封与错误码映射**（APP 侧 `platform-error.ts` 严格依赖 HTTP 状态码区分可重试性）：
 
 | HTTP 状态码 | 平台 / SDK 语义（`WorkbenchError.code`） | APP 侧分类 | 是否可重试 | APP / Conductor 行为 |
@@ -145,7 +144,7 @@ getAgent(agentCode: string): Promise<WorkbenchAgentSummary | null>;
 | `conversationId` | `string` | 否 | 传入已有会话 ID 以复用上下文（`session='run'` 模式） |
 | `context` | `Record<string, unknown>` | 否 | 上游节点结构化上下文注入（原生传给 Agent，不硬拼进 `message`） |
 | `outputSchema` | `Record<string, unknown>` | 否 | JSON Schema 结构化输出约束，平台据此校验并生成 `structuredOutput` |
-| `artifactRefs` | `Array<{ outputId: string; alias?: string; accessMode?: 'read' }>` | 否 | 引用上游 Agent 生成的产物（见 **CAP-08**），平台校验权限后跨会话只读挂载 |
+| `artifactRefs` | `Array<{ outputId: string; alias?: string; accessMode?: 'read' }>` | 否 | 引用上游 Agent 生成的产物（见 **CAP-03**），平台校验权限后跨会话只读挂载 |
 | `attachments` | `Array<{ fileId: string; name?: string }>` | 否 | 外部上传文件附件标识 |
 
 - **Request Body 示例**：
@@ -279,7 +278,7 @@ getAgentRun(runIdOrResultUrl: string): Promise<AgentRunResult>;
 
 ---
 
-### CAP-08 `[P0]` Agent 上下文与产物传递（Workflow 需要）
+### CAP-03 `[P0]` Agent 上下文与产物传递（Workflow 需要）
 
 #### 1. 业务场景与平台现状参考
 - **业务诉求**：多 Agent 协同编排时，上游 Agent A（`session_A`）生成的文件型/结构化产物（如清洗后的 Excel、分析报告 PDF），需要直接授权传递给下游独立 Agent B（`session_B`）只读访问，无需由 APP 下载再重传大文件。
@@ -339,7 +338,7 @@ downloadOutput(outputId: string): Promise<Response>;
 
 ---
 
-### CAP-03 `[P0]` 离线用户委托（Workflow 需要）
+### CAP-04 `[P0]` 离线用户委托（Workflow 需要）
 
 #### 1. 业务场景与平台现状参考
 - **调用方**：定时触发器、Webhook 触发器及异步 Worker 在工作流创建者离线时代表其执行 Agent。
@@ -391,7 +390,7 @@ asDelegatedUser(grantId: string): GatewayCaller;
 
 ---
 
-### CAP-04 `[P1]` Agent 执行取消（Workflow 需要）
+### CAP-05 `[P1]` Agent 执行取消（Workflow 需要）
 
 #### 1. 业务场景与平台现状参考
 - **平台现状**：`Workbench-OpenAPI.md` 已有 `POST /basilcraw/api/client/chat/runs/{runId}/cancel` 与 `POST /basilcraw/api/public/v1/.../runs/{runId}/cancel`，但入口 A 缺少取消端点；Workflow `ExecutionsService.cancelRun` 已做好调用接入。
@@ -743,13 +742,8 @@ receivePlatformEvent(
 
 ---
 
-### ~~CAP-05 组织架构目录（已移除）~~
-> **移除说明**：Workflow APP 已收敛为“保留运行时人工干预、移除业务型人工审批”，组织架构与审批指派完全由 OA APP 自身负责，故不再向平台提出组织架构用户/角色目录查询需求；保留编号以便对齐历史追踪。
-
----
-
 ## 4. 分期交付与联调验收顺序
 
-1. **第一阶段（P0 核心闭环）**：交付 **CAP-01（Agent 目录）**、**CAP-02（Agent 执行与结果恢复）**、**CAP-08（Agent 上下文与产物传递）**、**CAP-03（离线用户委托）**，打通 Workflow 自动编排与多独立 Agent 产物协同。
-2. **第二阶段（P1 统一交互待办与运行取消）**：交付 **CAP-04（Agent 取消）** 与 **CAP-06（统一站内消息与交互式待办能力）**，同时满足 OA 审批待办卡片与 Workflow 异常干预卡片。
+1. **第一阶段（P0 核心闭环）**：交付 **CAP-01（Agent 目录）**、**CAP-02（Agent 执行与结果恢复）**、**CAP-03（Agent 上下文与产物传递）**、**CAP-04（离线用户委托）**，打通 Workflow 自动编排与多独立 Agent 产物协同。
+2. **第二阶段（P1 统一交互待办与运行取消）**：交付 **CAP-05（Agent 取消）** 与 **CAP-06（统一站内消息与交互式待办能力）**，同时满足 OA 审批待办卡片与 Workflow 异常干预卡片。
 3. **第三阶段（P2 事件生态）**：交付 **CAP-07（统一事件中心）**，打通主平台与 OA / ERP / CRM / Workflow 的跨 APP 事件联动。
