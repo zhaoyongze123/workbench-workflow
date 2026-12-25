@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
@@ -50,7 +50,9 @@ import { Spinner } from '@/components/ui/spinner'
 import {
   AnimatedNumber,
   AnimatedSegmentedControl,
+  MorphActionButton,
   MotionSpotlightCard,
+  type MorphActionState,
 } from '@/components/motion'
 import { Main } from '@/components/layout/main'
 import { StatusIndicator } from '@/components/status-indicator'
@@ -95,6 +97,13 @@ export function Dashboard() {
   const [createOpen, setCreateOpen] = useState(false)
   const [timeRange, setTimeRange] = useState<TimeRange>('14d')
   const [rerunningId, setRerunningId] = useState<string | null>(null)
+  const [refreshSuccess, setRefreshSuccess] = useState(false)
+
+  useEffect(() => {
+    if (!refreshSuccess) return
+    const timer = window.setTimeout(() => setRefreshSuccess(false), 1200)
+    return () => window.clearTimeout(timer)
+  }, [refreshSuccess])
 
   const summary = dashboardQuery.data
   const failedRuns = summary?.runs.failed ?? 0
@@ -121,9 +130,19 @@ export function Dashboard() {
   const isInitialLoading = dashboardQuery.isLoading && !summary
   const isRefreshing = dashboardQuery.isFetching || workflowsQuery.isFetching
 
-  const handleRefresh = () => {
-    void Promise.all([dashboardQuery.refetch(), workflowsQuery.refetch()])
+  const handleRefresh = async () => {
+    const [d, w] = await Promise.all([
+      dashboardQuery.refetch(),
+      workflowsQuery.refetch(),
+    ])
+    if (!d.isError && !w.isError) setRefreshSuccess(true)
   }
+
+  const refreshButtonState: MorphActionState = isRefreshing
+    ? 'loading'
+    : refreshSuccess
+      ? 'success'
+      : 'idle'
 
   const handleQuickRerun = async (runId: string) => {
     setRerunningId(runId)
@@ -146,19 +165,14 @@ export function Dashboard() {
       <div className='mb-6 flex flex-wrap items-center justify-between gap-3'>
         <h1 className='text-xl font-semibold tracking-tight'>概览</h1>
         <div className='flex items-center gap-2'>
-          <Button
-            disabled={isRefreshing}
-            onClick={handleRefresh}
-            size='sm'
-            variant='outline'
-          >
-            {isRefreshing ? (
-              <Spinner data-icon='inline-start' />
-            ) : (
-              <RefreshCw data-icon='inline-start' />
-            )}
-            刷新
-          </Button>
+          <MorphActionButton
+            idleIcon={<RefreshCw className='size-3.5' />}
+            idleLabel='刷新'
+            loadingLabel='刷新中'
+            onClick={() => void handleRefresh()}
+            state={refreshButtonState}
+            successLabel='已刷新'
+          />
           <Button onClick={() => setCreateOpen(true)} size='sm'>
             <Plus data-icon='inline-start' />
             新建工作流

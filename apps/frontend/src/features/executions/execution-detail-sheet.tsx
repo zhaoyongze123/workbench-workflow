@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react'
 import { Link } from '@tanstack/react-router'
+import { motion } from 'motion/react'
 import {
   ChevronDown,
   ExternalLink,
@@ -8,7 +9,7 @@ import {
   UserCheck,
   XCircle,
 } from 'lucide-react'
-import { AnimatedCopyButton } from '@/components/motion'
+import { AnimatedCopyButton, SPRING_SNAPPY } from '@/components/motion'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -108,7 +109,7 @@ export function ExecutionDetailSheet({
   return (
     <Sheet onOpenChange={onOpenChange} open={open}>
       <SheetContent
-        className='flex h-full w-full max-w-[calc(100vw-1rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl'
+        className='flex h-full w-full max-w-[calc(100vw-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl lg:max-w-2xl'
         side='right'
       >
         <div className='shrink-0 border-b bg-background px-5 pt-4 pb-3 pr-12'>
@@ -273,14 +274,35 @@ export function ExecutionDetailSheet({
               value={detailTab}
             >
               <TabsList>
-                <TabsTrigger value='overview'>概览与拓扑</TabsTrigger>
-                <TabsTrigger className='tabular-nums' value='tasks'>
-                  步骤 ({detail.tasks.length})
-                </TabsTrigger>
-                <TabsTrigger className='tabular-nums' value='events'>
-                  事件
-                  {eventsLoaded ? ` (${events.length})` : ''}
-                </TabsTrigger>
+                {(
+                  [
+                    { value: 'overview', label: '概览与拓扑' },
+                    {
+                      value: 'tasks',
+                      label: `步骤 (${detail.tasks.length})`,
+                    },
+                    {
+                      value: 'events',
+                      label: `事件${eventsLoaded ? ` (${events.length})` : ''}`,
+                    },
+                  ] as const
+                ).map((tabItem) => (
+                  <TabsTrigger
+                    className='relative tabular-nums'
+                    key={tabItem.value}
+                    value={tabItem.value}
+                  >
+                    {detailTab === tabItem.value && (
+                      <motion.span
+                        aria-hidden='true'
+                        className='absolute inset-0 rounded-md bg-background shadow-xs'
+                        layoutId='execution-detail-tab'
+                        transition={SPRING_SNAPPY}
+                      />
+                    )}
+                    <span className='relative z-10'>{tabItem.label}</span>
+                  </TabsTrigger>
+                ))}
               </TabsList>
 
               <TabsContent className='mt-4' value='overview'>

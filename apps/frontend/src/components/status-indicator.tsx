@@ -1,10 +1,10 @@
 import {
   CheckCircle2,
   Clock,
-  Loader2,
   PauseCircle,
   XCircle,
 } from 'lucide-react'
+import { motion } from 'motion/react'
 import { cn } from '@/lib/utils'
 import { runStatusLabel, taskStatusLabel } from '@/features/operations/run-status'
 
@@ -70,7 +70,19 @@ export function StatusIndicator({
     >
       {tone === 'success' && <CheckCircle2 className='size-3.5 shrink-0' />}
       {tone === 'running' && (
-        <Loader2 className='size-3.5 shrink-0 animate-spin' />
+        <span className='relative flex size-3.5 shrink-0 items-center justify-center'>
+          <motion.span
+            animate={{ scale: [1, 2.2], opacity: [0.65, 0] }}
+            aria-hidden='true'
+            className='absolute size-2 rounded-full bg-blue-500'
+            transition={{
+              duration: 1.6,
+              ease: 'easeOut',
+              repeat: Infinity,
+            }}
+          />
+          <span className='relative size-2 rounded-full bg-blue-600 dark:bg-blue-400' />
+        </span>
       )}
       {tone === 'warning' &&
         (status === 'PAUSED' ? (

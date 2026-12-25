@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
+import { AnimatePresence, motion } from 'motion/react'
 import {
   flexRender,
   getCoreRowModel,
@@ -102,6 +103,11 @@ import {
   DataTablePagination,
   DataTableViewOptions,
 } from '@/components/data-table'
+import {
+  EASE_SMOOTH,
+  MorphActionButton,
+  type MorphActionState,
+} from '@/components/motion'
 import { Main } from '@/components/layout/main'
 import { RichResultView } from '@/components/rich-result-view'
 import { StatusIndicator } from '@/components/status-indicator'
@@ -276,6 +282,13 @@ export function ExecutionsPage({
   const [rowSelection, setRowSelection] = useState<Record<string, boolean>>({})
   const [bulkCancelOpen, setBulkCancelOpen] = useState(false)
   const [bulkActing, setBulkActing] = useState(false)
+  const [refreshSuccess, setRefreshSuccess] = useState(false)
+
+  useEffect(() => {
+    if (!refreshSuccess) return
+    const timer = window.setTimeout(() => setRefreshSuccess(false), 1200)
+    return () => window.clearTimeout(timer)
+  }, [refreshSuccess])
 
   const [detailTab, setDetailTab] = useState<DetailTab>('overview')
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null)
@@ -771,23 +784,29 @@ export function ExecutionsPage({
     ? detail.tasks.filter((task) => isPendingHumanTask(task))
     : []
 
+  const refreshButtonState: MorphActionState = runsQuery.isFetching
+    ? 'loading'
+    : refreshSuccess
+      ? 'success'
+      : 'idle'
+
+  const handleRefresh = async () => {
+    const res = await runsQuery.refetch()
+    if (!res.isError) setRefreshSuccess(true)
+  }
+
   return (
     <Main>
       <div className='mb-6 flex flex-wrap items-center justify-between gap-3'>
         <h1 className='text-xl font-semibold tracking-tight'>执行中心</h1>
-        <Button
-          disabled={runsQuery.isFetching}
-          onClick={() => void runsQuery.refetch()}
-          size='sm'
-          variant='outline'
-        >
-          {runsQuery.isFetching ? (
-            <Spinner data-icon='inline-start' />
-          ) : (
-            <RefreshCw data-icon='inline-start' />
-          )}
-          刷新
-        </Button>
+        <MorphActionButton
+          idleIcon={<RefreshCw className='size-3.5' />}
+          idleLabel='刷新'
+          loadingLabel='刷新中'
+          onClick={() => void handleRefresh()}
+          state={refreshButtonState}
+          successLabel='已刷新'
+        />
       </div>
 
       {/* 单行高密度 DataTable Toolbar */}
@@ -831,17 +850,26 @@ export function ExecutionsPage({
             />
             <span>仅看正式运行</span>
           </label>
-          {hasFilters && (
-            <Button
-              className='h-8 px-2.5'
-              onClick={clearFilters}
-              size='sm'
-              variant='ghost'
-            >
-              重置
-              <Cross2Icon className='ms-1.5 size-3.5' />
-            </Button>
-          )}
+          <AnimatePresence initial={false}>
+            {hasFilters && (
+              <motion.div
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.92 }}
+                initial={{ opacity: 0, scale: 0.92 }}
+                transition={{ duration: 0.14 }}
+              >
+                <Button
+                  className='h-8 px-2.5'
+                  onClick={clearFilters}
+                  size='sm'
+                  variant='ghost'
+                >
+                  重置
+                  <Cross2Icon className='ms-1.5 size-3.5' />
+                </Button>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
         <DataTableViewOptions table={table} />
       </div>
@@ -920,13 +948,21 @@ export function ExecutionsPage({
                 ))}
               </TableHeader>
               <TableBody>
-                {table.getRowModel().rows.map((row) => (
-                  <TableRow
-                    className='cursor-pointer'
+                {table.getRowModel().rows.map((row, rowIndex) => (
+                  <motion.tr
+                    animate={{ opacity: 1, y: 0 }}
+                    className='cursor-pointer border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted'
+                    data-slot='table-row'
                     data-state={row.getIsSelected() && 'selected'}
                     data-testid='run-row'
+                    initial={{ opacity: 0, y: 4 }}
                     key={row.id}
                     onClick={() => openDetail(row.original.runId)}
+                    transition={{
+                      duration: 0.16,
+                      delay: Math.min(rowIndex * 0.018, 0.12),
+                      ease: EASE_SMOOTH,
+                    }}
                   >
                     {row.getVisibleCells().map((cell) => (
                       <TableCell key={cell.id}>
@@ -936,7 +972,7 @@ export function ExecutionsPage({
                         )}
                       </TableCell>
                     ))}
-                  </TableRow>
+                  </motion.tr>
                 ))}
               </TableBody>
             </Table>

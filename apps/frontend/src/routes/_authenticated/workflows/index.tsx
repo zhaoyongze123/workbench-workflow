@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
@@ -107,6 +107,7 @@ import {
 import {
   AnimatedSegmentedControl,
   EASE_SMOOTH,
+  MorphActionButton,
   MotionSpotlightCard,
 } from '@/components/motion'
 import { Main } from '@/components/layout/main'
@@ -171,6 +172,13 @@ function WorkflowsListPage() {
   })
   const [cardPage, setCardPage] = useState(1)
   const [sorting, setSorting] = useState<SortingState>([])
+  const [refreshSuccess, setRefreshSuccess] = useState(false)
+
+  useEffect(() => {
+    if (!refreshSuccess) return
+    const timer = window.setTimeout(() => setRefreshSuccess(false), 1200)
+    return () => window.clearTimeout(timer)
+  }, [refreshSuccess])
 
   const [createOpen, setCreateOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
@@ -565,19 +573,24 @@ function WorkflowsListPage() {
       <div className='mb-6 flex flex-wrap items-center justify-between gap-3'>
         <h1 className='text-xl font-semibold tracking-tight'>流程中心</h1>
         <div className='flex items-center gap-2'>
-          <Button
-            disabled={workflowsQuery.isFetching}
-            onClick={() => void workflowsQuery.refetch()}
-            size='sm'
-            variant='outline'
-          >
-            {workflowsQuery.isFetching ? (
-              <Spinner data-icon='inline-start' />
-            ) : (
-              <RefreshCw data-icon='inline-start' />
-            )}
-            刷新
-          </Button>
+          <MorphActionButton
+            idleIcon={<RefreshCw className='size-3.5' />}
+            idleLabel='刷新'
+            loadingLabel='刷新中'
+            onClick={() =>
+              void workflowsQuery.refetch().then((res) => {
+                if (!res.isError) setRefreshSuccess(true)
+              })
+            }
+            state={
+              workflowsQuery.isFetching
+                ? 'loading'
+                : refreshSuccess
+                  ? 'success'
+                  : 'idle'
+            }
+            successLabel='已刷新'
+          />
           <Button
             data-testid='import-workflow-button'
             onClick={() => setImportOpen(true)}
