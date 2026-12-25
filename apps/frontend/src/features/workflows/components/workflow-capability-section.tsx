@@ -18,9 +18,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { InfoTooltip } from '@/components/info-tooltip'
 import {
   Field,
-  FieldDescription,
   FieldError,
   FieldLabel,
 } from '@/components/ui/field'
@@ -262,12 +262,10 @@ export function WorkflowCapabilitySection({
       className='flex flex-col gap-3'
       data-testid='workflow-capability-section'
     >
-      <div className='flex items-start justify-between gap-3'>
-        <div className='min-w-0'>
-          <div className='text-xs font-medium'>开放调用</div>
-          <p className='mt-0.5 text-[11px] text-muted-foreground'>
-            允许授权的外部应用调用此工作流
-          </p>
+      <div className='flex items-center justify-between gap-3'>
+        <div className='flex items-center gap-1'>
+          <span className='text-xs font-medium'>开放调用</span>
+          <InfoTooltip content='允许授权的外部应用调用此工作流' />
         </div>
         <Switch
           aria-label='开放调用'
@@ -288,9 +286,14 @@ export function WorkflowCapabilitySection({
           onSubmit={(event) => void handleCreateCapability(event)}
         >
           <Field className='gap-1.5'>
-            <FieldLabel className='text-xs' htmlFor='capability-key-input'>
-              能力标识
-            </FieldLabel>
+            <div className='flex items-center gap-1'>
+              <FieldLabel className='text-xs' htmlFor='capability-key-input'>
+                能力标识
+              </FieldLabel>
+              <InfoTooltip
+                content={`绑定当前已发布版本 v${publishedVersion}，外部应用通过该标识调用`}
+              />
+            </div>
             <Input
               className='h-8 font-mono text-xs'
               data-testid='capability-key-input'
@@ -303,9 +306,6 @@ export function WorkflowCapabilitySection({
               placeholder='例如 daily-report'
               value={keyInput}
             />
-            <FieldDescription className='text-[11px]'>
-              绑定当前已发布版本 v{publishedVersion}，外部应用通过该标识调用
-            </FieldDescription>
             {keyError && <FieldError>{keyError}</FieldError>}
           </Field>
           <div className='flex items-center justify-end gap-2'>

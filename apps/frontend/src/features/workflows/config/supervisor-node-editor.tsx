@@ -1,6 +1,7 @@
 import { AlertCircle, Check, ChevronsUpDown, X } from 'lucide-react'
 import { useState } from 'react'
 import type { BusinessNodeConfig } from '@workbench-workflow/contracts'
+import { InfoTooltip } from '@/components/info-tooltip'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,7 +14,6 @@ import {
 } from '@/components/ui/command'
 import {
   Field,
-  FieldDescription,
   FieldGroup,
   FieldLabel,
 } from '@/components/ui/field'
@@ -182,9 +182,12 @@ export function SupervisorNodeEditor({
       </Field>
 
       <Field className='gap-1.5'>
-        <FieldLabel className='text-xs' htmlFor='supervisor-max-steps'>
-          最大协作步数
-        </FieldLabel>
+        <div className='flex items-center gap-1'>
+          <FieldLabel className='text-xs' htmlFor='supervisor-max-steps'>
+            最大协作步数
+          </FieldLabel>
+          <InfoTooltip content='达到上限后自动收敛并输出当前结果。' />
+        </div>
         <Input
           className='h-8 tabular-nums'
           id='supervisor-max-steps'
@@ -202,9 +205,6 @@ export function SupervisorNodeEditor({
           type='number'
           value={config.maxSteps}
         />
-        <FieldDescription className='text-[11px]'>
-          达到上限后自动收敛并输出当前结果。
-        </FieldDescription>
       </Field>
 
       <div className='flex flex-col gap-1.5'>

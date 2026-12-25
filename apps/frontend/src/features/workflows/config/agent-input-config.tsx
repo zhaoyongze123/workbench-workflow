@@ -1,4 +1,5 @@
 import type { JsonValue } from '@workbench-workflow/contracts'
+import { InfoTooltip } from '@/components/info-tooltip'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
@@ -48,17 +49,15 @@ export function AgentInputConfigSection({
         </span>
       </div>
 
-      <div className='flex items-start justify-between gap-3'>
-        <div className='flex flex-col gap-0.5'>
+      <div className='flex items-center justify-between gap-3'>
+        <div className='flex items-center gap-1'>
           <Label
             className='text-xs font-medium'
             htmlFor='agent-inherit-upstream'
           >
             自动接收上游成果
           </Label>
-          <span className='text-[11px] text-muted-foreground'>
-            接收直接上游节点的任务结论及共享产物。
-          </span>
+          <InfoTooltip content='接收直接上游节点的任务结论及共享产物。' />
         </div>
         <Switch
           checked={inheritUpstream}

@@ -162,8 +162,8 @@ export function EndOutputsEditor({
       </div>
 
       {outputs.length === 0 ? (
-        <p className='text-xs text-muted-foreground'>
-          尚未设置输出字段；点击“从上游引入”可快速将上游结果暴露为流程最终产物。
+        <p className='rounded-md border border-dashed px-2.5 py-2 text-xs text-muted-foreground'>
+          暂无输出字段
         </p>
       ) : (
         <div className='flex flex-col gap-2'>

@@ -48,7 +48,8 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { InfoTooltip } from '@/components/info-tooltip'
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
@@ -343,7 +344,16 @@ function AgentPrimaryEditor({
           </AccordionTrigger>
           <AccordionContent className='flex flex-col gap-4 pt-1'>
             <Field className='gap-1.5'>
-              <FieldLabel className='text-xs'>会话策略</FieldLabel>
+              <div className='flex items-center gap-1'>
+                <FieldLabel className='text-xs'>会话策略</FieldLabel>
+                <InfoTooltip
+                  content={
+                    sessionMode === 'run'
+                      ? '与同一工作流内的前序步骤共享对话上下文。'
+                      : '每次执行使用独立上下文，互不干扰。'
+                  }
+                />
+              </div>
               <ToggleGroup
                 className='grid w-full grid-cols-2'
                 onValueChange={(value) => {
@@ -363,11 +373,6 @@ function AgentPrimaryEditor({
                   复用流程会话
                 </ToggleGroupItem>
               </ToggleGroup>
-              <FieldDescription className='text-[11px]'>
-                {sessionMode === 'run'
-                  ? '与同一工作流内的前序步骤共享对话上下文。'
-                  : '每次执行使用独立上下文，互不干扰。'}
-              </FieldDescription>
             </Field>
 
             <div className='grid grid-cols-2 gap-2.5'>

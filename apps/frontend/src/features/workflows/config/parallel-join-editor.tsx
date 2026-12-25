@@ -37,6 +37,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
+import { InfoTooltip } from '@/components/info-tooltip'
 import {
   Select,
   SelectContent,
@@ -44,12 +45,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { SchemaBuilder } from '../components/schema-builder'
 import {
@@ -336,18 +331,7 @@ export function JoinNodeEditor({
           <Lock className='size-3.5 shrink-0 text-muted-foreground' />
           <span className='font-medium'>等待全部并行分支完成</span>
         </div>
-        <TooltipProvider delayDuration={180}>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span className='cursor-help text-[11px] text-muted-foreground underline decoration-dotted'>
-                固定策略
-              </span>
-            </TooltipTrigger>
-            <TooltipContent className='max-w-60 text-xs'>
-              等待全部并行分支完成后汇总各分支产出，确保下游引用的数据完整一致。
-            </TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
+        <InfoTooltip content='等待全部并行分支完成后汇总各分支产出，确保下游引用的数据完整一致。' />
       </div>
 
       <div className='flex flex-col gap-1.5'>
@@ -398,14 +382,12 @@ export function JoinNodeEditor({
         data-testid='join-output-mappings-section'
       >
         <div className='flex items-center justify-between gap-2'>
-          <div className='flex flex-col gap-0.5'>
+          <div className='flex items-center gap-1'>
             <span className='text-xs font-medium'>
               汇聚输出映射
               {outputMappings.length > 0 ? `（${outputMappings.length}）` : ''}
             </span>
-            <span className='text-[11px] text-muted-foreground'>
-              将各并行分支结果统一打包输出，下游步骤可直接通过 @ 引用。
-            </span>
+            <InfoTooltip content='将各并行分支结果统一打包输出，下游步骤可直接通过 @ 引用。' />
           </div>
           <Button
             className='h-7 shrink-0 px-2 text-xs'
@@ -422,7 +404,7 @@ export function JoinNodeEditor({
 
         {outputMappings.length === 0 ? (
           <p className='rounded-md border border-dashed px-2.5 py-2 text-xs text-muted-foreground'>
-            尚未映射分支输出。点击“添加汇聚输出”选择各并行分支的产物字段，避免下游无法引用分支结果。
+            暂无汇聚输出
           </p>
         ) : (
           <div className='flex flex-col gap-2'>

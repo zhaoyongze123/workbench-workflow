@@ -15,6 +15,7 @@ import {
   AccordionTrigger,
 } from '@/components/ui/accordion'
 import { Badge } from '@/components/ui/badge'
+import { InfoTooltip } from '@/components/info-tooltip'
 import { Button } from '@/components/ui/button'
 import {
   Command,
@@ -26,7 +27,6 @@ import {
 } from '@/components/ui/command'
 import {
   Field,
-  FieldDescription,
   FieldGroup,
   FieldLabel,
 } from '@/components/ui/field'
@@ -410,9 +410,6 @@ export function LoopNodeEditor({
               valueToken={config.collection ?? ''}
               variables={upstreamVariables}
             />
-            <FieldDescription className='text-[11px]'>
-              循环体内部可通过 @ 直接引用「当前项」与「当前序号」。
-            </FieldDescription>
           </Field>
         ) : (
           <Field className='gap-1.5' data-testid='loop-exit-condition-section'>
@@ -455,7 +452,7 @@ export function LoopNodeEditor({
               </div>
             ) : (
               <p className='rounded-md border border-dashed px-2.5 py-2 text-xs text-muted-foreground'>
-                尚未设置退出条件。例如选择「合规审核 · 是否通过 等于 true」，审核通过后自动退出循环进入下游步骤。
+                暂无退出条件
               </p>
             )}
           </Field>
@@ -487,7 +484,16 @@ export function LoopNodeEditor({
 
           {config.mode === 'condition' && (
             <Field className='gap-1.5'>
-              <FieldLabel className='text-xs'>达到上限仍未通过时</FieldLabel>
+              <div className='flex items-center gap-1'>
+                <FieldLabel className='text-xs'>达到上限仍未通过时</FieldLabel>
+                <InfoTooltip
+                  content={
+                    onMaxExceeded === 'fail'
+                      ? '安全默认：达到最大轮次仍未满足退出条件时，直接终止流程并标记失败，避免未通过审核的结果进入下游审批。'
+                      : '已设为放行：达到最大轮次后将携带最后一轮结果继续执行后续步骤。'
+                  }
+                />
+              </div>
               <Select
                 onValueChange={(value) => {
                   if (value === 'fail' || value === 'continue') {
@@ -514,13 +520,6 @@ export function LoopNodeEditor({
             </Field>
           )}
         </div>
-        {config.mode === 'condition' && (
-          <p className='-mt-2.5 text-[11px] leading-relaxed text-muted-foreground'>
-            {onMaxExceeded === 'fail'
-              ? '安全默认：达到最大轮次仍未满足退出条件时，直接终止流程并标记失败，避免未通过审核的结果进入下游审批。'
-              : '已设为放行：达到最大轮次后将携带最后一轮结果继续执行后续步骤。'}
-          </p>
-        )}
       </FieldGroup>
 
       {/* 循环体步骤摘要与快速添加 */}
@@ -568,14 +567,12 @@ export function LoopNodeEditor({
         data-testid='loop-variables-section'
       >
         <div className='flex items-center justify-between gap-2'>
-          <div className='flex flex-col gap-0.5'>
+          <div className='flex items-center gap-1'>
             <span className='text-xs font-medium'>
               跨轮传递变量
               {loopVars.length > 0 ? `（${loopVars.length}）` : ''}
             </span>
-            <span className='text-[11px] text-muted-foreground'>
-              每轮结束后自动更新，供下一轮 Agent 引用（如上轮结果、审核意见）。
-            </span>
+            <InfoTooltip content='每轮结束后自动更新，供下一轮 Agent 引用（如上轮结果、审核意见）。' />
           </div>
           <Button
             className='h-7 shrink-0 px-2 text-xs'
@@ -592,7 +589,7 @@ export function LoopNodeEditor({
 
         {loopVars.length === 0 ? (
           <p className='rounded-md border border-dashed px-2.5 py-2 text-xs text-muted-foreground'>
-            尚未配置跨轮变量。如需把上一轮计算结果与审核意见传给下一轮，点击右上角添加。
+            暂无跨轮变量
           </p>
         ) : (
           <div className='flex flex-col gap-2.5'>
@@ -741,14 +738,12 @@ export function LoopNodeEditor({
         data-testid='loop-output-mappings-section'
       >
         <div className='flex items-center justify-between gap-2'>
-          <div className='flex flex-col gap-0.5'>
+          <div className='flex items-center gap-1'>
             <span className='text-xs font-medium'>
               循环输出映射
               {outputMappings.length > 0 ? `（${outputMappings.length}）` : ''}
             </span>
-            <span className='text-[11px] text-muted-foreground'>
-              退出循环时，将最后一轮有效结果输出给下游节点引用。
-            </span>
+            <InfoTooltip content='退出循环时，将最后一轮有效结果输出给下游节点引用。' />
           </div>
           <Button
             className='h-7 shrink-0 px-2 text-xs'
@@ -765,7 +760,7 @@ export function LoopNodeEditor({
 
         {outputMappings.length === 0 ? (
           <p className='rounded-md border border-dashed px-2.5 py-2 text-xs text-muted-foreground'>
-            尚未映射循环输出。添加后，下游节点可直接通过 @ 引用最终通过审核的业务结果。
+            暂无循环输出
           </p>
         ) : (
           <div className='flex flex-col gap-2'>
