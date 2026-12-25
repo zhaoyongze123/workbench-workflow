@@ -73,6 +73,42 @@ const saveDraftSchema = z
   })
   .strict();
 
+export const SEMVER_PATTERN = /^\d+\.\d+\.\d+$/;
+
+export function formatSemverLabel(
+  version: number,
+  versionLabel?: string | null,
+): string {
+  const trimmed = versionLabel?.trim();
+  if (trimmed && SEMVER_PATTERN.test(trimmed)) return trimmed;
+  return `1.0.${Math.max(0, version - 1)}`;
+}
+
+export function bumpSemver(
+  baseLabel: string | null | undefined,
+  bump: 'patch' | 'minor' | 'major' = 'patch',
+): string {
+  if (!baseLabel || !SEMVER_PATTERN.test(baseLabel.trim())) {
+    return '1.0.0';
+  }
+  const [major, minor, patch] = baseLabel.trim().split('.').map(Number);
+  if (bump === 'major') return `${major + 1}.0.0`;
+  if (bump === 'minor') return `${major}.${minor + 1}.0`;
+  return `${major}.${minor}.${patch + 1}`;
+}
+
+const publishOptionsSchema = z
+  .object({
+    versionLabel: z
+      .string()
+      .trim()
+      .regex(SEMVER_PATTERN, '发布版本号必须为 3 位数字格式（如 1.0.0）')
+      .optional(),
+    bump: z.enum(['patch', 'minor', 'major']).optional(),
+    releaseNotes: z.string().trim().max(500).optional(),
+  })
+  .strict();
+
 export interface WorkflowDraftView {
   id: string;
   name: string;
@@ -80,6 +116,8 @@ export interface WorkflowDraftView {
   business: WorkbenchBusinessConfig;
   draftRevision: number;
   publishedVersion: number | null;
+  publishedVersionLabel: string | null;
+  hasUnpublishedChanges: boolean;
   publishedDefinition: ConductorWorkflowDef | null;
   enabled: boolean;
   concurrencyPolicy: WorkflowConcurrencyPolicy;
@@ -100,12 +138,15 @@ const updateSettingsSchema = z
 
 export interface PublishResult {
   version: number;
+  versionLabel: string;
   workflowDef: ConductorWorkflowDef;
   taskDef: ConductorTaskDef;
 }
 
 export interface WorkflowVersionView {
   version: number;
+  versionLabel: string;
+  releaseNotes: string | null;
   workflowDef: ConductorWorkflowDef;
   createdAt: Date;
   isCurrent: boolean;
@@ -146,6 +187,8 @@ export class WorkflowsService {
       name: string;
       draftRevision: number;
       publishedVersion: number | null;
+      publishedVersionLabel: string | null;
+      hasUnpublishedChanges: boolean;
       enabled: boolean;
       concurrencyPolicy: WorkflowConcurrencyPolicy;
       updatedAt: Date;
@@ -157,17 +200,34 @@ export class WorkflowsService {
         name: workflows.name,
         draftRevision: workflows.draftRevision,
         publishedVersion: workflows.publishedVersion,
+        publishedVersionLabel: workflows.publishedVersionLabel,
+        publishedDraftRevision: workflows.publishedDraftRevision,
         enabled: workflows.enabled,
         concurrencyPolicy: workflows.concurrencyPolicy,
         updatedAt: workflows.updatedAt,
       })
       .from(workflows);
-    if (currentUser) {
-      return baseQuery
-        .where(eq(workflows.ownerUserId, currentUser.userId))
-        .orderBy(desc(workflows.updatedAt));
-    }
-    return baseQuery.orderBy(desc(workflows.updatedAt));
+    const rows = currentUser
+      ? await baseQuery
+          .where(eq(workflows.ownerUserId, currentUser.userId))
+          .orderBy(desc(workflows.updatedAt))
+      : await baseQuery.orderBy(desc(workflows.updatedAt));
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      draftRevision: row.draftRevision,
+      publishedVersion: row.publishedVersion,
+      publishedVersionLabel:
+        row.publishedVersion !== null
+          ? formatSemverLabel(row.publishedVersion, row.publishedVersionLabel)
+          : null,
+      hasUnpublishedChanges:
+        row.publishedVersion !== null &&
+        row.draftRevision > (row.publishedDraftRevision ?? 0),
+      enabled: row.enabled,
+      concurrencyPolicy: row.concurrencyPolicy,
+      updatedAt: row.updatedAt,
+    }));
   }
 
   async create(
@@ -423,15 +483,67 @@ export class WorkflowsService {
   async publish(
     workflowId: string,
     currentUser?: WorkbenchUserIdentity,
+    body?: unknown,
   ): Promise<PublishResult> {
     const row = await this.requireRow(workflowId, currentUser);
+    const hasOptions =
+      body !== undefined &&
+      body !== null &&
+      typeof body === 'object' &&
+      Object.keys(body as Record<string, unknown>).length > 0;
+    const parsedOptions = hasOptions
+      ? publishOptionsSchema.safeParse(body)
+      : { success: true as const, data: {} };
+    if (!parsedOptions.success) {
+      throw new BadRequestException({
+        code: 'INVALID_PUBLISH_OPTIONS',
+        message:
+          parsedOptions.error.issues[0]?.message ?? '发布参数格式不合法',
+      });
+    }
+
     // 回滚后 publishedVersion 可能低于历史最大版本，发布版本号必须取历史最大值 +1，避免覆盖 Conductor 已有版本
-    const [maxRow] = await this.db
-      .select({ version: max(workflowVersions.version) })
+    const existingVersions = await this.db
+      .select({
+        version: workflowVersions.version,
+        versionLabel: workflowVersions.versionLabel,
+      })
       .from(workflowVersions)
-      .where(eq(workflowVersions.workflowId, row.id));
-    const version =
-      Math.max(maxRow?.version ?? 0, row.publishedVersion ?? 0) + 1;
+      .where(eq(workflowVersions.workflowId, row.id))
+      .orderBy(desc(workflowVersions.version));
+
+    const maxNumericVersion = existingVersions.reduce(
+      (acc, item) => Math.max(acc, item.version),
+      row.publishedVersion ?? 0,
+    );
+    const version = maxNumericVersion + 1;
+
+    const latestLabel =
+      existingVersions.length > 0
+        ? formatSemverLabel(
+            existingVersions[0].version,
+            existingVersions[0].versionLabel,
+          )
+        : row.publishedVersion !== null
+          ? formatSemverLabel(row.publishedVersion, row.publishedVersionLabel)
+          : null;
+
+    const versionLabel =
+      parsedOptions.data.versionLabel ??
+      bumpSemver(latestLabel, parsedOptions.data.bump ?? 'patch');
+
+    const usedLabels = new Set(
+      existingVersions.map((item) =>
+        formatSemverLabel(item.version, item.versionLabel),
+      ),
+    );
+    if (usedLabels.has(versionLabel)) {
+      throw new BadRequestException({
+        code: 'VERSION_LABEL_CONFLICT',
+        message: `版本号 v${versionLabel} 已存在，请使用更高的 3 位版本号`,
+      });
+    }
+    const releaseNotes = parsedOptions.data.releaseNotes || null;
 
     let compiled: ReturnType<typeof compileWorkflowDraft>;
     try {
@@ -489,12 +601,16 @@ export class WorkflowsService {
         .values({
           workflowId: row.id,
           version,
+          versionLabel,
+          releaseNotes,
           definition: compiled.workflowDef,
           snapshot,
         })
         .onConflictDoUpdate({
           target: [workflowVersions.workflowId, workflowVersions.version],
           set: {
+            versionLabel,
+            releaseNotes,
             definition: compiled.workflowDef,
             snapshot,
             createdAt: new Date(),
@@ -504,6 +620,8 @@ export class WorkflowsService {
         .update(workflows)
         .set({
           publishedVersion: version,
+          publishedVersionLabel: versionLabel,
+          publishedDraftRevision: row.draftRevision,
           publishedDefinition: compiled.workflowDef,
           publishedSnapshot: snapshot,
           updatedAt: new Date(),
@@ -511,7 +629,7 @@ export class WorkflowsService {
         .where(eq(workflows.id, row.id));
     });
 
-    return { version, ...compiled };
+    return { version, versionLabel, ...compiled };
   }
 
   /** 发布版本历史列表（含当前生效版本的标记） */
@@ -523,6 +641,8 @@ export class WorkflowsService {
     const rows = await this.db
       .select({
         version: workflowVersions.version,
+        versionLabel: workflowVersions.versionLabel,
+        releaseNotes: workflowVersions.releaseNotes,
         definition: workflowVersions.definition,
         createdAt: workflowVersions.createdAt,
       })
@@ -531,6 +651,8 @@ export class WorkflowsService {
       .orderBy(desc(workflowVersions.version));
     const result: WorkflowVersionView[] = rows.map((item) => ({
       version: item.version,
+      versionLabel: formatSemverLabel(item.version, item.versionLabel),
+      releaseNotes: item.releaseNotes ?? null,
       workflowDef: item.definition,
       createdAt: item.createdAt,
       isCurrent: item.version === row.publishedVersion,
@@ -543,6 +665,11 @@ export class WorkflowsService {
     ) {
       result.unshift({
         version: row.publishedVersion,
+        versionLabel: formatSemverLabel(
+          row.publishedVersion,
+          row.publishedVersionLabel,
+        ),
+        releaseNotes: null,
         workflowDef: row.publishedDefinition,
         createdAt: row.updatedAt,
         isCurrent: true,
@@ -559,7 +686,11 @@ export class WorkflowsService {
     workflowId: string,
     versionParam: string,
     currentUser?: WorkbenchUserIdentity,
-  ): Promise<{ version: number; workflowDef: ConductorWorkflowDef }> {
+  ): Promise<{
+    version: number;
+    versionLabel: string;
+    workflowDef: ConductorWorkflowDef;
+  }> {
     const row = await this.requireRow(workflowId, currentUser);
     const versionResult = z.coerce.number().int().positive().safeParse(versionParam);
     if (!versionResult.success) {
@@ -608,17 +739,19 @@ export class WorkflowsService {
       throw error;
     }
 
+    const versionLabel = formatSemverLabel(version, target.versionLabel);
     await this.db
       .update(workflows)
       .set({
         publishedVersion: version,
+        publishedVersionLabel: versionLabel,
         publishedDefinition: target.definition,
         publishedSnapshot: target.snapshot,
         updatedAt: new Date(),
       })
       .where(eq(workflows.id, row.id));
 
-    return { version, workflowDef: target.definition };
+    return { version, versionLabel, workflowDef: target.definition };
   }
 
   /**
@@ -787,6 +920,13 @@ export class WorkflowsService {
       business: row.businessConfig,
       draftRevision: row.draftRevision,
       publishedVersion: row.publishedVersion,
+      publishedVersionLabel:
+        row.publishedVersion !== null
+          ? formatSemverLabel(row.publishedVersion, row.publishedVersionLabel)
+          : null,
+      hasUnpublishedChanges:
+        row.publishedVersion !== null &&
+        row.draftRevision > (row.publishedDraftRevision ?? 0),
       publishedDefinition: row.publishedDefinition,
       enabled: row.enabled,
       concurrencyPolicy: row.concurrencyPolicy,

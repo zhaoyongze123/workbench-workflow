@@ -8,7 +8,6 @@ import { computeDagreLayout } from './dagre-layout'
 export type WorkflowScenarioId =
   | 'daily-report'
   | 'parallel-research'
-  | 'content-approval'
   | 'ticket-triage'
   | 'quality-loop'
   | 'blank'
@@ -16,7 +15,6 @@ export type WorkflowScenarioId =
 export type WorkflowScenarioIconKey =
   | 'file-text'
   | 'git-fork'
-  | 'user-check'
   | 'git-branch'
   | 'repeat'
   | 'sparkles'
@@ -100,12 +98,14 @@ function buildDailyReportDraft() {
         kind: 'start',
         inputSchema: [
           {
+            label: '汇报主题',
             name: 'topic',
             type: 'string',
             required: true,
             description: '汇报主题',
           },
           {
+            label: '统计周期',
             name: 'period',
             type: 'string',
             required: false,
@@ -121,12 +121,14 @@ function buildDailyReportDraft() {
         inputs: {},
         outputSchema: [
           {
+            label: '归因结论',
             name: 'insights',
             type: 'string',
             required: true,
             description: '指标归因结论',
           },
           {
+            label: '风险提示',
             name: 'risks',
             type: 'string',
             required: false,
@@ -142,6 +144,7 @@ function buildDailyReportDraft() {
         inputs: {},
         outputSchema: [
           {
+            label: '汇报正文',
             name: 'markdown',
             type: 'string',
             required: true,
@@ -157,12 +160,14 @@ function buildDailyReportDraft() {
         inputs: {},
         outputSchema: [
           {
+            label: '审核终稿',
             name: 'finalReport',
             type: 'string',
             required: true,
             description: '审核后终稿',
           },
           {
+            label: '一句话摘要',
             name: 'summary',
             type: 'string',
             required: true,
@@ -173,8 +178,8 @@ function buildDailyReportDraft() {
       end: {
         kind: 'end',
         outputs: [
-          { name: 'report', value: '${review_report.output.finalReport}' },
-          { name: 'summary', value: '${review_report.output.summary}' },
+          { label: '最终汇报', name: 'report', value: '${review_report.output.finalReport}' },
+          { label: '核心摘要', name: 'summary', value: '${review_report.output.summary}' },
         ],
       },
     },
@@ -252,6 +257,7 @@ function buildParallelResearchDraft() {
         kind: 'start',
         inputSchema: [
           {
+            label: '调研课题',
             name: 'topic',
             type: 'string',
             required: true,
@@ -268,6 +274,7 @@ function buildParallelResearchDraft() {
         inputs: {},
         outputSchema: [
           {
+            label: '外部调研摘要',
             name: 'findings',
             type: 'string',
             required: true,
@@ -283,6 +290,7 @@ function buildParallelResearchDraft() {
         inputs: {},
         outputSchema: [
           {
+            label: '内部数据洞察',
             name: 'metrics',
             type: 'string',
             required: true,
@@ -316,6 +324,7 @@ function buildParallelResearchDraft() {
         inputs: {},
         outputSchema: [
           {
+            label: '决策简报',
             name: 'brief',
             type: 'string',
             required: true,
@@ -325,256 +334,8 @@ function buildParallelResearchDraft() {
       },
       end: {
         kind: 'end',
-        outputs: [{ name: 'brief', value: '${synthesize_brief.output.brief}' }],
-      },
-    },
-  }
-
-  return layoutDraft(canvas, business)
-}
-
-function buildContentApprovalDraft() {
-  const canvas: EditorCanvasDocument = {
-    nodes: [
-      { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 0 } },
-      {
-        id: 'draft_content',
-        kind: 'agent',
-        label: '内容起草',
-        position: { x: 300, y: 0 },
-      },
-      {
-        id: 'compliance_check',
-        kind: 'agent',
-        label: '合规初审',
-        position: { x: 600, y: 0 },
-      },
-      {
-        id: 'human_approval',
-        kind: 'human',
-        label: '人工终审',
-        position: { x: 900, y: 0 },
-      },
-      {
-        id: 'approval_gate',
-        kind: 'condition',
-        label: '审批分流',
-        position: { x: 1200, y: 0 },
-      },
-      {
-        id: 'publish_notify',
-        kind: 'agent',
-        label: '渠道分发',
-        position: { x: 1520, y: -90 },
-      },
-      {
-        id: 'revise_notify',
-        kind: 'agent',
-        label: '退回修改通知',
-        position: { x: 1520, y: 90 },
-      },
-      { id: 'end', kind: 'end', label: '结束', position: { x: 1840, y: 0 } },
-    ],
-    edges: [
-      { id: 'e_start_draft', source: 'start', target: 'draft_content' },
-      {
-        id: 'e_draft_check',
-        source: 'draft_content',
-        target: 'compliance_check',
-      },
-      {
-        id: 'e_check_human',
-        source: 'compliance_check',
-        target: 'human_approval',
-      },
-      {
-        id: 'e_human_gate',
-        source: 'human_approval',
-        target: 'approval_gate',
-      },
-      {
-        id: 'e_gate_publish',
-        source: 'approval_gate',
-        target: 'publish_notify',
-        sourceHandle: 'approved_branch',
-      },
-      {
-        id: 'e_gate_revise',
-        source: 'approval_gate',
-        target: 'revise_notify',
-        sourceHandle: 'rejected_branch',
-      },
-      { id: 'e_publish_end', source: 'publish_notify', target: 'end' },
-      { id: 'e_revise_end', source: 'revise_notify', target: 'end' },
-    ],
-  }
-
-  const business: WorkbenchBusinessConfig = {
-    nodes: {
-      start: {
-        kind: 'start',
-        inputSchema: [
-          {
-            name: 'topic',
-            type: 'string',
-            required: true,
-            description: '发布主题',
-          },
-          {
-            name: 'channel',
-            type: 'string',
-            required: false,
-            description: '目标发布渠道',
-          },
-        ],
-      },
-      draft_content: {
-        kind: 'agent',
-        agentCode: 'writer-agent',
-        instruction:
-          '面向渠道「${workflow.input.channel}」起草关于「${workflow.input.topic}」的正式对外文案。',
-        inputs: {},
-        outputSchema: [
-          {
-            name: 'draft',
-            type: 'string',
-            required: true,
-            description: '文案初稿',
-          },
-        ],
-      },
-      compliance_check: {
-        kind: 'agent',
-        agentCode: 'reviewer-agent',
-        instruction:
-          '核查以下文案的敏感表述、事实准确性与品牌规范，输出审校稿与核查结论：\n${draft_content.output.draft}',
-        inputs: {},
-        outputSchema: [
-          {
-            name: 'revisedDraft',
-            type: 'string',
-            required: true,
-            description: '审校稿',
-          },
-          {
-            name: 'notes',
-            type: 'string',
-            required: false,
-            description: '合规备注',
-          },
-        ],
-      },
-      human_approval: {
-        kind: 'human',
-        mode: 'approval',
-        title: '终审对外发布文案',
-        description:
-          '请核对审校稿并确认是否发布：\n${compliance_check.output.revisedDraft}\n合规备注：${compliance_check.output.notes}',
-        assigneeRoles: ['reviewer'],
-        assigneeUsers: [],
-        outputSchema: [
-          {
-            name: 'approved',
-            type: 'boolean',
-            required: true,
-            description: '是否批准发布',
-          },
-          {
-            name: 'comment',
-            type: 'string',
-            required: false,
-            description: '审批意见',
-          },
-        ],
-      },
-      approval_gate: {
-        kind: 'condition',
-        defaultBranchId: 'rejected_branch',
-        branches: [
-          {
-            id: 'approved_branch',
-            label: '审批通过',
-            rule: {
-              combinator: 'all',
-              conditions: [
-                {
-                  left: {
-                    kind: 'nodeOutput',
-                    nodeId: 'human_approval',
-                    path: ['approved'],
-                  },
-                  operator: 'eq',
-                  right: { kind: 'literal', value: true },
-                },
-              ],
-            },
-            outputMappings: [
-              {
-                name: 'receipt',
-                label: '处理回执',
-                type: 'string',
-                value: '${publish_notify.output.receipt}',
-              },
-            ],
-          },
-          {
-            id: 'rejected_branch',
-            label: '驳回修改',
-            rule: {
-              combinator: 'any',
-              conditions: [
-                {
-                  left: { kind: 'literal', value: '' },
-                  operator: 'isNotEmpty',
-                },
-              ],
-            },
-            outputMappings: [
-              {
-                name: 'receipt',
-                label: '处理回执',
-                type: 'string',
-                value: '${revise_notify.output.notice}',
-              },
-            ],
-          },
-        ],
-      },
-      publish_notify: {
-        kind: 'agent',
-        agentCode: 'notifier-agent',
-        instruction:
-          '审批已通过（意见：${human_approval.output.comment}），整理发布回执并生成渠道分发消息：\n${compliance_check.output.revisedDraft}',
-        inputs: {},
-        outputSchema: [
-          {
-            name: 'receipt',
-            type: 'string',
-            required: true,
-            description: '分发回执',
-          },
-        ],
-      },
-      revise_notify: {
-        kind: 'agent',
-        agentCode: 'notifier-agent',
-        instruction:
-          '对外文案未获批准，请整理退回修改通知发给起草人。\n驳回意见：${human_approval.output.comment}\n原文：${compliance_check.output.revisedDraft}',
-        inputs: {},
-        outputSchema: [
-          {
-            name: 'notice',
-            type: 'string',
-            required: true,
-            description: '退回修改通知',
-          },
-        ],
-      },
-      end: {
-        kind: 'end',
         outputs: [
-          { name: 'approved', value: '${human_approval.output.approved}' },
-          { name: 'receipt', value: '${approval_gate.output.receipt}' },
+          { label: '决策简报', name: 'brief', value: '${synthesize_brief.output.brief}' },
         ],
       },
     },
@@ -643,6 +404,7 @@ function buildTicketTriageDraft() {
         kind: 'start',
         inputSchema: [
           {
+            label: '工单内容摘要',
             name: 'topic',
             type: 'string',
             required: true,
@@ -658,12 +420,14 @@ function buildTicketTriageDraft() {
         inputs: {},
         outputSchema: [
           {
+            label: '严重级别',
             name: 'severity',
             type: 'string',
             required: true,
             description: '严重级别 (high/normal)',
           },
           {
+            label: '问题摘要',
             name: 'summary',
             type: 'string',
             required: true,
@@ -732,6 +496,7 @@ function buildTicketTriageDraft() {
         inputs: {},
         outputSchema: [
           {
+            label: '应急处置方案',
             name: 'actionPlan',
             type: 'string',
             required: true,
@@ -747,6 +512,7 @@ function buildTicketTriageDraft() {
         inputs: {},
         outputSchema: [
           {
+            label: '客户回复文案',
             name: 'reply',
             type: 'string',
             required: true,
@@ -757,8 +523,8 @@ function buildTicketTriageDraft() {
       end: {
         kind: 'end',
         outputs: [
-          { name: 'severity', value: '${classify_ticket.output.severity}' },
-          { name: 'response', value: '${route_severity.output.response}' },
+          { label: '严重级别', name: 'severity', value: '${classify_ticket.output.severity}' },
+          { label: '处置结果', name: 'response', value: '${route_severity.output.response}' },
         ],
       },
     },
@@ -825,30 +591,35 @@ function buildQualityLoopDraft() {
         kind: 'start',
         inputSchema: [
           {
+            label: '标准刊例价',
             name: 'basePrice',
             type: 'number',
             required: true,
             description: '标准刊例价（元）',
           },
           {
+            label: '项目成本价',
             name: 'costPrice',
             type: 'number',
             required: true,
             description: '项目成本价（元）',
           },
           {
+            label: '初始申请折扣',
             name: 'discount',
             type: 'number',
             required: true,
             description: '初始申请折扣（0~0.5，如 0.25）',
           },
           {
+            label: '最低合规毛利率',
             name: 'minMargin',
             type: 'number',
             required: true,
             description: '最低合规毛利率（如 0.25）',
           },
           {
+            label: '每轮收窄幅度',
             name: 'maxDiscountStep',
             type: 'number',
             required: false,
@@ -941,24 +712,28 @@ function buildQualityLoopDraft() {
         },
         outputSchema: [
           {
+            label: '本轮成交价',
             name: 'finalAmount',
             type: 'number',
             required: true,
             description: '本轮成交价',
           },
           {
+            label: '本轮毛利率',
             name: 'grossMargin',
             type: 'number',
             required: true,
             description: '本轮毛利率',
           },
           {
+            label: '本轮执行折扣',
             name: 'appliedDiscount',
             type: 'number',
             required: true,
             description: '本轮执行折扣',
           },
           {
+            label: '报价方案摘要',
             name: 'planSummary',
             type: 'string',
             required: true,
@@ -980,18 +755,21 @@ function buildQualityLoopDraft() {
         },
         outputSchema: [
           {
+            label: '是否审核通过',
             name: 'approved',
             type: 'boolean',
             required: true,
             description: '是否审核通过',
           },
           {
+            label: '合规评分',
             name: 'score',
             type: 'number',
             required: true,
             description: '合规评分',
           },
           {
+            label: '审核意见',
             name: 'feedback',
             type: 'string',
             required: true,
@@ -1012,6 +790,7 @@ function buildQualityLoopDraft() {
         },
         outputSchema: [
           {
+            label: '正式审批单',
             name: 'approvalDoc',
             type: 'string',
             required: true,
@@ -1022,13 +801,15 @@ function buildQualityLoopDraft() {
       end: {
         kind: 'end',
         outputs: [
-          { name: 'finalAmount', value: '${loop_review.output.finalAmount}' },
-          { name: 'grossMargin', value: '${loop_review.output.grossMargin}' },
+          { label: '最终成交价', name: 'finalAmount', value: '${loop_review.output.finalAmount}' },
+          { label: '最终毛利率', name: 'grossMargin', value: '${loop_review.output.grossMargin}' },
           {
+            label: '终审意见',
             name: 'reviewComment',
             value: '${loop_review.output.reviewComment}',
           },
           {
+            label: '正式审批单',
             name: 'approvalDoc',
             value: '${approval_summary.output.approvalDoc}',
           },
@@ -1062,17 +843,6 @@ export const WORKFLOW_SCENARIOS: WorkflowScenarioPreset[] = [
     icon: 'git-fork',
     readyToPublish: true,
     buildDraft: buildParallelResearchDraft,
-  },
-  {
-    id: 'content-approval',
-    name: '内容起草与人工审批',
-    defaultWorkflowName: '对外内容审批发布',
-    category: '协同与审批',
-    patternLabel: '人机协同',
-    stepsPreview: ['内容起草', '合规初审', '人工终审', '审批分流'],
-    icon: 'user-check',
-    readyToPublish: true,
-    buildDraft: buildContentApprovalDraft,
   },
   {
     id: 'ticket-triage',

@@ -120,6 +120,49 @@ export function computeNodeDataFlowSummary(
   // 查找哪些下游节点引用了当前节点输出（或开始节点的 workflowInput）
   const currentNode = canvas.nodes.find((node) => node.id === nodeId)
   const isStart = currentNode?.kind === 'start'
+  const currentConfigForLabels = business.nodes[nodeId]
+  const resolveFieldLabel = (
+    path: string[],
+    refKind: 'workflowInput' | 'nodeOutput' | 'loopVariable'
+  ): string => {
+    if (path.length === 0 || !currentConfigForLabels) return path.join('.')
+    if (refKind === 'workflowInput' && currentConfigForLabels.kind === 'start') {
+      const f = currentConfigForLabels.inputSchema.find((s) => s.name === path[0])
+      return f?.label?.trim() || path.join('.')
+    }
+    if (refKind === 'loopVariable' && currentConfigForLabels.kind === 'loop') {
+      const v = (currentConfigForLabels.variables ?? []).find((x) => x.name === path[0])
+      return v?.label?.trim() || path.join('.')
+    }
+    if (refKind === 'nodeOutput') {
+      if (
+        currentConfigForLabels.kind === 'agent' ||
+        currentConfigForLabels.kind === 'supervisor' ||
+        currentConfigForLabels.kind === 'human'
+      ) {
+        const f = (currentConfigForLabels.outputSchema ?? []).find(
+          (s) => s.name === path[0]
+        )
+        return f?.label?.trim() || path.join('.')
+      }
+      if (
+        currentConfigForLabels.kind === 'loop' ||
+        currentConfigForLabels.kind === 'join'
+      ) {
+        const m = (currentConfigForLabels.outputMappings ?? []).find(
+          (x) => x.name === path[0]
+        )
+        return m?.label?.trim() || path.join('.')
+      }
+      if (currentConfigForLabels.kind === 'condition') {
+        for (const b of currentConfigForLabels.branches) {
+          const m = (b.outputMappings ?? []).find((x) => x.name === path[0])
+          if (m?.label?.trim()) return m.label.trim()
+        }
+      }
+    }
+    return path.join('.')
+  }
   const downstreamConsumers: DownstreamConsumerSummary[] = []
 
   for (const node of canvas.nodes) {
@@ -130,7 +173,11 @@ export function computeNodeDataFlowSummary(
     const matchedFields = new Set<string>()
     for (const ref of refs) {
       if (isStart && ref.kind === 'workflowInput') {
-        matchedFields.add(ref.path.join('.') || '全部输入')
+        matchedFields.add(
+          ref.path.length > 0
+            ? resolveFieldLabel(ref.path, 'workflowInput')
+            : '全部输入'
+        )
       } else if (
         !isStart &&
         (ref.kind === 'nodeOutput' ||
@@ -142,13 +189,19 @@ export function computeNodeDataFlowSummary(
         if (ref.kind === 'loopIndex') {
           matchedFields.add('轮次')
         } else if (ref.kind === 'loopVariable') {
-          matchedFields.add(`跨轮变量.${ref.path.join('.')}`)
+          matchedFields.add(
+            `跨轮变量.${resolveFieldLabel(ref.path, 'loopVariable')}`
+          )
         } else if (ref.kind === 'loopItem') {
           matchedFields.add(
             ref.path.length > 0 ? `当前项.${ref.path.join('.')}` : '当前项'
           )
         } else {
-          matchedFields.add(ref.path.join('.') || '输出')
+          matchedFields.add(
+            ref.path.length > 0
+              ? resolveFieldLabel(ref.path, 'nodeOutput')
+              : '输出'
+          )
         }
       }
     }

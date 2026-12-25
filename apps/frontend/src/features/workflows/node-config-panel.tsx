@@ -375,6 +375,44 @@ function AgentPrimaryEditor({
               </ToggleGroup>
             </Field>
 
+            <Field className='gap-1.5'>
+              <FieldLabel className='text-xs'>运行超时与重试预设</FieldLabel>
+              <div className='flex flex-wrap gap-1.5'>
+                {(
+                  [
+                    { label: '快速响应 45s/0次', timeoutSeconds: 45, retryCount: 0 },
+                    { label: '标准任务 120s/1次', timeoutSeconds: 120, retryCount: 1 },
+                    { label: '深度分析 300s/2次', timeoutSeconds: 300, retryCount: 2 },
+                  ] as const
+                ).map((preset) => {
+                  const active =
+                    config.execution?.timeoutSeconds === preset.timeoutSeconds &&
+                    config.execution?.retryCount === preset.retryCount
+                  return (
+                    <Button
+                      className='h-6 px-2 text-[11px]'
+                      key={preset.label}
+                      onClick={() =>
+                        updateNodeConfig(nodeId, {
+                          ...config,
+                          execution: {
+                            ...config.execution,
+                            timeoutSeconds: preset.timeoutSeconds,
+                            retryCount: preset.retryCount,
+                          },
+                        })
+                      }
+                      size='sm'
+                      type='button'
+                      variant={active ? 'secondary' : 'outline'}
+                    >
+                      {preset.label}
+                    </Button>
+                  )
+                })}
+              </div>
+            </Field>
+
             <div className='grid grid-cols-2 gap-2.5'>
               <Field className='gap-1.5'>
                 <FieldLabel className='text-xs' htmlFor='retryCount'>

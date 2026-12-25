@@ -242,7 +242,7 @@ export function WorkflowEditorWorkspace({
     }
   }
 
-  const handlePublish = async () => {
+  const handlePublish = async (options?: api.PublishWorkflowOptions) => {
     setPublishing(true)
     try {
       if (dirty) {
@@ -264,10 +264,12 @@ export function WorkflowEditorWorkspace({
         return
       }
 
-      const result = await api.publishWorkflow(workflow.id)
+      const result = await api.publishWorkflow(workflow.id, options)
       setWorkflow((prev) => ({
         ...prev,
         publishedVersion: result.version,
+        publishedVersionLabel: result.versionLabel,
+        hasUnpublishedChanges: false,
         publishedDefinition: result.workflowDef,
       }))
       setValidationOpen(false)
@@ -275,7 +277,7 @@ export function WorkflowEditorWorkspace({
       void queryClient.invalidateQueries({
         queryKey: queryKeys.workflowCapabilities(workflow.id),
       })
-      toast.success(`已发布 v${result.version}，正式运行将使用该稳定版本`)
+      toast.success(`已发布 v${result.versionLabel}，正式运行将使用该稳定版本`)
     } catch (error) {
       toast.error(`发布失败：${formatError(error)}`)
       const validation = await api
@@ -487,6 +489,7 @@ export function WorkflowEditorWorkspace({
       <ReactFlowProvider>
         <WorkflowToolbar
           autoSaveStatus={autoSaveStatus}
+          hasUnpublishedChanges={workflow.hasUnpublishedChanges}
           isExporting={exporting}
           isPublishing={publishing}
           isSaving={saving}
@@ -496,7 +499,7 @@ export function WorkflowEditorWorkspace({
           onDuplicate={() => void handleDuplicateWorkflow()}
           onExport={() => void handleExportWorkflow()}
           onOpenPanel={() => setMobilePanelOpen(true)}
-          onPublish={() => void handlePublish()}
+          onPublish={(options) => void handlePublish(options)}
           onRun={handleRun}
           onSave={() => void handleSave()}
           onSwitchWorkflow={(nextId) =>
@@ -508,6 +511,7 @@ export function WorkflowEditorWorkspace({
           onTestRun={handleTestRun}
           onValidate={() => void runValidation(true)}
           publishedVersion={workflow.publishedVersion}
+          publishedVersionLabel={workflow.publishedVersionLabel}
           validationSummary={(() => {
             const activeValidation = validationResult ?? liveValidation
             const errors = activeValidation.issues.filter(

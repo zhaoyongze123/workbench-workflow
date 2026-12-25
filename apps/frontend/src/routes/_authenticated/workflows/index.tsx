@@ -3,6 +3,7 @@ import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   ArrowRight,
+  Copy,
   Download,
   History,
   MoreHorizontal,
@@ -222,6 +223,23 @@ function WorkflowsListPage() {
       )
     } finally {
       setDeleting(false)
+    }
+  }
+
+  const handleDuplicate = async (workflow: api.WorkflowSummary) => {
+    try {
+      const detail = await api.getWorkflow(workflow.id)
+      const duplicated = await api.createWorkflow({
+        name: `${detail.name}（副本）`,
+        canvas: detail.canvas,
+        business: detail.business,
+      })
+      await invalidateWorkflowData(queryClient)
+      toast.success(`已复制工作流「${duplicated.name}」`)
+    } catch (err) {
+      toast.error(
+        `复制失败：${err instanceof Error ? err.message : String(err)}`
+      )
     }
   }
 
@@ -474,13 +492,25 @@ function WorkflowsListPage() {
                           {/* 无胶囊元数据行：语义色文字 + · 分隔 */}
                           <div className='mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums'>
                             {published ? (
-                              <span className='font-medium text-emerald-700 dark:text-emerald-400'>
-                                已发布 v{workflow.publishedVersion}
+                              <span className='font-mono font-medium text-emerald-700 dark:text-emerald-400'>
+                                已发布{' '}
+                                {api.formatWorkflowVersion(
+                                  workflow.publishedVersion,
+                                  workflow.publishedVersionLabel
+                                )}
                               </span>
                             ) : (
                               <span className='font-medium text-muted-foreground'>
                                 草稿未发布
                               </span>
+                            )}
+                            {workflow.hasUnpublishedChanges && (
+                              <>
+                                <span className='text-muted-foreground'>·</span>
+                                <span className='font-medium text-amber-600 dark:text-amber-400'>
+                                  有未发布更改
+                                </span>
+                              </>
                             )}
                             <span className='text-muted-foreground'>·</span>
                             <span
@@ -531,6 +561,12 @@ function WorkflowsListPage() {
                             >
                               <Settings2 className='size-4' />
                               运行设置
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onClick={() => void handleDuplicate(workflow)}
+                            >
+                              <Copy className='size-4' />
+                              复制工作流
                             </DropdownMenuItem>
                             <DropdownMenuItem
                               onClick={() => void handleExport(workflow)}
@@ -746,7 +782,12 @@ function WorkflowsListPage() {
           <DialogHeader>
             <DialogTitle>运行「{runTarget?.name}」</DialogTitle>
             <DialogDescription>
-              基于当前正式版本 v{runTarget?.publishedVersion ?? '—'} 启动运行
+              基于当前正式版本{' '}
+              {api.formatWorkflowVersion(
+                runTarget?.publishedVersion,
+                runTarget?.publishedVersionLabel
+              )}{' '}
+              启动运行
             </DialogDescription>
           </DialogHeader>
           {runDetailLoading ? (
@@ -792,7 +833,19 @@ function WorkflowsListPage() {
       <ConfirmDialog
         cancelBtnText='取消'
         confirmText='确认删除'
-        desc={`删除后「${deleteTarget?.name ?? ''}」将从工作流列表中移除，且不可撤销。`}
+        desc={
+          deleteTarget &&
+          (deleteTarget.publishedVersion !== null ||
+            (deleteTarget.triggerCount ?? 0) > 0)
+            ? `「${deleteTarget.name}」${
+                deleteTarget.publishedVersion !== null ? '已发布上线' : ''
+              }${
+                (deleteTarget.triggerCount ?? 0) > 0
+                  ? `且关联 ${deleteTarget.triggerCount} 个触发器`
+                  : ''
+              }，删除后关联的定时触发器与开放能力将一并失效且不可撤销。`
+            : `删除后「${deleteTarget?.name ?? ''}」将从工作流列表中移除，且不可撤销。`
+        }
         destructive
         handleConfirm={() => void handleDelete()}
         isLoading={deleting}

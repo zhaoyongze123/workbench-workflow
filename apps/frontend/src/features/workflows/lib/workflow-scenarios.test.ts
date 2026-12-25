@@ -20,7 +20,7 @@ import {
 } from './workflow-scenarios'
 
 test('all workflow scenarios conform to canvas and business schemas', () => {
-  assert.equal(WORKFLOW_SCENARIOS.length, 6)
+  assert.equal(WORKFLOW_SCENARIOS.length, 5)
   for (const scenario of WORKFLOW_SCENARIOS) {
     const draft = buildScenarioDraft(scenario.id)
     assert.doesNotThrow(() => {
@@ -40,7 +40,7 @@ test('all workflow scenarios conform to canvas and business schemas', () => {
 
 test('every ready-to-publish scenario compiles cleanly with zero invalid variable references', () => {
   const readyScenarios = WORKFLOW_SCENARIOS.filter((s) => s.readyToPublish)
-  assert.ok(readyScenarios.length >= 5)
+  assert.ok(readyScenarios.length >= 4)
 
   for (const scenario of readyScenarios) {
     const { canvas, business } = buildScenarioDraft(scenario.id)
@@ -99,7 +99,7 @@ test('resolveSuggestedScenarioName updates default name unless user customized i
     '客户工单智能分流'
   )
   assert.equal(
-    resolveSuggestedScenarioName('Q4 财务简报', 'daily-report', 'content-approval'),
+    resolveSuggestedScenarioName('Q4 财务简报', 'daily-report', 'quality-loop'),
     'Q4 财务简报'
   )
 })

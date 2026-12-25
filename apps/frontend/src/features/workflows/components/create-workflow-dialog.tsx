@@ -8,7 +8,6 @@ import {
   GitFork,
   Repeat,
   Sparkles,
-  UserCheck,
   type LucideIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -45,7 +44,6 @@ import {
 const SCENARIO_ICONS: Record<WorkflowScenarioIconKey, LucideIcon> = {
   'file-text': FileText,
   'git-fork': GitFork,
-  'user-check': UserCheck,
   'git-branch': GitBranch,
   repeat: Repeat,
   sparkles: Sparkles,

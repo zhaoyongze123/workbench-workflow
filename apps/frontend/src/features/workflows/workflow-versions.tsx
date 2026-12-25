@@ -130,6 +130,10 @@ export function WorkflowVersionsPanel({
         <div className='space-y-2'>
           {versions.map((version) => {
             const isCurrent = version.isCurrent || version.version === currentVersion
+            const displayVersion = api.formatWorkflowVersion(
+              version.version,
+              version.versionLabel
+            )
             return (
               <div
                 className='flex items-center justify-between gap-3 rounded-md border p-3'
@@ -138,28 +142,30 @@ export function WorkflowVersionsPanel({
               >
                 <div className='min-w-0 space-y-1'>
                   <div className='flex flex-wrap items-center gap-2'>
-                    <span className='text-sm font-semibold'>
-                      v{version.version}
+                    <span className='font-mono text-sm font-semibold'>
+                      {displayVersion}
                     </span>
                     {isCurrent && <Badge>当前发布版本</Badge>}
                     <Badge variant='outline'>
                       {version.workflowDef.tasks.length} 个任务
                     </Badge>
                   </div>
+                  {version.releaseNotes && (
+                    <p className='text-foreground/85 text-xs'>
+                      {version.releaseNotes}
+                    </p>
+                  )}
                   <p className='text-muted-foreground text-[11px]'>
                     发布时间：
                     {new Date(version.createdAt).toLocaleString('zh-CN')}
                   </p>
-                  <p className='text-muted-foreground truncate font-mono text-[10px]'>
-                    {version.workflowDef.name}
-                  </p>
                 </div>
                 <Button
-                  aria-label={`回滚到 v${version.version}`}
+                  aria-label={`回滚到 ${displayVersion}`}
                   disabled={isCurrent || rollingBack}
                   onClick={() => setConfirmVersion(version.version)}
                   size='sm'
-                  title={isCurrent ? '当前已是该版本' : `回滚到 v${version.version}`}
+                  title={isCurrent ? '当前已是该版本' : `回滚到 ${displayVersion}`}
                   type='button'
                   variant='outline'
                 >

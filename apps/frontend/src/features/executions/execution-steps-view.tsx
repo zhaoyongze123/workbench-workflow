@@ -155,6 +155,37 @@ function formatCompactValue(value: unknown): string {
   }
 }
 
+function collectBusinessFieldLabels(
+  business?: WorkbenchBusinessConfig | null
+): Record<string, string> {
+  const labels: Record<string, string> = {}
+  if (!business) return labels
+  for (const config of Object.values(business.nodes)) {
+    if (config.kind === 'start') {
+      for (const f of config.inputSchema) {
+        if (f.label?.trim()) labels[f.name] = f.label.trim()
+      }
+    } else if (
+      config.kind === 'agent' ||
+      config.kind === 'supervisor' ||
+      config.kind === 'human'
+    ) {
+      for (const f of config.outputSchema ?? []) {
+        if (f.label?.trim()) labels[f.name] = f.label.trim()
+      }
+    } else if (config.kind === 'loop' || config.kind === 'join') {
+      for (const m of config.outputMappings ?? []) {
+        if (m.label?.trim()) labels[m.name] = m.label.trim()
+      }
+    } else if (config.kind === 'end') {
+      for (const o of config.outputs) {
+        if (o.label?.trim()) labels[o.name] = o.label.trim()
+      }
+    }
+  }
+  return labels
+}
+
 interface LoopRoundGroup {
   iteration: number
   agentTasks: RunTaskView[]
@@ -426,12 +457,14 @@ function TaskRowItem({
   task,
   resolveNodeLabel,
   focusedNodeId,
+  fieldLabels,
   onCompleteHuman,
   nested = false,
 }: {
   task: RunTaskView
   resolveNodeLabel: (nodeId: string) => string
   focusedNodeId?: string | null
+  fieldLabels?: Record<string, string>
   onCompleteHuman?: ExecutionStepsViewProps['onCompleteHuman']
   nested?: boolean
 }) {
@@ -531,6 +564,7 @@ function TaskRowItem({
                 compact
                 data={task.inputData}
                 emptyText='无输入数据'
+                labels={fieldLabels}
               />
             </div>
             <div className='space-y-1'>
@@ -541,6 +575,7 @@ function TaskRowItem({
                 compact
                 data={task.outputData}
                 emptyText='暂无输出'
+                labels={fieldLabels}
               />
             </div>
           </div>
@@ -833,6 +868,10 @@ export function ExecutionStepsView({
     () => buildExecutionBlocks(tasks, canvas),
     [tasks, canvas]
   )
+  const fieldLabels = useMemo(
+    () => collectBusinessFieldLabels(business),
+    [business]
+  )
 
   if (tasks.length === 0) {
     return <p className='text-sm text-muted-foreground'>暂无步骤记录</p>
@@ -855,6 +894,7 @@ export function ExecutionStepsView({
           />
         ) : (
           <TaskRowItem
+            fieldLabels={fieldLabels}
             focusedNodeId={focusedNodeId}
             key={
               block.task.taskId ??

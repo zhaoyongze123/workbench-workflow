@@ -63,6 +63,7 @@ import {
 } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
+import { Switch } from '@/components/ui/switch'
 import {
   Table,
   TableBody,
@@ -321,8 +322,32 @@ export function ExecutionsPage({
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1
   const startSchema = getStartSchema(workflowDetail?.business)
   const inputLabels = Object.fromEntries(
-    startSchema.map((field) => [field.name, field.description || field.name])
+    startSchema.map((field) => [
+      field.name,
+      field.label?.trim() || field.description?.trim() || field.name,
+    ])
   )
+  const outputLabels = useMemo(() => {
+    const map: Record<string, string> = {}
+    const nodes = workflowDetail?.business?.nodes
+    if (!nodes) return map
+    for (const config of Object.values(nodes)) {
+      if (config.kind === 'end') {
+        for (const o of config.outputs) {
+          if (o.label?.trim()) map[o.name] = o.label.trim()
+        }
+      } else if (
+        config.kind === 'agent' ||
+        config.kind === 'supervisor' ||
+        config.kind === 'human'
+      ) {
+        for (const f of config.outputSchema ?? []) {
+          if (f.label?.trim() && !map[f.name]) map[f.name] = f.label.trim()
+        }
+      }
+    }
+    return map
+  }, [workflowDetail])
   const pendingTasks = detail
     ? detail.tasks.filter((task) => isPendingHumanTask(task))
     : []
@@ -403,6 +428,19 @@ export function ExecutionsPage({
               {advancedFilterCount > 0 ? ` (${advancedFilterCount})` : ''}
             </Button>
           </CollapsibleTrigger>
+          <label
+            className='flex h-8 cursor-pointer items-center gap-2 rounded-md border px-2.5 text-xs'
+            htmlFor='run-hide-test'
+          >
+            <Switch
+              checked={search.kind === 'production'}
+              id='run-hide-test'
+              onCheckedChange={(checked) =>
+                updateFilter({ kind: checked ? 'production' : undefined })
+              }
+            />
+            <span>仅看正式运行</span>
+          </label>
           {hasFilters && (
             <Button
               className='ml-auto'
@@ -896,6 +934,7 @@ export function ExecutionsPage({
                       <RichResultView
                         data={detail.output}
                         emptyText='运行尚未产出结果'
+                        labels={outputLabels}
                       />
                     </div>
 

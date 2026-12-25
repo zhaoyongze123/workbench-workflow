@@ -89,12 +89,13 @@ export class WorkflowsController {
   }
 
   @Post(':id/publish')
-  @ApiOperation({ summary: '编译并发布到 Conductor（版本自增）' })
+  @ApiOperation({ summary: '编译并发布到 Conductor（支持 3 位语义化版本号）' })
   publish(
     @Param('id') id: string,
+    @Body() body: unknown,
     @Req() req: WorkbenchAuthenticatedRequest,
   ) {
-    return this.workflows.publish(id, req.workbenchUser);
+    return this.workflows.publish(id, req.workbenchUser, body);
   }
 
   @Get(':id/versions')

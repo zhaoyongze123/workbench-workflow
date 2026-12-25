@@ -54,6 +54,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { SidebarTrigger } from '@/components/ui/sidebar'
 import { Spinner } from '@/components/ui/spinner'
@@ -65,7 +66,12 @@ import {
   StartInputFields,
   type StartInputRaw,
 } from '@/features/operations/start-input-form'
-import type { WorkflowSummary } from './api/workflows-api'
+import {
+  bumpSemverLabel,
+  formatWorkflowVersion,
+  type PublishWorkflowOptions,
+  type WorkflowSummary,
+} from './api/workflows-api'
 import { useWorkflowEditorStore } from './store/workflow-editor-store'
 
 export type AutoSaveStatus = 'idle' | 'saving' | 'saved' | 'error'
@@ -75,6 +81,8 @@ interface WorkflowToolbarProps {
   workflowName: string
   workflows: WorkflowSummary[]
   publishedVersion: number | null
+  publishedVersionLabel?: string | null
+  hasUnpublishedChanges?: boolean
   isSaving: boolean
   isPublishing: boolean
   isExporting?: boolean
@@ -83,7 +91,7 @@ interface WorkflowToolbarProps {
   validationSummary?: { errors: number; warnings: number } | null
   onSave: () => void | Promise<void>
   onValidate: () => void | Promise<void>
-  onPublish: () => void | Promise<void>
+  onPublish: (options?: PublishWorkflowOptions) => void | Promise<void>
   onExport: () => void | Promise<void>
   onDuplicate: () => void | Promise<void>
   onDelete: () => void | Promise<void>
@@ -247,6 +255,8 @@ export function WorkflowToolbar({
   workflowName,
   workflows,
   publishedVersion,
+  publishedVersionLabel = null,
+  hasUnpublishedChanges = false,
   isSaving,
   isPublishing,
   isExporting = false,
@@ -281,7 +291,29 @@ export function WorkflowToolbar({
     clearSelection,
   } = useWorkflowEditorStore()
   const [showPublishAlert, setShowPublishAlert] = useState(false)
+  const [publishVersionInput, setPublishVersionInput] = useState('1.0.0')
+  const [publishReleaseNotes, setPublishReleaseNotes] = useState('')
+  const [publishVersionError, setPublishVersionError] = useState<string | null>(
+    null
+  )
   const [showDeleteAlert, setShowDeleteAlert] = useState(false)
+
+  const currentSemver =
+    publishedVersion !== null
+      ? formatWorkflowVersion(publishedVersion, publishedVersionLabel).replace(
+          /^v/,
+          ''
+        )
+      : null
+
+  const openPublishDialog = () => {
+    setPublishVersionInput(
+      currentSemver ? bumpSemverLabel(currentSemver, 'patch') : '1.0.0'
+    )
+    setPublishReleaseNotes('')
+    setPublishVersionError(null)
+    setShowPublishAlert(true)
+  }
   const [runDialog, setRunDialog] = useState<{
     open: boolean
     mode: RunDialogMode
@@ -475,12 +507,22 @@ export function WorkflowToolbar({
           <span
             className={
               publishedVersion !== null
-                ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                ? 'font-mono font-medium text-emerald-700 dark:text-emerald-400'
                 : undefined
             }
           >
-            {publishedVersion !== null ? `v${publishedVersion}` : '草稿'}
+            {publishedVersion !== null
+              ? formatWorkflowVersion(publishedVersion, publishedVersionLabel)
+              : '草稿'}
           </span>
+          {(hasUnpublishedChanges || (publishedVersion !== null && dirty)) && (
+            <>
+              <span>·</span>
+              <span className='text-amber-600 dark:text-amber-400'>
+                有未发布更改
+              </span>
+            </>
+          )}
           {autoSaveStatus === 'saving' ? (
             <>
               <span>·</span>
@@ -597,7 +639,7 @@ export function WorkflowToolbar({
                   >
                     <Play />
                     {publishedVersion !== null
-                      ? `运行正式版 v${publishedVersion}`
+                      ? `运行正式版 ${formatWorkflowVersion(publishedVersion, publishedVersionLabel)}`
                       : '运行正式版（未发布）'}
                   </DropdownMenuItem>
                 </DropdownMenuGroup>
@@ -608,7 +650,7 @@ export function WorkflowToolbar({
           <Button
             data-testid='toolbar-publish-button'
             disabled={isPublishing}
-            onClick={() => setShowPublishAlert(true)}
+            onClick={openPublishDialog}
             size='sm'
             type='button'
           >
@@ -713,37 +755,120 @@ export function WorkflowToolbar({
         submitLabel={runDialog.mode === 'formal' ? '启动运行' : '开始测试'}
         title={
           runDialog.mode === 'formal'
-            ? `运行正式版 v${publishedVersion ?? ''}`
+            ? `运行正式版 ${formatWorkflowVersion(publishedVersion, publishedVersionLabel)}`
             : runDialog.mode === 'test-node'
               ? `单步测试：${selectedNode?.label ?? ''}`
               : '测试当前草稿'
         }
       />
 
-      <AlertDialog onOpenChange={setShowPublishAlert} open={showPublishAlert}>
-        <AlertDialogContent data-testid='publish-confirm-dialog'>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              发布「{workflowName}」为新版本？
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              发布前将自动保存并校验当前草稿。发布后，正式运行与定时/外部触发器将使用该稳定版本。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction
-              data-testid='publish-confirm-submit'
-              onClick={() => {
-                setShowPublishAlert(false)
-                void onPublish()
-              }}
-            >
-              确认发布
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <Dialog onOpenChange={setShowPublishAlert} open={showPublishAlert}>
+        <DialogContent
+          className='sm:max-w-md'
+          data-testid='publish-confirm-dialog'
+        >
+          <DialogHeader>
+            <DialogTitle>发布「{workflowName}」</DialogTitle>
+          </DialogHeader>
+          <form
+            className='space-y-4'
+            onSubmit={(event) => {
+              event.preventDefault()
+              const trimmed = publishVersionInput.trim()
+              if (!/^\d+\.\d+\.\d+$/.test(trimmed)) {
+                setPublishVersionError('请输入 3 位版本号，如 1.0.0')
+                return
+              }
+              setShowPublishAlert(false)
+              void onPublish({
+                versionLabel: trimmed,
+                ...(publishReleaseNotes.trim()
+                  ? { releaseNotes: publishReleaseNotes.trim() }
+                  : {}),
+              })
+            }}
+          >
+            <FieldGroup>
+              <Field>
+                <div className='flex items-center justify-between gap-2'>
+                  <FieldLabel className='text-xs' htmlFor='publish-semver'>
+                    发布版本号（3 位）
+                  </FieldLabel>
+                  {currentSemver && (
+                    <span className='font-mono text-[11px] text-muted-foreground'>
+                      当前线上：v{currentSemver}
+                    </span>
+                  )}
+                </div>
+                <Input
+                  className='h-8 font-mono text-xs'
+                  id='publish-semver'
+                  onChange={(event) => {
+                    setPublishVersionInput(event.target.value)
+                    setPublishVersionError(null)
+                  }}
+                  placeholder='1.0.0'
+                  value={publishVersionInput}
+                />
+                <div className='flex flex-wrap gap-1.5 pt-1'>
+                  {(
+                    [
+                      ['patch', '修订 +0.0.1'],
+                      ['minor', '次版本 +0.1.0'],
+                      ['major', '主版本 +1.0.0'],
+                    ] as const
+                  ).map(([bump, label]) => (
+                    <Button
+                      className='h-6 px-2 text-[11px]'
+                      key={bump}
+                      onClick={() => {
+                        setPublishVersionInput(
+                          bumpSemverLabel(currentSemver, bump)
+                        )
+                        setPublishVersionError(null)
+                      }}
+                      size='sm'
+                      type='button'
+                      variant='outline'
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                </div>
+                {publishVersionError && (
+                  <FieldError>{publishVersionError}</FieldError>
+                )}
+              </Field>
+              <Field>
+                <FieldLabel className='text-xs' htmlFor='publish-notes'>
+                  发布说明（可选）
+                </FieldLabel>
+                <Textarea
+                  className='min-h-16 text-xs'
+                  id='publish-notes'
+                  onChange={(event) =>
+                    setPublishReleaseNotes(event.target.value)
+                  }
+                  placeholder='简要记录本次改动内容，便于版本回溯'
+                  value={publishReleaseNotes}
+                />
+              </Field>
+            </FieldGroup>
+            <DialogFooter>
+              <Button
+                onClick={() => setShowPublishAlert(false)}
+                type='button'
+                variant='outline'
+              >
+                取消
+              </Button>
+              <Button data-testid='publish-confirm-submit' type='submit'>
+                确认发布
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <AlertDialog onOpenChange={setShowDeleteAlert} open={showDeleteAlert}>
         <AlertDialogContent>

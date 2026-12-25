@@ -56,7 +56,7 @@ export function rawToStartInput(
 
   for (const field of schema) {
     const text = raw[field.name] ?? ''
-    const label = field.description || field.name
+    const label = field.label?.trim() || field.description?.trim() || field.name
 
     if (field.type === 'boolean') {
       value[field.name] = text === 'true'
@@ -177,6 +177,7 @@ export function StartInputFields({
         const error = errors[field.name]
         const showError = Boolean(error) && (showErrors || touched[field.name])
         const text = raw[field.name] ?? ''
+        const displayLabel = field.label?.trim() || field.description?.trim() || field.name
         return (
           <Field
             data-disabled={disabled || undefined}
@@ -184,14 +185,14 @@ export function StartInputFields({
             key={field.name}
           >
             <FieldLabel htmlFor={fieldId}>
-              {field.description || field.name}
+              {displayLabel}
               {field.required && (
                 <span className='text-destructive' aria-hidden='true'>
                   *
                 </span>
               )}
-              {field.description && (
-                <span className='text-muted-foreground font-normal'>
+              {displayLabel !== field.name && (
+                <span className='text-muted-foreground font-mono text-xs font-normal'>
                   （{field.name}）
                 </span>
               )}

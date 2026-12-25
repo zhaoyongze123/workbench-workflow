@@ -17,6 +17,8 @@ export interface WorkflowSummary {
   name: string
   draftRevision: number
   publishedVersion: number | null
+  publishedVersionLabel?: string | null
+  hasUnpublishedChanges?: boolean
   enabled: boolean
   concurrencyPolicy: 'allow' | 'reject'
   updatedAt: string
@@ -42,6 +44,8 @@ export interface WorkflowDraftResponse {
   business: WorkbenchBusinessConfig
   draftRevision: number
   publishedVersion: number | null
+  publishedVersionLabel?: string | null
+  hasUnpublishedChanges?: boolean
   publishedDefinition: ConductorWorkflowDef | null
   enabled: boolean
   concurrencyPolicy: 'allow' | 'reject'
@@ -50,8 +54,41 @@ export interface WorkflowDraftResponse {
 
 export interface PublishResponse {
   version: number
+  versionLabel: string
   workflowDef: ConductorWorkflowDef
   taskDef: ConductorTaskDef
+}
+
+export interface PublishWorkflowOptions {
+  versionLabel?: string
+  bump?: 'patch' | 'minor' | 'major'
+  releaseNotes?: string
+}
+
+export function formatWorkflowVersion(
+  version: number | null | undefined,
+  versionLabel?: string | null
+): string {
+  const trimmed = versionLabel?.trim()
+  if (trimmed) return `v${trimmed}`
+  if (typeof version === 'number' && version > 0) {
+    return `v1.0.${Math.max(0, version - 1)}`
+  }
+  return '草稿'
+}
+
+export function bumpSemverLabel(
+  baseLabel: string | null | undefined,
+  bump: 'patch' | 'minor' | 'major' = 'patch'
+): string {
+  const trimmed = baseLabel?.trim()
+  if (!trimmed || !/^\d+\.\d+\.\d+$/.test(trimmed)) {
+    return '1.0.0'
+  }
+  const [major, minor, patch] = trimmed.split('.').map(Number)
+  if (bump === 'major') return `${major + 1}.0.0`
+  if (bump === 'minor') return `${major}.${minor + 1}.0`
+  return `${major}.${minor}.${patch + 1}`
 }
 
 export interface StartRunResponse {
@@ -81,6 +118,8 @@ export interface WorkflowValidationResponse {
 
 export interface WorkflowVersionSummary {
   version: number
+  versionLabel?: string
+  releaseNotes?: string | null
   workflowDef: ConductorWorkflowDef
   createdAt: string
   isCurrent: boolean
@@ -208,9 +247,13 @@ export function validateWorkflow(
   })
 }
 
-export function publishWorkflow(id: string): Promise<PublishResponse> {
+export function publishWorkflow(
+  id: string,
+  options?: PublishWorkflowOptions
+): Promise<PublishResponse> {
   return request<PublishResponse>(`/api/workflows/${id}/publish`, {
     method: 'POST',
+    ...(options ? { body: JSON.stringify(options) } : {}),
   })
 }
 

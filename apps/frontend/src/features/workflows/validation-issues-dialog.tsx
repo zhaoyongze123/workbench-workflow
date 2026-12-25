@@ -46,7 +46,7 @@ export function ValidationIssuesDialog({
 
   const nodeLabel = (nodeId: string): string => {
     const node = canvas.nodes.find((item) => item.id === nodeId)
-    return node ? `${node.label}（${node.id}）` : nodeId
+    return node ? node.label : nodeId
   }
 
   return (

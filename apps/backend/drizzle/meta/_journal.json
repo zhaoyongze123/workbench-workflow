@@ -57,6 +57,13 @@
       "when": 1798100000000,
       "tag": "0007_reliability_and_user_sync",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798200000000,
+      "tag": "0008_semver_version_labels",
+      "breakpoints": true
     }
   ]
 }

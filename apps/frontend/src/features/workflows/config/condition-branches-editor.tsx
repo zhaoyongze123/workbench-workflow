@@ -52,10 +52,15 @@ import {
 } from '@/components/ui/select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
+import { FieldIdentifierPopover } from '../components/field-identifier-popover'
 import {
   formatVariableLabel,
   formatVariableType,
 } from '../components/variable-picker'
+import {
+  generateFieldIdentifier,
+  shouldAutoSyncIdentifier,
+} from '../lib/field-identifier'
 import {
   useConditionBranchVariables,
   useSelectedNodeId,
@@ -615,14 +620,34 @@ function BranchOutputMappingsEditor({
             >
               <div className='flex items-center gap-1.5'>
                 <Input
-                  aria-label='输出字段标识'
-                  className='h-7 min-w-0 flex-1 font-mono text-xs'
+                  aria-label='输出业务名称'
+                  className='h-7 min-w-0 flex-1 text-xs'
                   disabled={disabled}
-                  onChange={(e) =>
-                    updateMapping(idx, { name: e.target.value.trim() })
-                  }
-                  placeholder='字段名（如 response）'
-                  value={mapping.name}
+                  onChange={(e) => {
+                    const nextLabel = e.target.value
+                    const siblingNames = mappings
+                      .filter((_, i) => i !== idx)
+                      .map((m) => m.name)
+                    const patch: Partial<NodeOutputMapping> = {
+                      label: nextLabel,
+                    }
+                    if (
+                      shouldAutoSyncIdentifier({
+                        currentName: mapping.name,
+                        prevLabel: mapping.label,
+                        fallbackPrefix: 'result',
+                      })
+                    ) {
+                      patch.name = generateFieldIdentifier(
+                        nextLabel,
+                        siblingNames,
+                        'result'
+                      )
+                    }
+                    updateMapping(idx, patch)
+                  }}
+                  placeholder='业务名称（如 处置结果）'
+                  value={mapping.label ?? mapping.name}
                 />
                 <Select
                   disabled={disabled}
@@ -644,6 +669,29 @@ function BranchOutputMappingsEditor({
                     ))}
                   </SelectContent>
                 </Select>
+                <FieldIdentifierPopover
+                  canRegenerate={Boolean(
+                    (mapping.label ?? mapping.name).trim()
+                  )}
+                  disabled={disabled}
+                  name={mapping.name}
+                  onNameChange={(nextName) =>
+                    updateMapping(idx, { name: nextName })
+                  }
+                  onRegenerate={() => {
+                    const siblingNames = mappings
+                      .filter((_, i) => i !== idx)
+                      .map((m) => m.name)
+                    updateMapping(idx, {
+                      name: generateFieldIdentifier(
+                        mapping.label ?? mapping.name,
+                        siblingNames,
+                        'result'
+                      ),
+                    })
+                  }}
+                  triggerLabel={`设置分支输出 ${mapping.label || mapping.name} 标识`}
+                />
                 <Button
                   aria-label='移除输出映射'
                   className='size-7 shrink-0 text-muted-foreground hover:text-destructive'

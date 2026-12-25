@@ -1,7 +1,6 @@
 import {
   Activity,
   LayoutDashboard,
-  Monitor,
   Palette,
   Settings,
   Workflow,
@@ -53,11 +52,6 @@ export const sidebarData: SidebarData = {
               title: '外观',
               url: '/settings/appearance',
               icon: Palette,
-            },
-            {
-              title: '显示',
-              url: '/settings/display',
-              icon: Monitor,
             },
           ],
         },
