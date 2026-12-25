@@ -102,7 +102,8 @@ export function classifyHttpStatus(status: number): PlatformErrorCode {
   if (status === 429) return 'RATE_LIMITED';
   if (status === 501) return 'CAPABILITY_UNSUPPORTED';
   if (status === 408 || status === 504) return 'TIMEOUT';
-  return 'UPSTREAM_ERROR';
+  if (status >= 500) return 'UPSTREAM_ERROR';
+  return 'CONTRACT_MISMATCH';
 }
 
 export function classifyPlatformError(

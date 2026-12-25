@@ -15,6 +15,48 @@
       "when": 1798046579120,
       "tag": "0001_a_plus_batch2",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798050000000,
+      "tag": "0002_product_capabilities",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798060000000,
+      "tag": "0003_drop_workflow_shares",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798070000000,
+      "tag": "0004_performance_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798080000000,
+      "tag": "0005_workflow_run_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798090000000,
+      "tag": "0006_workflow_owner_user_id",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798100000000,
+      "tag": "0007_reliability_and_user_sync",
+      "breakpoints": true
     }
   ]
 }

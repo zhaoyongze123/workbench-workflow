@@ -18,9 +18,9 @@ export interface WorkbenchAuthenticatedRequest extends Request {
 }
 
 /**
- * Workbench 网关 / SSO 身份鉴权守卫：
- * - 当携带有效网关签名或 SSO Bearer 令牌时，将验证后的用户挂载到 req.workbenchUser；
- * - 当显式开启 WORKBENCH_GATEWAY_AUTH_ENABLED=true 且请求未通过鉴权时，严格返回 401。
+ * Workbench 网关 / SSO 身份鉴权守卫（默认 fail-closed）：
+ * - 携带有效网关签名、官方浏览器网关头或 SSO Bearer 令牌时，将验证后的用户挂载到 req.workbenchUser；
+ * - 未通过鉴权时默认返回 401；仅在非 production 环境显式配置 WORKBENCH_DEV_AUTH_BYPASS=true 时允许本地开发放行。
  */
 @Injectable()
 export class WorkbenchAuthGuard implements CanActivate {
@@ -39,12 +39,12 @@ export class WorkbenchAuthGuard implements CanActivate {
       req.workbenchUser = identity;
       return true;
     }
-    if (this.sdkBridge.isGatewayAuthEnabled) {
-      throw new UnauthorizedException({
-        code: 'WORKBENCH_AUTH_REQUIRED',
-        message: '需要有效的 Workbench SSO 或网关身份令牌才能访问该接口',
-      });
+    if (this.sdkBridge.isDevAuthBypassEnabled) {
+      return true;
     }
-    return true;
+    throw new UnauthorizedException({
+      code: 'WORKBENCH_AUTH_REQUIRED',
+      message: '需要有效的 Workbench SSO 或网关身份令牌才能访问该接口',
+    });
   }
 }

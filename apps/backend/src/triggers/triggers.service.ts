@@ -8,7 +8,7 @@ import {
   OnModuleInit,
   UnauthorizedException,
 } from '@nestjs/common';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, lt } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   jsonValueSchema,
@@ -18,6 +18,7 @@ import {
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
   triggerRecords,
+  triggerScheduleSlots,
   workflowTriggers,
   workflows,
   type TriggerInputMapping,
@@ -122,7 +123,6 @@ export interface TriggerRecordView {
 export class TriggersService implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   private ticking = false;
-  private readonly firedMinutes = new Map<string, string>();
 
   constructor(
     @Inject(DATABASE) private readonly db: Database,
@@ -428,7 +428,7 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  /** 定时调度循环：每分钟按 cron + 时区匹配一次，避免同一分钟重复触发 */
+  /** 定时调度循环：通过 PostgreSQL 唯一槽位去重，防止多实例或重启重复触发 */
   private async tickSchedules(): Promise<void> {
     if (this.ticking) return;
     this.ticking = true;
@@ -444,26 +444,31 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
         );
       const now = new Date();
       const currentMinute = Math.floor(now.getTime() / 60000);
-      const activeIds = new Set<string>();
       const dueTriggerIds: string[] = [];
 
       for (const row of rows) {
-        activeIds.add(row.id);
         let config: ScheduleConfig;
         try {
           config = scheduleConfigSchema.parse(row.config);
         } catch {
           continue;
         }
-        const minuteKey = `${row.id}:${currentMinute}`;
-        if (this.firedMinutes.get(row.id) === minuteKey) continue;
         if (
           !cronMatches(config.cronExpression, now, config.zoneId ?? 'UTC')
         ) {
           continue;
         }
-        this.firedMinutes.set(row.id, minuteKey);
-        dueTriggerIds.push(row.id);
+        const inserted = await this.db
+          .insert(triggerScheduleSlots)
+          .values({
+            triggerId: row.id,
+            slotMinute: currentMinute,
+          })
+          .onConflictDoNothing()
+          .returning({ triggerId: triggerScheduleSlots.triggerId });
+        if (inserted.length > 0) {
+          dueTriggerIds.push(row.id);
+        }
       }
 
       // 分批并发触发，避免某一个慢工作流阻塞后续全部定时任务
@@ -475,13 +480,10 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
         );
       }
 
-      // 清理已删除/停用或过期分钟的记录，彻底消除 firedMinutes 内存泄漏
-      const currentSuffix = `:${currentMinute}`;
-      for (const [triggerId, key] of this.firedMinutes.entries()) {
-        if (!activeIds.has(triggerId) || !key.endsWith(currentSuffix)) {
-          this.firedMinutes.delete(triggerId);
-        }
-      }
+      // 清理 24 小时以前的过期槽位记录
+      await this.db
+        .delete(triggerScheduleSlots)
+        .where(lt(triggerScheduleSlots.slotMinute, currentMinute - 1440));
     } catch {
       // 数据库暂不可用时等待下一轮调度
     } finally {

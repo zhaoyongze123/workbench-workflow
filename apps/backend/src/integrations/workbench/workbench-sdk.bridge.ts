@@ -1,13 +1,35 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  Logger,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { SDK_VERSION, WorkbenchClient, WorkbenchError } from '@basilos-ai/workbench-sdk';
+import { eq } from 'drizzle-orm';
+import {
+  SDK_VERSION,
+  WorkbenchClient,
+  WorkbenchError,
+  receiveUserSync,
+  type Actor,
+  type AuthorizationRequirements,
+  type UserSyncRequest,
+} from '@basilos-ai/workbench-sdk';
+import { DATABASE, type Database } from '../../common/database/database.module.js';
+import { workbenchUsers } from '../../common/database/schema.js';
 import {
   PlatformIntegrationError,
   classifyHttpStatus,
 } from './platform-error.js';
 import {
   UnsupportedCapabilityError,
+  type DirectoryRole,
+  type DirectoryUser,
+  type InboxNotificationReceipt,
+  type OfflineDelegationGrant,
+  type PlatformEventSubscription,
   type SyncedWorkbenchUser,
   type WorkbenchAppCapability,
   type WorkbenchAppManifest,
@@ -20,21 +42,38 @@ const GATEWAY_TIMESTAMP_SKEW_MS = 5 * 60 * 1000;
 
 /**
  * Workbench SDK 平台集成桥接服务：
- * 基于官方 @basilos-ai/workbench-sdk 承载应用 Token 管理、网关浏览器身份校验、
- * 目录发现与能力调用，并保留网关 HMAC 验签、SSO userinfo 与静态 Token 兼容；
- * 尚未开放的平台能力严格通过 UnsupportedCapabilityError 显式报告，不伪造结果。
+ * - 基于官方 @basilos-ai/workbench-sdk 承载应用 Token 管理、网关浏览器身份校验、
+ *   Open API Scope 网关校验与官方用户同步协议（持久化至 PostgreSQL workbench_users）；
+ * - 鉴权默认 fail-closed，仅在非生产环境显式配置 WORKBENCH_DEV_AUTH_BYPASS=true 时允许本地开发放行；
+ * - 尚未开放的平台能力严格通过 UnsupportedCapabilityError 显式报告，不伪造结果。
  */
 @Injectable()
 export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
   private readonly logger = new Logger(WorkbenchSdkBridge.name);
-  private readonly syncedUsers = new Map<string, SyncedWorkbenchUser>();
   private sdkClientCache: { key: string; client: WorkbenchClient } | null = null;
 
-  constructor(private readonly config: ConfigService) {}
+  constructor(
+    private readonly config: ConfigService,
+    @Inject(DATABASE) private readonly db: Database,
+  ) {}
 
   get isGatewayAuthEnabled(): boolean {
     return (
       (this.config.get<string>('WORKBENCH_GATEWAY_AUTH_ENABLED') ?? 'false')
+        .trim()
+        .toLowerCase() === 'true'
+    );
+  }
+
+  /**
+   * 仅当显式开启 WORKBENCH_DEV_AUTH_BYPASS=true 且非 production 环境时允许本地开发绕过网关鉴权。
+   * 其余所有情况（包括未配置环境变量）默认 fail-closed 拒绝匿名请求。
+   */
+  get isDevAuthBypassEnabled(): boolean {
+    const nodeEnv = (this.config.get<string>('NODE_ENV') ?? '').trim().toLowerCase();
+    if (nodeEnv === 'production') return false;
+    return (
+      (this.config.get<string>('WORKBENCH_DEV_AUTH_BYPASS') ?? 'false')
         .trim()
         .toLowerCase() === 'true'
     );
@@ -152,6 +191,11 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
           description: '提交人工审批、信息补充或处理结果以恢复流程执行',
           endpoints: ['POST /api/runs/:runId/human-tasks/:taskId/complete'],
         },
+        {
+          scope: 'users.sync',
+          description: '接收 Workbench 平台推送的成员变更与启停状态同步',
+          endpoints: ['PUT /api/integration/users/:workbenchUserId'],
+        },
       ],
     };
   }
@@ -174,19 +218,20 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
       },
       {
         key: 'gateway_auth',
-        name: '网关鉴权',
+        name: '网关鉴权与 Scope 校验',
         category: 'sdk_direct',
-        status: hasGatewaySecret ? 'configured' : 'awaiting_env',
-        note: hasGatewaySecret
-          ? '已接入网关 HMAC-SHA256 签名与防重放时间窗校验'
-          : '待配置 WORKBENCH_GATEWAY_SIGNING_SECRET 与 WORKBENCH_GATEWAY_AUTH_ENABLED=true',
+        status: hasOrigin || hasGatewaySecret ? 'configured' : 'awaiting_env',
+        note:
+          hasOrigin || hasGatewaySecret
+            ? '已启用默认 fail-closed 网关鉴权与 Open API Scope 校验'
+            : '待配置 WORKBENCH_ORIGIN 或 WORKBENCH_GATEWAY_SIGNING_SECRET',
       },
       {
         key: 'user_sync',
-        name: '用户同步',
+        name: '官方用户同步协议',
         category: 'sdk_direct',
         status: 'configured',
-        note: '支持将通过鉴权的 Workbench 用户身份与角色同步至本地缓存',
+        note: '已挂载 PUT /api/integration/users/:workbenchUserId 并持久化至 PostgreSQL workbench_users（含版本防重放）',
       },
       {
         key: 'app_token',
@@ -205,27 +250,17 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
       },
       {
         key: 'open_api_scopes',
-        name: '开放 API 与 Scope 声明',
+        name: '开放 API 与 Scope 校验',
         category: 'sdk_direct',
         status: 'configured',
-        note: '已通过 /api/workbench/manifest 声明对外 Open API 与 Scope 清单',
-      },
-      {
-        key: 'app_capabilities',
-        name: '应用能力发现与调用',
-        category: 'sdk_direct',
-        status:
-          hasOrigin && (hasAppCreds || hasStaticToken)
-            ? 'configured'
-            : 'awaiting_env',
-        note: '已通过应用 Token 通道接通外部应用能力发现与调用代理',
+        note: '已通过 WorkbenchOpenApiGuard 对 /api/open/capabilities/* 强制校验调用主体与 Scope',
       },
       {
         key: 'agent_runtime',
         name: 'Agent Runtime',
         category: 'adapter_ready',
         status: hasOrigin ? 'configured' : 'awaiting_env',
-        note: '已建立 WORKBENCH_PORT 统一适配层；目录与取消接口待平台开放后接入',
+        note: '已建立 WORKBENCH_PORT 统一适配层与 PostgreSQL 执行关联持久化；目录、取消与用户委托待平台开放',
       },
       {
         key: 'directory_users_roles',
@@ -262,49 +297,143 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
    * 校验来自 Workbench 网关或 SSO 的真实身份：
    * 1. 若携带网关签名头（x-workbench-user-id / x-workbench-timestamp / x-workbench-signature），
    *    使用 WORKBENCH_GATEWAY_SIGNING_SECRET 做防重放与常量时间 HMAC-SHA256 验签；
-   * 2. 若携带 Authorization: Bearer <token>，调用 Workbench SSO userinfo 接口校验并提取真实用户；
-   * 绝不信任未经签名的明文用户头。
+   * 2. 若配置了 WORKBENCH_ORIGIN，尝试官方 SDK readBrowserUser 校验；
+   * 3. 若携带 Authorization: Bearer <token>，调用 Workbench SSO userinfo 接口校验并提取真实用户；
+   * 4. 若用户已在 workbench_users 表中被平台同步为 active=false，拒绝认证。
    */
   async authenticateRequest(
     headers: Record<string, string | string[] | undefined>,
   ): Promise<WorkbenchUserIdentity | null> {
-    const gatewayUser = this.verifyGatewaySignedHeaders(headers);
-    if (gatewayUser) {
-      await this.syncUser(gatewayUser);
-      return gatewayUser;
-    }
+    let identity: WorkbenchUserIdentity | null =
+      this.verifyGatewaySignedHeaders(headers);
 
-    const sdkClient = this.getSdkClient();
-    if (sdkClient) {
-      try {
-        const browserUser = await sdkClient.readBrowserUser(headers, this.appId);
-        const identity: WorkbenchUserIdentity = {
-          userId: browserUser.userId,
-          username: browserUser.username ?? browserUser.userId,
-          displayName: browserUser.displayName ?? browserUser.username,
-          roles: [],
-          authSource: 'gateway_hmac',
-        };
-        await this.syncUser(identity);
-        return identity;
-      } catch {
-        // 未携带官方网关浏览器头或验签失败时继续尝试 SSO Bearer 校验
-      }
-    }
-
-    const authHeader = readSingleHeader(headers, 'authorization');
-    if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
-      const token = authHeader.slice(7).trim();
-      if (token) {
-        const ssoUser = await this.verifySsoBearerToken(token);
-        if (ssoUser) {
-          await this.syncUser(ssoUser);
-          return ssoUser;
+    if (!identity) {
+      const sdkClient = this.getSdkClient();
+      if (sdkClient) {
+        try {
+          const browserUser = await sdkClient.readBrowserUser(headers, this.appId);
+          identity = {
+            userId: browserUser.userId,
+            username: browserUser.username ?? browserUser.userId,
+            displayName: browserUser.displayName ?? browserUser.username,
+            roles: [],
+            authSource: 'gateway_hmac',
+          };
+        } catch {
+          // 未携带官方网关浏览器头或验签失败时继续尝试 SSO Bearer 校验
         }
       }
     }
 
-    return null;
+    if (!identity) {
+      const authHeader = readSingleHeader(headers, 'authorization');
+      if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
+        const token = authHeader.slice(7).trim();
+        if (token) {
+          identity = await this.verifySsoBearerToken(token);
+        }
+      }
+    }
+
+    if (!identity) return null;
+
+    // 若官方用户同步已将该成员标记为停用，禁止访问业务接口
+    const existingSynced = await this.getSyncedUser(identity.userId);
+    if (existingSynced && !existingSynced.active) {
+      throw new UnauthorizedException({
+        code: 'WORKBENCH_USER_DISABLED',
+        message: '当前 Workbench 用户已被管理员停用',
+      });
+    }
+
+    await this.syncUser(identity);
+    return identity;
+  }
+
+  /**
+   * 校验 Open API / 平台集成回调的网关令牌与 Scope（复用官方 SDK verifyGatewayRequest）。
+   */
+  async verifyOpenApiRequest(
+    headers: Record<string, string | string[] | undefined>,
+    requirements: AuthorizationRequirements,
+    action: string,
+    method: string,
+  ): Promise<Actor | null> {
+    const sdkClient = this.getSdkClient();
+    if (sdkClient) {
+      return sdkClient.verifyGatewayRequest(headers, requirements, action, method);
+    }
+    if (this.isDevAuthBypassEnabled) {
+      return null;
+    }
+    throw new UnauthorizedException({
+      code: 'WORKBENCH_OPENAPI_AUTH_REQUIRED',
+      message: '未配置 Workbench 网关验签能力，拒绝未认证的开放接口调用',
+    });
+  }
+
+  /**
+   * 处理官方 SDK USER_SYNC_OPERATION（PUT /integration/users/:workbenchUserId）：
+   * 优先通过官方 receiveUserSync 校验网关调用者与请求体，并按 version 幂等/防回退持久化至 PostgreSQL。
+   */
+  async handleOfficialUserSyncRequest(
+    headers: Record<string, string | string[] | undefined>,
+    method: string,
+    workbenchUserId: string,
+    body: unknown,
+  ): Promise<{ applied: boolean; version: number; active: boolean }> {
+    const sdkClient = this.getSdkClient();
+    let result: { applied: boolean; version: number; active: boolean } = {
+      applied: false,
+      version: 0,
+      active: true,
+    };
+
+    if (sdkClient) {
+      await receiveUserSync(
+        sdkClient,
+        headers,
+        method,
+        workbenchUserId,
+        body,
+        async (id, update) => {
+          result = await this.applyUserSync(id, update);
+        },
+      );
+      return result;
+    }
+
+    if (!this.isDevAuthBypassEnabled) {
+      throw new UnauthorizedException({
+        code: 'WORKBENCH_USER_SYNC_AUTH_REQUIRED',
+        message: '未配置 Workbench 网关验签能力，拒绝未认证的用户同步请求',
+      });
+    }
+
+    const raw =
+      body !== null && typeof body === 'object' && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : null;
+    if (
+      !raw ||
+      typeof raw.active !== 'boolean' ||
+      (typeof raw.version !== 'string' && typeof raw.version !== 'number')
+    ) {
+      throw new BadRequestException({
+        code: 'INVALID_USER_SYNC_PAYLOAD',
+        message: '用户同步请求缺少合法的 active 或 version 字段',
+      });
+    }
+    return this.applyUserSync(workbenchUserId, {
+      active: raw.active,
+      version: String(raw.version),
+      profile:
+        raw.profile !== null &&
+        typeof raw.profile === 'object' &&
+        !Array.isArray(raw.profile)
+          ? (raw.profile as UserSyncRequest['profile'])
+          : undefined,
+    });
   }
 
   private verifyGatewaySignedHeaders(
@@ -424,21 +553,136 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
   }
 
   async syncUser(identity: WorkbenchUserIdentity): Promise<SyncedWorkbenchUser> {
-    const record: SyncedWorkbenchUser = {
-      userId: identity.userId,
-      username: identity.username,
-      displayName: identity.displayName || identity.username,
-      email: identity.email ?? null,
-      roles: Array.from(new Set(identity.roles)),
+    const now = new Date();
+    const roles = Array.from(new Set(identity.roles));
+    const displayName = identity.displayName || identity.username;
+    const email = identity.email ?? null;
+
+    const [row] = await this.db
+      .insert(workbenchUsers)
+      .values({
+        workbenchUserId: identity.userId,
+        active: true,
+        version: 0,
+        username: identity.username,
+        displayName,
+        email,
+        roles,
+        syncedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: workbenchUsers.workbenchUserId,
+        set: {
+          username: identity.username,
+          displayName,
+          email,
+          roles,
+          syncedAt: now,
+        },
+      })
+      .returning();
+
+    return {
+      userId: row.workbenchUserId,
+      active: row.active,
+      version: row.version,
+      username: row.username ?? row.workbenchUserId,
+      displayName: row.displayName ?? row.username ?? row.workbenchUserId,
+      email: row.email ?? null,
+      roles: row.roles ?? [],
       tenantId: identity.tenantId ?? null,
-      syncedAt: new Date().toISOString(),
+      syncedAt: row.syncedAt.toISOString(),
     };
-    this.syncedUsers.set(record.userId, record);
-    return record;
   }
 
-  getSyncedUser(userId: string): SyncedWorkbenchUser | null {
-    return this.syncedUsers.get(userId) ?? null;
+  async applyUserSync(
+    workbenchUserId: string,
+    update: UserSyncRequest,
+  ): Promise<{ applied: boolean; version: number; active: boolean }> {
+    const incomingVersion = Number.parseInt(String(update.version).trim(), 10);
+    if (!Number.isInteger(incomingVersion) || incomingVersion < 0) {
+      throw new BadRequestException({
+        code: 'INVALID_USER_SYNC_VERSION',
+        message: '用户同步版本号必须为非负整数',
+      });
+    }
+
+    return this.db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(workbenchUsers)
+        .where(eq(workbenchUsers.workbenchUserId, workbenchUserId))
+        .limit(1);
+
+      if (existing && incomingVersion <= existing.version) {
+        return {
+          applied: false,
+          version: existing.version,
+          active: existing.active,
+        };
+      }
+
+      const displayName =
+        typeof update.profile?.displayName === 'string'
+          ? update.profile.displayName
+          : existing?.displayName ?? workbenchUserId;
+      const email =
+        update.profile?.email !== undefined
+          ? update.profile.email ?? null
+          : existing?.email ?? null;
+      const now = new Date();
+
+      await tx
+        .insert(workbenchUsers)
+        .values({
+          workbenchUserId,
+          active: update.active,
+          version: incomingVersion,
+          username: existing?.username ?? workbenchUserId,
+          displayName,
+          email,
+          roles: existing?.roles ?? [],
+          profile: (update.profile ?? null) as Record<string, unknown> | null,
+          syncedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: workbenchUsers.workbenchUserId,
+          set: {
+            active: update.active,
+            version: incomingVersion,
+            displayName,
+            email,
+            profile: (update.profile ?? null) as Record<string, unknown> | null,
+            syncedAt: now,
+          },
+        });
+
+      return {
+        applied: true,
+        version: incomingVersion,
+        active: update.active,
+      };
+    });
+  }
+
+  async getSyncedUser(userId: string): Promise<SyncedWorkbenchUser | null> {
+    const [row] = await this.db
+      .select()
+      .from(workbenchUsers)
+      .where(eq(workbenchUsers.workbenchUserId, userId))
+      .limit(1);
+    if (!row) return null;
+    return {
+      userId: row.workbenchUserId,
+      active: row.active,
+      version: row.version,
+      username: row.username ?? row.workbenchUserId,
+      displayName: row.displayName ?? row.username ?? row.workbenchUserId,
+      email: row.email ?? null,
+      roles: row.roles ?? [],
+      tenantId: null,
+      syncedAt: row.syncedAt.toISOString(),
+    };
   }
 
   async getAppAccessToken(scopes: string[] = []): Promise<string> {
@@ -521,19 +765,24 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
   // 以下平台能力尚未开放，按约束统一显式抛出 UnsupportedCapabilityError，不伪造结果
   // -------------------------------------------------------------------------
 
-  listDirectoryUsers(): Promise<never> {
+  listDirectoryUsers(): Promise<DirectoryUser[]> {
     return Promise.reject(new UnsupportedCapabilityError('directory.users.list'));
   }
 
-  listDirectoryRoles(): Promise<never> {
+  listDirectoryRoles(): Promise<DirectoryRole[]> {
     return Promise.reject(new UnsupportedCapabilityError('directory.roles.list'));
   }
 
-  requestOfflineDelegation(_userId: string, _scopes: string[]): Promise<never> {
+  requestOfflineDelegation(
+    _userId: string,
+    _scopes: string[],
+  ): Promise<OfflineDelegationGrant> {
     return Promise.reject(new UnsupportedCapabilityError('auth.delegation.offline'));
   }
 
-  subscribePlatformEvent(_eventType: string): Promise<never> {
+  subscribePlatformEvent(
+    _eventType: string,
+  ): Promise<PlatformEventSubscription> {
     return Promise.reject(new UnsupportedCapabilityError('events.center'));
   }
 
@@ -542,7 +791,7 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     recipientRoles?: string[];
     title: string;
     content: string;
-  }): Promise<never> {
+  }): Promise<InboxNotificationReceipt> {
     return Promise.reject(new UnsupportedCapabilityError('inbox.notify'));
   }
 }

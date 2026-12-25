@@ -25,7 +25,6 @@ services:
   db-migrate:
     image: node:22-alpine
     container_name: workflow-db-migrate
-    profiles: ["migrate"]
     working_dir: /app
     volumes:
       - ../apps/backend:/app

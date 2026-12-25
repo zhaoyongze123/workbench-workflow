@@ -1,9 +1,11 @@
 import {
+  bigint,
   boolean,
   index,
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   timestamp,
   uniqueIndex,
   uuid,
@@ -238,23 +240,98 @@ export const workflowCapabilities = pgTable(
 );
 
 /**
- * Agent 运行会话持久化：按 Conductor 实例与 agentCode 维度隔离保存，
- * 避免进程重启丢失、多实例不共享或同 Run 不同 Agent 串用会话。
+ * Agent 运行会话持久化：按 Conductor 实例、节点与 agentCode 维度隔离保存，
+ * 避免进程重启丢失、多实例不共享或同 Run 同 Agent 不同节点串用会话。
  */
 export const workflowRunSessions = pgTable(
   'workflow_run_sessions',
   {
     id: uuid('id').primaryKey().defaultRandom(),
     conductorWorkflowId: varchar('conductor_workflow_id', { length: 120 }).notNull(),
+    nodeId: varchar('node_id', { length: 120 }).notNull().default(''),
     agentCode: varchar('agent_code', { length: 120 }).notNull(),
     sessionId: varchar('session_id', { length: 200 }).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    uniqueIndex('workflow_run_sessions_wf_agent_idx').on(
+    uniqueIndex('workflow_run_sessions_wf_node_agent_idx').on(
       table.conductorWorkflowId,
+      table.nodeId,
       table.agentCode,
     ),
+  ],
+);
+
+export type AgentExecutionPersistStatus =
+  | 'submitting'
+  | 'unknown_submit_outcome'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled';
+
+/**
+ * 外部 Agent 远端执行关联持久化：
+ * 将 idempotencyKey -> remoteRunId / conversationId / resultUrl 落库，
+ * 保证 Worker 重启或 Conductor 任务重试时可恢复查询，不盲目重放有副作用的 Agent 调用。
+ */
+export const agentExecutions = pgTable(
+  'agent_executions',
+  {
+    idempotencyKey: varchar('idempotency_key', { length: 255 }).primaryKey(),
+    conductorWorkflowId: varchar('conductor_workflow_id', { length: 120 }).notNull(),
+    conductorTaskId: varchar('conductor_task_id', { length: 120 }).notNull(),
+    nodeId: varchar('node_id', { length: 120 }).notNull().default(''),
+    agentCode: varchar('agent_code', { length: 120 }).notNull(),
+    remoteRunId: varchar('remote_run_id', { length: 200 }),
+    conversationId: varchar('conversation_id', { length: 200 }),
+    resultUrl: varchar('result_url', { length: 1000 }),
+    status: varchar('status', { length: 32 })
+      .$type<AgentExecutionPersistStatus>()
+      .notNull(),
+    lastError: varchar('last_error', { length: 1000 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('agent_executions_wf_idx').on(table.conductorWorkflowId),
+    index('agent_executions_remote_run_idx').on(table.remoteRunId),
+  ],
+);
+
+/**
+ * Workbench 用户同步表（遵循官方 SDK USER_SYNC_OPERATION 协议）：
+ * 持久化成员启用状态、版本与档案，防止重复或过期事件覆盖。
+ */
+export const workbenchUsers = pgTable('workbench_users', {
+  workbenchUserId: varchar('workbench_user_id', { length: 120 }).primaryKey(),
+  active: boolean('active').notNull().default(true),
+  version: integer('version').notNull().default(0),
+  username: varchar('username', { length: 200 }),
+  displayName: varchar('display_name', { length: 200 }),
+  email: varchar('email', { length: 320 }),
+  roles: jsonb('roles').$type<string[]>().notNull().default([]),
+  profile: jsonb('profile').$type<Record<string, unknown> | null>(),
+  syncedAt: timestamp('synced_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * 定时触发器分钟级去重槽位：用 PostgreSQL 唯一约束保证多实例/重启不重复触发同一分钟。
+ */
+export const triggerScheduleSlots = pgTable(
+  'trigger_schedule_slots',
+  {
+    triggerId: uuid('trigger_id')
+      .notNull()
+      .references(() => workflowTriggers.id, { onDelete: 'cascade' }),
+    slotMinute: bigint('slot_minute', { mode: 'number' }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      name: 'trigger_schedule_slots_pk',
+      columns: [table.triggerId, table.slotMinute],
+    }),
   ],
 );

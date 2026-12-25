@@ -1,7 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { z } from 'zod';
 import { WorkbenchError } from '@basilos-ai/workbench-sdk';
+import { DATABASE, type Database } from '../../common/database/database.module.js';
+import { agentExecutions } from '../../common/database/schema.js';
 import {
   buildAgentUserMessage,
   parseAgentOutputText,
@@ -20,49 +24,47 @@ import {
   type WorkbenchPort,
 } from './workbench.port.js';
 
-interface WorkbenchAcceptedVO {
-  conversationId: string;
-  runId: string;
-  status: string;
-  resultUrl: string;
-  streamUrl?: string;
-}
+const workbenchAcceptedSchema = z.object({
+  conversationId: z.string().min(1),
+  runId: z.string().min(1),
+  status: z.string().min(1),
+  resultUrl: z.string().min(1),
+  streamUrl: z.string().optional(),
+});
 
-interface WorkbenchResultVO {
-  conversationId: string;
-  runId: string;
-  status: string;
-  answer?: string;
-  modelId?: string | null;
-  modelName?: string | null;
-  agentVersion?: string;
-  interactionRequired?: boolean;
-}
+const workbenchResultSchema = z.object({
+  conversationId: z.string().min(1),
+  runId: z.string().min(1),
+  status: z.string().min(1),
+  answer: z.string().optional(),
+  modelId: z.string().nullable().optional(),
+  modelName: z.string().nullable().optional(),
+  agentVersion: z.string().optional(),
+  interactionRequired: z.boolean().optional(),
+});
 
-interface PlatformExecutionState {
-  runId: string;
-  conversationId: string;
-  resultUrl: URL;
-  createdAt: number;
-}
+const workbenchEnvelopeSchema = z.object({
+  code: z.number(),
+  message: z.string().optional(),
+  data: z.unknown(),
+});
 
 const ACTIVE_STATUSES = new Set(['queued', 'streaming', 'recovering', 'paused']);
-const MAX_EXECUTION_ENTRIES = 1000;
-const EXECUTION_TTL_MS = 30 * 60 * 1000;
 
 /**
  * Workbench 平台入口 A 适配器：
- * POST {WORKBENCH_ORIGIN}/basilcraw/api/application/v1/agents/{agentCode}/chat
- * GET resultUrl 轮询终态结果（Bearer 应用令牌，audience=workbench, scopes=agents.invoke）。
- * 平台缺少取消与 Agent 目录接口，按契约显式抛出 UnsupportedCapabilityError。
+ * - POST {WORKBENCH_ORIGIN}/basilcraw/api/application/v1/agents/{agentCode}/chat
+ * - GET resultUrl 轮询终态结果（Bearer 应用令牌，audience=workbench, scopes=agents.invoke）
+ * - 使用 PostgreSQL agent_executions 持久化远端执行关联与幂等状态，
+ *   确保 Worker 重启或 Conductor 重试时可恢复查询，提交结果不确定时阻止重复提交。
+ * - 使用 Zod 严格校验平台响应结构，不满足契约时抛出 CONTRACT_MISMATCH。
  */
 @Injectable()
 export class WorkbenchPlatformAdapter implements WorkbenchPort {
-  private readonly executions = new Map<string, PlatformExecutionState>();
-
   constructor(
     private readonly config: ConfigService,
     private readonly sdkBridge: WorkbenchSdkBridge,
+    @Inject(DATABASE) private readonly db: Database,
   ) {}
 
   private get requestTimeoutMs(): number {
@@ -85,19 +87,6 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     return this.sdkBridge.getAppAccessToken(['agents.invoke']);
   }
 
-  private pruneExecutions(now: number): void {
-    for (const [id, entry] of this.executions.entries()) {
-      if (now - entry.createdAt > EXECUTION_TTL_MS) {
-        this.executions.delete(id);
-      }
-    }
-    while (this.executions.size >= MAX_EXECUTION_ENTRIES) {
-      const oldestKey = this.executions.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.executions.delete(oldestKey);
-    }
-  }
-
   listAgents(): Promise<AgentSummary[]> {
     return Promise.reject(new UnsupportedCapabilityError('agent.list'));
   }
@@ -113,61 +102,163 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
   async executeAgent(request: AgentExecutionRequest): Promise<AgentExecutionHandle> {
     const origin = this.origin;
     const token = await this.resolveAccessToken();
+    const requestId = request.idempotencyKey?.trim() || randomUUID();
+
+    // 1. 先检查持久化记录：若远端已受理，直接恢复句柄而不是重复提交
+    const [existing] = await this.db
+      .select()
+      .from(agentExecutions)
+      .where(eq(agentExecutions.idempotencyKey, requestId))
+      .limit(1);
+
+    if (existing) {
+      if (
+        existing.remoteRunId &&
+        (existing.status === 'running' || existing.status === 'succeeded')
+      ) {
+        return {
+          executionId: existing.remoteRunId,
+          sessionId: existing.conversationId ?? undefined,
+        };
+      }
+      if (
+        existing.status === 'submitting' ||
+        existing.status === 'unknown_submit_outcome'
+      ) {
+        throw new PlatformIntegrationError(
+          'CONTRACT_MISMATCH',
+          '远端 Agent 提交结果不明确，已阻止重复提交以避免产生重复业务副作用',
+        );
+      }
+    }
+
+    const now = new Date();
+    await this.db
+      .insert(agentExecutions)
+      .values({
+        idempotencyKey: requestId,
+        conductorWorkflowId: request.conductorWorkflowId ?? '',
+        conductorTaskId: request.conductorTaskId ?? '',
+        nodeId: request.nodeId ?? '',
+        agentCode: request.agentId,
+        status: 'submitting',
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: agentExecutions.idempotencyKey,
+        set: {
+          status: 'submitting',
+          lastError: null,
+          updatedAt: now,
+        },
+      });
+
     const url = new URL(
       `/basilcraw/api/application/v1/agents/${encodeURIComponent(request.agentId)}/chat`,
       origin,
     );
-    const requestId = request.idempotencyKey?.trim() || randomUUID();
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-        'Idempotency-Key': requestId,
-      },
-      body: JSON.stringify({
-        message: buildAgentUserMessage(request),
-        requestId,
-        ...(request.session === 'run' && request.sessionId
-          ? { conversationId: request.sessionId }
-          : {}),
-      }),
-      signal: AbortSignal.timeout(this.requestTimeoutMs),
-    });
-    const accepted = await this.parseEnvelope<WorkbenchAcceptedVO>(response);
+
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': requestId,
+        },
+        body: JSON.stringify({
+          message: buildAgentUserMessage(request),
+          requestId,
+          ...(request.session === 'run' && request.sessionId
+            ? { conversationId: request.sessionId }
+            : {}),
+        }),
+        signal: AbortSignal.timeout(this.requestTimeoutMs),
+      });
+    } catch (error) {
+      await this.db
+        .update(agentExecutions)
+        .set({
+          status: 'unknown_submit_outcome',
+          lastError: error instanceof Error ? error.message.slice(0, 1000) : String(error),
+          updatedAt: new Date(),
+        })
+        .where(eq(agentExecutions.idempotencyKey, requestId));
+      throw error;
+    }
+
+    let accepted: z.infer<typeof workbenchAcceptedSchema>;
+    try {
+      accepted = await this.parseEnvelope(response, workbenchAcceptedSchema);
+    } catch (error) {
+      const classified =
+        error instanceof PlatformIntegrationError ? error : null;
+      if (classified?.retryable) {
+        // 明确可重试的 HTTP 拒绝（如 429/503）未生成远端执行，删除占位以便 Conductor 安全重试
+        await this.db
+          .delete(agentExecutions)
+          .where(eq(agentExecutions.idempotencyKey, requestId));
+      } else {
+        await this.db
+          .update(agentExecutions)
+          .set({
+            status: 'failed',
+            lastError: error instanceof Error ? error.message.slice(0, 1000) : String(error),
+            updatedAt: new Date(),
+          })
+          .where(eq(agentExecutions.idempotencyKey, requestId));
+      }
+      throw error;
+    }
+
     const resultUrl = new URL(accepted.resultUrl, origin);
     if (resultUrl.origin !== origin) {
       throw new PlatformIntegrationError('CONTRACT_MISMATCH');
     }
-    const now = Date.now();
-    this.pruneExecutions(now);
-    this.executions.set(accepted.runId, {
-      runId: accepted.runId,
-      conversationId: accepted.conversationId,
-      resultUrl,
-      createdAt: now,
-    });
+
+    await this.db
+      .update(agentExecutions)
+      .set({
+        remoteRunId: accepted.runId,
+        conversationId: accepted.conversationId,
+        resultUrl: resultUrl.toString(),
+        status: 'running',
+        updatedAt: new Date(),
+      })
+      .where(eq(agentExecutions.idempotencyKey, requestId));
+
     return { executionId: accepted.runId, sessionId: accepted.conversationId };
   }
 
   async getExecution(executionId: string): Promise<AgentExecutionResult> {
-    const state = this.executions.get(executionId);
-    if (!state) {
+    const [state] = await this.db
+      .select()
+      .from(agentExecutions)
+      .where(eq(agentExecutions.remoteRunId, executionId))
+      .limit(1);
+
+    if (!state || !state.resultUrl) {
       return {
         executionId,
         status: 'failed',
         error: `未找到 Workbench 执行记录: ${executionId}`,
       };
     }
+
     const token = await this.resolveAccessToken();
     const response = await fetch(state.resultUrl, {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(this.requestTimeoutMs),
     });
-    const result = await this.parseEnvelope<WorkbenchResultVO>(response);
+    const result = await this.parseEnvelope(response, workbenchResultSchema);
 
     if (result.status === 'completed') {
-      this.executions.delete(executionId);
+      await this.db
+        .update(agentExecutions)
+        .set({ status: 'succeeded', updatedAt: new Date() })
+        .where(eq(agentExecutions.idempotencyKey, state.idempotencyKey));
       return {
         executionId,
         status: 'succeeded',
@@ -175,53 +266,78 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
       };
     }
     if (result.status === 'failed') {
-      this.executions.delete(executionId);
+      const errorMsg = `Workbench Agent 执行失败 (runId=${result.runId})`;
+      await this.db
+        .update(agentExecutions)
+        .set({ status: 'failed', lastError: errorMsg, updatedAt: new Date() })
+        .where(eq(agentExecutions.idempotencyKey, state.idempotencyKey));
       return {
         executionId,
         status: 'failed',
-        error: `Workbench Agent 执行失败 (runId=${result.runId})`,
+        error: errorMsg,
       };
     }
     if (result.status === 'cancelled') {
-      this.executions.delete(executionId);
+      const errorMsg = `Workbench Agent 执行已取消 (runId=${result.runId})`;
+      await this.db
+        .update(agentExecutions)
+        .set({ status: 'cancelled', lastError: errorMsg, updatedAt: new Date() })
+        .where(eq(agentExecutions.idempotencyKey, state.idempotencyKey));
       return {
         executionId,
         status: 'cancelled',
-        error: `Workbench Agent 执行已取消 (runId=${result.runId})`,
+        error: errorMsg,
       };
     }
     if (result.status === 'waiting_human' || result.interactionRequired) {
-      this.executions.delete(executionId);
+      const errorMsg = `Workbench Agent 要求人工交互确认 (runId=${result.runId})，入口 A 无法自动作答`;
+      await this.db
+        .update(agentExecutions)
+        .set({ status: 'failed', lastError: errorMsg, updatedAt: new Date() })
+        .where(eq(agentExecutions.idempotencyKey, state.idempotencyKey));
       return {
         executionId,
         status: 'failed',
-        error: `Workbench Agent 要求人工交互确认 (runId=${result.runId})，入口 A 无法自动作答`,
+        error: errorMsg,
       };
     }
     if (ACTIVE_STATUSES.has(result.status)) {
       return { executionId, status: 'running' };
     }
-    this.executions.delete(executionId);
+
+    const unknownMsg = `Workbench Agent 返回未知状态: ${result.status}`;
+    await this.db
+      .update(agentExecutions)
+      .set({ status: 'failed', lastError: unknownMsg, updatedAt: new Date() })
+      .where(eq(agentExecutions.idempotencyKey, state.idempotencyKey));
     return {
       executionId,
       status: 'failed',
-      error: `Workbench Agent 返回未知状态: ${result.status}`,
+      error: unknownMsg,
     };
   }
 
-  private async parseEnvelope<T>(response: Response): Promise<T> {
+  private async parseEnvelope<T>(
+    response: Response,
+    dataSchema: z.ZodType<T>,
+  ): Promise<T> {
     if (!response.ok) {
       throw new PlatformIntegrationError(classifyHttpStatus(response.status));
     }
-    let payload: { code?: number; message?: string; data?: T };
+    let rawJson: unknown;
     try {
-      payload = (await response.json()) as { code?: number; message?: string; data?: T };
+      rawJson = await response.json();
     } catch {
       throw new WorkbenchError('invalid_response', 'Invalid Workbench response');
     }
-    if (payload.code !== 0 || payload.data === undefined) {
+    const envelope = workbenchEnvelopeSchema.safeParse(rawJson);
+    if (!envelope.success || envelope.data.code !== 0) {
       throw new PlatformIntegrationError('CONTRACT_MISMATCH');
     }
-    return payload.data;
+    const parsedData = dataSchema.safeParse(envelope.data.data);
+    if (!parsedData.success) {
+      throw new PlatformIntegrationError('CONTRACT_MISMATCH');
+    }
+    return parsedData.data;
   }
 }

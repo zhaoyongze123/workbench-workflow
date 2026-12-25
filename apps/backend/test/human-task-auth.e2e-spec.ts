@@ -66,12 +66,15 @@ async function sleep(ms: number): Promise<void> {
 describe('人工任务身份鉴权与角色权限校验 (e2e)', () => {
   let app: INestApplication<App>;
   let prevAuthEnabled: string | undefined;
+  let prevDevBypass: string | undefined;
   let prevSecret: string | undefined;
 
   beforeAll(async () => {
     prevAuthEnabled = process.env.WORKBENCH_GATEWAY_AUTH_ENABLED;
+    prevDevBypass = process.env.WORKBENCH_DEV_AUTH_BYPASS;
     prevSecret = process.env.WORKBENCH_GATEWAY_SIGNING_SECRET;
-    process.env.WORKBENCH_GATEWAY_AUTH_ENABLED = 'true';
+    delete process.env.WORKBENCH_GATEWAY_AUTH_ENABLED;
+    delete process.env.WORKBENCH_DEV_AUTH_BYPASS;
     process.env.WORKBENCH_GATEWAY_SIGNING_SECRET = SIGNING_SECRET;
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -91,6 +94,11 @@ describe('人工任务身份鉴权与角色权限校验 (e2e)', () => {
       delete process.env.WORKBENCH_GATEWAY_AUTH_ENABLED;
     } else {
       process.env.WORKBENCH_GATEWAY_AUTH_ENABLED = prevAuthEnabled;
+    }
+    if (prevDevBypass === undefined) {
+      delete process.env.WORKBENCH_DEV_AUTH_BYPASS;
+    } else {
+      process.env.WORKBENCH_DEV_AUTH_BYPASS = prevDevBypass;
     }
     if (prevSecret === undefined) {
       delete process.env.WORKBENCH_GATEWAY_SIGNING_SECRET;
@@ -235,7 +243,98 @@ describe('人工任务身份鉴权与角色权限校验 (e2e)', () => {
           'HUMAN_TASK_UNAUTHORIZED',
         );
 
-        // 4. 合法 HMAC 签名且具备授权角色 ['reviewer'] -> 201，真实恢复并记录审计
+        // 4. 合法 HMAC 签名且具备授权角色 ['reviewer'] -> 200/201，跨用户场景下（所有者 user-a 与审核人 user-b）
+        // 审核人列表中可见、无关用户 user-c 不可见且禁止提交
+        const ownerHeaders = buildGatewayHeaders({
+          userId: 'u-owner-1',
+          username: 'owner.alice',
+          roles: ['member'],
+        });
+        const assigneeHeaders = buildGatewayHeaders({
+          userId: 'u-reviewer-b',
+          username: 'bob.reviewer',
+          roles: ['reviewer'],
+        });
+        const strangerHeaders = buildGatewayHeaders({
+          userId: 'u-stranger-c',
+          username: 'charlie.stranger',
+          roles: ['member'],
+        });
+
+        // 先验证跨用户列表可见性：所有者自己创建并指派给 reviewer，bob.reviewer 可在待办中看到
+        const crossCreate = await request(app.getHttpServer())
+          .post('/api/workflows')
+          .set(ownerHeaders)
+          .send({ name: `cross-human-${Date.now()}`, canvas, business })
+          .expect(201);
+        const crossWfId = (crossCreate.body as { id: string }).id;
+        try {
+          await request(app.getHttpServer())
+            .post(`/api/workflows/${crossWfId}/publish`)
+            .set(ownerHeaders)
+            .expect(201);
+          const crossRunRes = await request(app.getHttpServer())
+            .post(`/api/workflows/${crossWfId}/runs`)
+            .set(ownerHeaders)
+            .send({ input: { topic: 'cross-user-check' } })
+            .expect(201);
+          const crossRunId = (crossRunRes.body as { runId: string }).runId;
+
+          let crossHumanTaskId: string | null = null;
+          const crossDeadline = Date.now() + 15_000;
+          while (Date.now() < crossDeadline) {
+            const r = await request(app.getHttpServer())
+              .get(`/api/runs/${crossRunId}`)
+              .set(ownerHeaders)
+              .expect(200);
+            const active = (r.body as { tasks: Array<{ taskId: string; taskType: string; status: string }> }).tasks.find(
+              (t) => t.taskType === 'HUMAN' && (t.status === 'IN_PROGRESS' || t.status === 'SCHEDULED'),
+            );
+            if (active) {
+              crossHumanTaskId = active.taskId;
+              break;
+            }
+            await sleep(200);
+          }
+          expect(crossHumanTaskId).toBeTruthy();
+
+          const listForAssignee = await request(app.getHttpServer())
+            .get('/api/human-tasks')
+            .set(assigneeHeaders)
+            .expect(200);
+          expect(
+            (listForAssignee.body as Array<{ taskId: string }>).some(
+              (item) => item.taskId === crossHumanTaskId,
+            ),
+          ).toBe(true);
+
+          const listForStranger = await request(app.getHttpServer())
+            .get('/api/human-tasks')
+            .set(strangerHeaders)
+            .expect(200);
+          expect(
+            (listForStranger.body as Array<{ taskId: string }>).some(
+              (item) => item.taskId === crossHumanTaskId,
+            ),
+          ).toBe(false);
+
+          await request(app.getHttpServer())
+            .post(`/api/runs/${crossRunId}/human-tasks/${crossHumanTaskId}/complete`)
+            .set(strangerHeaders)
+            .send({ output: { approved: true } })
+            .expect(403);
+
+          await request(app.getHttpServer())
+            .post(`/api/runs/${crossRunId}/human-tasks/${crossHumanTaskId}/complete`)
+            .set(assigneeHeaders)
+            .send({ output: { approved: true } })
+            .expect(201);
+        } finally {
+          await request(app.getHttpServer())
+            .delete(`/api/workflows/${crossWfId}`)
+            .set(ownerHeaders);
+        }
+
         await request(app.getHttpServer())
           .get('/api/human-tasks')
           .set(reviewerHeaders)

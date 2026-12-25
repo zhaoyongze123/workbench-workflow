@@ -154,11 +154,12 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         !Array.isArray(inputData.inputs)
           ? (inputData.inputs as Record<string, unknown>)
           : undefined;
+      const nodeId = (task.referenceTaskName ?? task.taskId).replace(/(__\d+)+$/, '');
       const session: 'isolated' | 'run' =
         inputData.session === 'run' ? 'run' : 'isolated';
       const existingSessionId =
         session === 'run'
-          ? await this.loadRunSession(task.workflowInstanceId, agentCode)
+          ? await this.loadRunSession(task.workflowInstanceId, nodeId, agentCode)
           : undefined;
       const idempotencyKey = `${task.workflowInstanceId}:${task.referenceTaskName ?? task.taskId}:${task.iteration ?? 0}`;
 
@@ -173,9 +174,12 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         session,
         sessionId: existingSessionId,
         idempotencyKey,
+        conductorWorkflowId: task.workflowInstanceId,
+        conductorTaskId: task.taskId,
+        nodeId,
       });
       if (session === 'run' && sessionId) {
-        await this.saveRunSession(task.workflowInstanceId, agentCode, sessionId);
+        await this.saveRunSession(task.workflowInstanceId, nodeId, agentCode, sessionId);
       }
       await this.conductor.updateTask({
         workflowInstanceId: task.workflowInstanceId,
@@ -265,6 +269,9 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
           // 仅最后一步强制 outputSchema；若提前 done 则下方兜底校验
           outputSchema: isLast ? outputSchema : undefined,
           idempotencyKey: `${task.workflowInstanceId}:${task.referenceTaskName ?? task.taskId}:step:${step}`,
+          conductorWorkflowId: task.workflowInstanceId,
+          conductorTaskId: task.taskId,
+          nodeId: (task.referenceTaskName ?? task.taskId).replace(/(__\d+)+$/, ''),
         });
         history.push({ step, agentCode, output: stepOutput });
         lastOutput = stepOutput;
@@ -323,6 +330,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
 
   private async loadRunSession(
     conductorWorkflowId: string,
+    nodeId: string,
     agentCode: string,
   ): Promise<string | undefined> {
     const [row] = await this.db
@@ -331,6 +339,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
       .where(
         and(
           eq(workflowRunSessions.conductorWorkflowId, conductorWorkflowId),
+          eq(workflowRunSessions.nodeId, nodeId),
           eq(workflowRunSessions.agentCode, agentCode),
         ),
       )
@@ -340,6 +349,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
 
   private async saveRunSession(
     conductorWorkflowId: string,
+    nodeId: string,
     agentCode: string,
     sessionId: string,
   ): Promise<void> {
@@ -347,6 +357,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
       .insert(workflowRunSessions)
       .values({
         conductorWorkflowId,
+        nodeId,
         agentCode,
         sessionId,
         updatedAt: new Date(),
@@ -354,6 +365,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
       .onConflictDoUpdate({
         target: [
           workflowRunSessions.conductorWorkflowId,
+          workflowRunSessions.nodeId,
           workflowRunSessions.agentCode,
         ],
         set: {
@@ -371,6 +383,9 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
     session?: 'isolated' | 'run';
     sessionId?: string;
     idempotencyKey?: string;
+    conductorWorkflowId?: string;
+    conductorTaskId?: string;
+    nodeId?: string;
   }): Promise<{ outputData: Record<string, JsonValue>; sessionId?: string }> {
     const handle = await this.workbench.executeAgent({
       agentId: params.agentCode,
@@ -380,6 +395,9 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
       session: params.session,
       sessionId: params.sessionId,
       idempotencyKey: params.idempotencyKey,
+      conductorWorkflowId: params.conductorWorkflowId,
+      conductorTaskId: params.conductorTaskId,
+      nodeId: params.nodeId,
     });
     const result = await this.waitForExecution(handle.executionId);
     if (result.status !== 'succeeded') {

@@ -4,6 +4,7 @@ import { DiscoveryModule } from '@nestjs/core';
 import { DeepSeekAgentAdapter } from './deepseek.adapter.js';
 import { WorkbenchAuthGuard } from './workbench-auth.guard.js';
 import { WorkbenchController } from './workbench.controller.js';
+import { WorkbenchOpenApiGuard } from './workbench-openapi.guard.js';
 import { WorkbenchPlatformAdapter } from './workbench-platform.adapter.js';
 import { WorkbenchSdkBridge } from './workbench-sdk.bridge.js';
 import {
@@ -24,6 +25,7 @@ import {
   providers: [
     WorkbenchSdkBridge,
     WorkbenchAuthGuard,
+    WorkbenchOpenApiGuard,
     WorkbenchPlatformAdapter,
     DeepSeekAgentAdapter,
     {
@@ -48,6 +50,7 @@ import {
     WORKBENCH_PLATFORM_PORT,
     WorkbenchSdkBridge,
     WorkbenchAuthGuard,
+    WorkbenchOpenApiGuard,
   ],
 })
 export class WorkbenchModule {}

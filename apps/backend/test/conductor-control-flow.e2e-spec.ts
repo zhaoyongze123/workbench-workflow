@@ -221,9 +221,13 @@ async function deleteWorkflowQuietly(
 describe('Conductor 控制流真实端到端回归测试', () => {
   let app: INestApplication<App>;
   let baseUrl: string;
+  let prevDevBypass: string | undefined;
   const stubWorkbench = new StubWorkbenchPort();
 
   beforeAll(async () => {
+    prevDevBypass = process.env.WORKBENCH_DEV_AUTH_BYPASS;
+    process.env.WORKBENCH_DEV_AUTH_BYPASS = 'true';
+
     const conductorUrl =
       process.env.CONDUCTOR_URL?.trim() || 'http://localhost:8080';
     const healthRes = await fetch(`${conductorUrl}/health`);
@@ -253,6 +257,11 @@ describe('Conductor 控制流真实端到端回归测试', () => {
   });
 
   afterAll(async () => {
+    if (prevDevBypass === undefined) {
+      delete process.env.WORKBENCH_DEV_AUTH_BYPASS;
+    } else {
+      process.env.WORKBENCH_DEV_AUTH_BYPASS = prevDevBypass;
+    }
     if (app) {
       await app.close();
     }

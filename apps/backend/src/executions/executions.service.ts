@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
@@ -27,6 +28,7 @@ import {
 } from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
+  agentExecutions,
   triggerRecords,
   workflowRuns,
   workflows,
@@ -38,7 +40,12 @@ import {
   ConductorAdapter,
   ConductorRequestError,
 } from '../integrations/conductor/conductor.adapter.js';
-import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.port.js';
+import {
+  UnsupportedCapabilityError,
+  WORKBENCH_PORT,
+  type WorkbenchPort,
+  type WorkbenchUserIdentity,
+} from '../integrations/workbench/workbench.port.js';
 import { WorkflowsService } from '../workflows/workflows.service.js';
 
 const runIdSchema = z.string().uuid();
@@ -180,10 +187,13 @@ const ACTIVE_RUN_STATUSES = new Set([
 
 @Injectable()
 export class ExecutionsService {
+  private readonly logger = new Logger(ExecutionsService.name);
+
   constructor(
     @Inject(DATABASE) private readonly db: Database,
     private readonly conductor: ConductorAdapter,
     private readonly workflows: WorkflowsService,
+    @Inject(WORKBENCH_PORT) private readonly workbench: WorkbenchPort,
   ) {}
 
   /**
@@ -261,54 +271,64 @@ export class ExecutionsService {
       return reject('INVALID_START_INPUT', validation.message, parsed.data.input);
     }
 
-    // 并发拒绝策略：存在运行中/暂停中的正式运行时拒绝新运行，避免重复执行
-    if (
-      workflow.concurrencyPolicy === 'reject' &&
-      (await this.hasActiveProductionRun(workflow.id))
-    ) {
-      return reject(
-        'CONCURRENT_RUN_REJECTED',
-        '工作流存在进行中的运行，当前并发策略为拒绝新运行',
-        validation.value,
-      );
+    // 并发拒绝策略：使用 PostgreSQL 咨询锁串行化同工作流的“活跃检查 + 启动 + 落库”，避免并发竞态
+    const useRejectLock = workflow.concurrencyPolicy === 'reject';
+    const lockKey = `workflow_start:${workflow.id}`;
+    if (useRejectLock) {
+      await this.db.execute(sql`SELECT pg_advisory_lock(hashtext(${lockKey}))`);
     }
 
     let conductorWorkflowId: string;
+    let run: typeof workflowRuns.$inferSelect;
     try {
-      conductorWorkflowId = await this.conductor.startWorkflow(
-        toConductorWorkflowName(workflow.id),
-        workflow.publishedVersion,
-        validation.value,
-      );
-    } catch (error) {
-      if (error instanceof ConductorRequestError) {
-        await this.recordTrigger(
-          workflow.id,
-          triggerId,
-          source,
-          'rejected',
-          `CONDUCTOR_START_FAILED: ${error.message}`,
+      if (useRejectLock && (await this.hasActiveProductionRun(workflow.id))) {
+        return reject(
+          'CONCURRENT_RUN_REJECTED',
+          '工作流存在进行中的运行，当前并发策略为拒绝新运行',
           validation.value,
         );
-        throw new BadGatewayException({
-          code: 'CONDUCTOR_START_FAILED',
-          message: `启动 Conductor 工作流失败: ${error.message}`,
-        });
       }
-      throw error;
-    }
 
-    const [run] = await this.db
-      .insert(workflowRuns)
-      .values({
-        workflowId: workflow.id,
-        workflowVersion: workflow.publishedVersion,
-        source,
-        triggerId,
-        conductorWorkflowId,
-        input: validation.value,
-      })
-      .returning();
+      try {
+        conductorWorkflowId = await this.conductor.startWorkflow(
+          toConductorWorkflowName(workflow.id),
+          workflow.publishedVersion,
+          validation.value,
+        );
+      } catch (error) {
+        if (error instanceof ConductorRequestError) {
+          await this.recordTrigger(
+            workflow.id,
+            triggerId,
+            source,
+            'rejected',
+            `CONDUCTOR_START_FAILED: ${error.message}`,
+            validation.value,
+          );
+          throw new BadGatewayException({
+            code: 'CONDUCTOR_START_FAILED',
+            message: `启动 Conductor 工作流失败: ${error.message}`,
+          });
+        }
+        throw error;
+      }
+
+      [run] = await this.db
+        .insert(workflowRuns)
+        .values({
+          workflowId: workflow.id,
+          workflowVersion: workflow.publishedVersion,
+          source,
+          triggerId,
+          conductorWorkflowId,
+          input: validation.value,
+        })
+        .returning();
+    } finally {
+      if (useRejectLock) {
+        await this.db.execute(sql`SELECT pg_advisory_unlock(hashtext(${lockKey}))`);
+      }
+    }
 
     await this.recordTrigger(
       workflow.id,
@@ -732,7 +752,9 @@ export class ExecutionsService {
       });
     }
 
-    // 1. 服务端权限校验（当携带已校验的 Workbench 身份时按指定处理人或授权角色校验）
+    // 1. 服务端权限校验：
+    // - 若任务配置了指定处理人或授权角色，仅允许命中者提交（不要求同时是工作流所有者）；
+    // - 若未配置处理人/角色，仅允许工作流所有者提交，禁止其他登录用户越权提交。
     const taskInput = isRecord(task.inputData) ? task.inputData : {};
     const assigneeRoles = Array.isArray(taskInput.assigneeRoles)
       ? taskInput.assigneeRoles.filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
@@ -740,19 +762,11 @@ export class ExecutionsService {
     const assigneeUsers = Array.isArray(taskInput.assigneeUsers)
       ? taskInput.assigneeUsers.filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
       : [];
-    if (currentUser && (assigneeRoles.length > 0 || assigneeUsers.length > 0)) {
-      const userMatched =
-        assigneeUsers.includes(currentUser.userId) ||
-        assigneeUsers.includes(currentUser.username);
-      const roleMatched = currentUser.roles.some((role) =>
-        assigneeRoles.includes(role),
-      );
-      if (!userMatched && !roleMatched) {
-        throw new ForbiddenException({
-          code: 'HUMAN_TASK_UNAUTHORIZED',
-          message: `当前用户（${currentUser.username}）不在该人工任务的授权角色或指定处理人范围内`,
-        });
-      }
+    if (currentUser && !isHumanTaskAuthorized(currentUser, row.ownerUserId, assigneeUsers, assigneeRoles)) {
+      throw new ForbiddenException({
+        code: 'HUMAN_TASK_UNAUTHORIZED',
+        message: `当前用户（${currentUser.username}）无权处理该人工任务`,
+      });
     }
 
     // 2. 服务端按节点声明的 outputSchema 严格校验提交内容
@@ -956,19 +970,51 @@ export class ExecutionsService {
     );
   }
 
-  /** 取消运行：调用 Conductor 原生 terminate 接口，当前运行与当前状态实时回读 */
+  /** 取消运行：调用 Conductor 原生 terminate 接口，并尝试通知外部 Agent 取消 */
   async cancelRun(
     runId: string,
     reason?: string,
     currentUser?: WorkbenchUserIdentity,
   ): Promise<RunView> {
-    return this.runControlAction(
+    const view = await this.runControlAction(
       runId,
       '取消运行',
       (workflowId) =>
         this.conductor.terminateWorkflow(workflowId, reason ?? '用户取消运行'),
       currentUser,
     );
+    const pendingAgentExecs = await this.db
+      .select()
+      .from(agentExecutions)
+      .where(
+        and(
+          eq(agentExecutions.conductorWorkflowId, view.conductorWorkflowId),
+          inArray(agentExecutions.status, ['submitting', 'running']),
+        ),
+      );
+    for (const exec of pendingAgentExecs) {
+      if (!exec.remoteRunId) continue;
+      try {
+        await this.workbench.cancelExecution(exec.remoteRunId);
+        await this.db
+          .update(agentExecutions)
+          .set({ status: 'cancelled', updatedAt: new Date() })
+          .where(eq(agentExecutions.idempotencyKey, exec.idempotencyKey));
+      } catch (error) {
+        if (error instanceof UnsupportedCapabilityError) {
+          this.logger.warn(
+            `工作流已取消，但平台暂不支持取消远端 Agent 执行 (remoteRunId=${exec.remoteRunId})`,
+          );
+        } else {
+          this.logger.warn(
+            `取消远端 Agent 执行失败 (remoteRunId=${exec.remoteRunId}): ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      }
+    }
+    return view;
   }
 
   async pauseRun(
@@ -1086,8 +1132,9 @@ export class ExecutionsService {
   }
 
   /**
-   * 人工任务中心：从最近运行的真实 Conductor 任务中提取 HUMAN 任务，
-   * 并关联工作流节点配置给出标题、处理角色与输出约定。
+   * 人工任务中心：从真实 Conductor 任务中提取 HUMAN 任务，
+   * 按任务被指派人 / 角色（未配置时回退到工作流所有者）独立过滤，
+   * 确保跨用户审核人能够看到并处理分配给自己的待办任务。
    */
   async listHumanTasks(
     params: {
@@ -1098,72 +1145,92 @@ export class ExecutionsService {
   ): Promise<HumanTaskView[]> {
     const statusFilter = params.status ?? 'pending';
     const limit = Math.min(Math.max(params.limit ?? 50, 1), 100);
-    const runs = await this.listRecentRunViews(80, currentUser);
-    const matchingPairs: Array<{ run: RunView; task: RunTaskView }> = [];
-    for (const run of runs) {
+    const runRows = await this.db
+      .select({
+        run: workflowRuns,
+        workflowName: workflows.name,
+        ownerUserId: workflows.ownerUserId,
+        businessConfig: workflows.businessConfig,
+        publishedSnapshot: workflows.publishedSnapshot,
+      })
+      .from(workflowRuns)
+      .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
+      .orderBy(desc(workflowRuns.createdAt))
+      .limit(300);
+
+    const viewsWithMeta = await mapWithConcurrency(runRows, 12, async (row) => ({
+      view: await this.buildRunView(row.run, row.workflowName),
+      ownerUserId: row.ownerUserId,
+      businessConfig: row.businessConfig,
+      publishedSnapshot: row.publishedSnapshot,
+    }));
+
+    const items: HumanTaskView[] = [];
+    for (const { view: run, ownerUserId, businessConfig, publishedSnapshot } of viewsWithMeta) {
+      const business = publishedSnapshot?.business ?? businessConfig;
       for (const task of run.tasks) {
         if (task.taskType !== 'HUMAN' || !task.taskId) continue;
         const taskStatus = task.status ?? '';
         const isPending =
           taskStatus === 'IN_PROGRESS' || taskStatus === 'SCHEDULED';
         if (statusFilter === 'pending' && !isPending) continue;
-        matchingPairs.push({ run, task });
-      }
-    }
-    if (matchingPairs.length === 0) return [];
 
-    const workflowIds = [...new Set(matchingPairs.map((item) => item.run.workflowId))];
-    const workflowRows = await this.db
-      .select({
-        id: workflows.id,
-        businessConfig: workflows.businessConfig,
-        publishedSnapshot: workflows.publishedSnapshot,
-      })
-      .from(workflows)
-      .where(inArray(workflows.id, workflowIds));
-    const workflowById = new Map(workflowRows.map((row) => [row.id, row]));
-    const items: HumanTaskView[] = [];
-    for (const { run, task } of matchingPairs) {
-      const workflowRow = workflowById.get(run.workflowId);
-      const business =
-        workflowRow?.publishedSnapshot?.business ?? workflowRow?.businessConfig;
-      const taskStatus = task.status ?? '';
-      const nodeId = task.referenceTaskName
-        ? task.referenceTaskName.replace(/(__\d+)+$/, '')
-        : null;
-      const nodeConfig = nodeId ? business?.nodes[nodeId] : undefined;
-      const humanConfig =
-        nodeConfig && nodeConfig.kind === 'human' ? nodeConfig : undefined;
-      items.push({
-        runId: run.runId,
-        workflowId: run.workflowId,
-        workflowName: run.workflowName,
-        runStatus: run.status,
-        runKind: run.kind,
-        workflowVersion: run.workflowVersion,
-        taskId: task.taskId!,
-        referenceTaskName: task.referenceTaskName,
-        nodeId,
-        title:
-          humanConfig?.title ??
-          (typeof task.inputData.title === 'string'
-            ? task.inputData.title
-            : '人工任务'),
-        description:
-          humanConfig?.description ??
-          (typeof task.inputData.description === 'string'
-            ? task.inputData.description
-            : ''),
-        assigneeRoles: humanConfig?.assigneeRoles ?? [],
-        outputSchema: humanConfig?.outputSchema ?? [],
-        status: taskStatus,
-        inputData: task.inputData,
-        outputData: task.outputData,
-        iteration: task.iteration,
-        startTime: task.startTime,
-        endTime: task.endTime,
-        createdAt: run.createdAt,
-      });
+        const nodeId = task.referenceTaskName
+          ? task.referenceTaskName.replace(/(__\d+)+$/, '')
+          : null;
+        const nodeConfig = nodeId ? business?.nodes[nodeId] : undefined;
+        const humanConfig =
+          nodeConfig && nodeConfig.kind === 'human' ? nodeConfig : undefined;
+
+        const taskRoles = Array.isArray(task.inputData.assigneeRoles)
+          ? task.inputData.assigneeRoles.filter(
+              (r): r is string => typeof r === 'string' && r.trim().length > 0,
+            )
+          : (humanConfig?.assigneeRoles ?? []);
+        const taskUsers = Array.isArray(task.inputData.assigneeUsers)
+          ? task.inputData.assigneeUsers.filter(
+              (u): u is string => typeof u === 'string' && u.trim().length > 0,
+            )
+          : (humanConfig?.assigneeUsers ?? []);
+
+        if (
+          currentUser &&
+          !isHumanTaskAuthorized(currentUser, ownerUserId, taskUsers, taskRoles)
+        ) {
+          continue;
+        }
+
+        items.push({
+          runId: run.runId,
+          workflowId: run.workflowId,
+          workflowName: run.workflowName,
+          runStatus: run.status,
+          runKind: run.kind,
+          workflowVersion: run.workflowVersion,
+          taskId: task.taskId,
+          referenceTaskName: task.referenceTaskName,
+          nodeId,
+          title:
+            humanConfig?.title ??
+            (typeof task.inputData.title === 'string'
+              ? task.inputData.title
+              : '人工任务'),
+          description:
+            humanConfig?.description ??
+            (typeof task.inputData.description === 'string'
+              ? task.inputData.description
+              : ''),
+          assigneeRoles: taskRoles,
+          outputSchema: humanConfig?.outputSchema ?? [],
+          status: taskStatus,
+          inputData: task.inputData,
+          outputData: task.outputData,
+          iteration: task.iteration,
+          startTime: task.startTime,
+          endTime: task.endTime,
+          createdAt: run.createdAt,
+        });
+      }
     }
     items.sort((a, b) => (b.startTime ?? 0) - (a.startTime ?? 0));
     return items.slice(0, limit);
@@ -1175,6 +1242,7 @@ export class ExecutionsService {
   ): Promise<{
     run: typeof workflowRuns.$inferSelect;
     workflowName: string | null;
+    ownerUserId: string | null;
   }> {
     const parsedId = runIdSchema.safeParse(runId);
     if (!parsedId.success) {
@@ -1199,7 +1267,11 @@ export class ExecutionsService {
         message: '无权访问其他用户的运行记录',
       });
     }
-    return { run: row.run, workflowName: row.workflowName };
+    return {
+      run: row.run,
+      workflowName: row.workflowName,
+      ownerUserId: row.ownerUserId,
+    };
   }
 
   private async runControlAction(
@@ -1420,6 +1492,24 @@ function mapTask(task: Record<string, unknown>): RunTaskView {
         ? task.workflowInstanceId
         : null,
   };
+}
+
+function isHumanTaskAuthorized(
+  currentUser: WorkbenchUserIdentity,
+  workflowOwnerUserId: string | null,
+  assigneeUsers: string[],
+  assigneeRoles: string[],
+): boolean {
+  if (assigneeUsers.length > 0 || assigneeRoles.length > 0) {
+    const userMatched =
+      assigneeUsers.includes(currentUser.userId) ||
+      assigneeUsers.includes(currentUser.username);
+    const roleMatched = currentUser.roles.some((role) =>
+      assigneeRoles.includes(role),
+    );
+    return userMatched || roleMatched;
+  }
+  return workflowOwnerUserId === null || workflowOwnerUserId === currentUser.userId;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

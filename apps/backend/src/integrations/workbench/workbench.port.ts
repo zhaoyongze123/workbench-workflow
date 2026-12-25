@@ -1,3 +1,4 @@
+import type { UserSyncRequest } from '@basilos-ai/workbench-sdk';
 import type { SchemaField } from '@workbench-workflow/contracts';
 
 export const WORKBENCH_PORT = Symbol('WORKBENCH_PORT');
@@ -20,6 +21,10 @@ export interface AgentExecutionRequest {
   sessionId?: string;
   /** 幂等键（workflowInstanceId:taskRef:iteration），避免外部副作用任务因重试重复提交 */
   idempotencyKey?: string;
+  /** Conductor 关联元数据，用于持久化远端 Agent 执行记录以便重启/重试恢复 */
+  conductorWorkflowId?: string;
+  conductorTaskId?: string;
+  nodeId?: string;
 }
 
 export interface AgentExecutionHandle {
@@ -53,6 +58,8 @@ export interface WorkbenchUserIdentity {
 
 export interface SyncedWorkbenchUser {
   userId: string;
+  active: boolean;
+  version: number;
   username: string;
   displayName: string;
   email: string | null;
@@ -93,6 +100,38 @@ export interface WorkbenchCapabilityReadinessItem {
   note: string;
 }
 
+export interface DirectoryUser {
+  userId: string;
+  username: string;
+  displayName: string;
+  email?: string | null;
+  active: boolean;
+}
+
+export interface DirectoryRole {
+  roleCode: string;
+  roleName: string;
+  description?: string;
+}
+
+export interface OfflineDelegationGrant {
+  userId: string;
+  scopes: string[];
+  grantedAt: string;
+  expiresAt?: string;
+}
+
+export interface PlatformEventSubscription {
+  subscriptionId: string;
+  eventType: string;
+  active: boolean;
+}
+
+export interface InboxNotificationReceipt {
+  messageId: string;
+  acceptedAt: string;
+}
+
 /**
  * Workbench Agent 运行时适配口。
  * 业务模块与 Worker 只依赖此端口；具体调用通道由 Adapter 实现决定。
@@ -108,8 +147,8 @@ export interface WorkbenchPort {
 
 /**
  * Workbench 平台统一集成适配口（对齐 Workbench SDK 能力面）：
- * - 已接入层：SSO 身份识别、网关鉴权、用户同步、应用 Token 管理、Open API Scope 声明、应用能力发现与调用；
- * - 未开放层：用户/角色目录查询、离线用户委托、事件中心、站内信发送，统一抛出 UnsupportedCapabilityError。
+ * - 已接入层：SSO 身份识别、网关鉴权、官方用户同步协议、应用 Token 管理、Open API Scope 声明与校验；
+ * - 未开放层：用户/角色目录查询、离线用户委托、事件中心、站内信发送，定义完整业务契约并统一抛出 UnsupportedCapabilityError。
  */
 export interface WorkbenchPlatformPort {
   getAppManifest(): WorkbenchAppManifest;
@@ -118,7 +157,11 @@ export interface WorkbenchPlatformPort {
     headers: Record<string, string | string[] | undefined>,
   ): Promise<WorkbenchUserIdentity | null>;
   syncUser(identity: WorkbenchUserIdentity): Promise<SyncedWorkbenchUser>;
-  getSyncedUser(userId: string): SyncedWorkbenchUser | null;
+  applyUserSync(
+    workbenchUserId: string,
+    update: UserSyncRequest,
+  ): Promise<{ applied: boolean; version: number; active: boolean }>;
+  getSyncedUser(userId: string): Promise<SyncedWorkbenchUser | null>;
   getAppAccessToken(scopes?: string[]): Promise<string>;
   discoverAppCapabilities(appKey?: string): Promise<WorkbenchAppCapability[]>;
   invokeAppCapability(params: {
@@ -127,16 +170,21 @@ export interface WorkbenchPlatformPort {
     input: Record<string, unknown>;
     idempotencyKey?: string;
   }): Promise<unknown>;
-  listDirectoryUsers(): Promise<never>;
-  listDirectoryRoles(): Promise<never>;
-  requestOfflineDelegation(userId: string, scopes: string[]): Promise<never>;
-  subscribePlatformEvent(eventType: string): Promise<never>;
+  listDirectoryUsers(): Promise<DirectoryUser[]>;
+  listDirectoryRoles(): Promise<DirectoryRole[]>;
+  requestOfflineDelegation(
+    userId: string,
+    scopes: string[],
+  ): Promise<OfflineDelegationGrant>;
+  subscribePlatformEvent(
+    eventType: string,
+  ): Promise<PlatformEventSubscription>;
   sendInboxNotification(params: {
     recipientUsers?: string[];
     recipientRoles?: string[];
     title: string;
     content: string;
-  }): Promise<never>;
+  }): Promise<InboxNotificationReceipt>;
 }
 
 export class UnsupportedCapabilityError extends Error {

@@ -94,5 +94,13 @@ describe('classifyPlatformError', () => {
     expect(netClassified?.code).toBe('NETWORK_ERROR');
     expect(netClassified?.retryable).toBe(true);
     expect(netClassified?.message).not.toContain('10.0.0.5');
+
+    for (const status of [400, 404, 409, 422]) {
+      const classified = classifyPlatformError(
+        new WorkbenchError('http_error', `status ${status}`, status),
+      );
+      expect(classified?.code).toBe('CONTRACT_MISMATCH');
+      expect(classified?.retryable).toBe(false);
+    }
   });
 });
