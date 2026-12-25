@@ -27,9 +27,6 @@ function resolveBreadcrumb(pathname: string): BreadcrumbMeta {
   if (pathname.startsWith('/executions')) {
     return { group: '工作台', groupTo: '/', page: '执行中心' }
   }
-  if (pathname.startsWith('/settings/display')) {
-    return { group: '设置', groupTo: '/settings', page: '显示' }
-  }
   if (pathname.startsWith('/settings')) {
     return { group: '设置', groupTo: '/settings', page: '外观' }
   }

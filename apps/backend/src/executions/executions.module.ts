@@ -2,6 +2,9 @@ import { Module } from '@nestjs/common';
 import { ConductorModule } from '../integrations/conductor/conductor.module.js';
 import { WorkbenchModule } from '../integrations/workbench/workbench.module.js';
 import { WorkflowsModule } from '../workflows/workflows.module.js';
+import { ExecutionControlService } from './execution-control.service.js';
+import { ExecutionHumanTasksService } from './execution-human-tasks.service.js';
+import { ExecutionProjectionService } from './execution-projection.service.js';
 import { ExecutionsController } from './executions.controller.js';
 import { ExecutionsService } from './executions.service.js';
 
@@ -9,7 +12,17 @@ import { ExecutionsService } from './executions.service.js';
 @Module({
   imports: [ConductorModule, WorkbenchModule, WorkflowsModule],
   controllers: [ExecutionsController],
-  providers: [ExecutionsService],
-  exports: [ExecutionsService],
+  providers: [
+    ExecutionProjectionService,
+    ExecutionHumanTasksService,
+    ExecutionControlService,
+    ExecutionsService,
+  ],
+  exports: [
+    ExecutionProjectionService,
+    ExecutionHumanTasksService,
+    ExecutionControlService,
+    ExecutionsService,
+  ],
 })
 export class ExecutionsModule {}
