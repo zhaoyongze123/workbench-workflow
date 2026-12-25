@@ -41,6 +41,7 @@ export type PinnedSamplesMap = Record<string, Record<string, unknown>>
 export interface AgentConfigPatch {
   agentCode?: string
   instruction?: string
+  inheritUpstream?: boolean
   inputs?: Record<string, JsonValue>
   outputSchema?: SchemaField[]
 }

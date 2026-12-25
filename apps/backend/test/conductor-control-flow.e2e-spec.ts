@@ -25,6 +25,7 @@ import {
 interface RecordedAgentCall {
   agentId: string;
   instruction: string;
+  upstreamHandoff?: Record<string, unknown>;
   input?: Record<string, unknown>;
   session?: 'isolated' | 'run';
   sessionId?: string;
@@ -83,6 +84,7 @@ class StubWorkbenchPort implements WorkbenchPort {
     this.calls.push({
       agentId: req.agentId,
       instruction: req.instruction,
+      upstreamHandoff: req.upstreamHandoff,
       input: req.input,
       session: req.session,
       sessionId: req.sessionId,
@@ -1245,6 +1247,105 @@ describe('Conductor 控制流真实端到端回归测试', () => {
         expect(termRun.status).toBe('FAILED');
         expect(stubWorkbench.calls).toHaveLength(1);
         expect(termRun.reasonForIncompletion).toContain('APP_UNAUTHORIZED');
+      } finally {
+        await deleteWorkflowQuietly(app, workflowId);
+      }
+    },
+    35_000,
+  );
+
+  it(
+    '用例 9：自动接收上游成果与指定输入在真实 Conductor 中正交传递',
+    async () => {
+      let workflowId: string | null = null;
+      try {
+        const canvas: EditorCanvasDocument = {
+          nodes: [
+            { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 0 } },
+            { id: 'agent_a', kind: 'agent', label: '计算节点', position: { x: 140, y: 0 } },
+            { id: 'agent_b', kind: 'agent', label: '审核节点', position: { x: 280, y: 0 } },
+            { id: 'agent_c', kind: 'agent', label: '独立节点', position: { x: 420, y: 0 } },
+            { id: 'end', kind: 'end', label: '结束', position: { x: 560, y: 0 } },
+          ],
+          edges: [
+            { id: 'e1', source: 'start', target: 'agent_a' },
+            { id: 'e2', source: 'agent_a', target: 'agent_b' },
+            { id: 'e3', source: 'agent_b', target: 'agent_c' },
+            { id: 'e4', source: 'agent_c', target: 'end' },
+          ],
+        };
+        const business: WorkbenchBusinessConfig = {
+          nodes: {
+            start: {
+              kind: 'start',
+              inputSchema: [{ name: 'standard', type: 'string', required: true }],
+            },
+            agent_a: {
+              kind: 'agent',
+              agentCode: 'pricing-calc',
+              instruction: '生成计算报告',
+              outputSchema: [{ name: 'report', type: 'string', required: true }],
+            },
+            agent_b: {
+              kind: 'agent',
+              agentCode: 'compliance-reviewer',
+              instruction: '审核上游报告与标准',
+              inputs: { standard: '${workflow.input.standard}' },
+              outputSchema: [{ name: 'verdict', type: 'string', required: true }],
+            },
+            agent_c: {
+              kind: 'agent',
+              agentCode: 'approval-notifier',
+              instruction: '独立发送通知',
+              inheritUpstream: false,
+              inputs: { standard: '${workflow.input.standard}' },
+              outputSchema: [{ name: 'sent', type: 'boolean', required: true }],
+            },
+            end: {
+              kind: 'end',
+              outputs: [{ name: 'verdict', value: '${agent_b.output.verdict}' }],
+            },
+          },
+        };
+
+        workflowId = await createAndPublishWorkflow(app, {
+          name: `e2e-upstream-handoff-${Date.now()}`,
+          canvas,
+          business,
+        });
+        stubWorkbench.reset((req) => {
+          if (req.agentId === 'pricing-calc') {
+            return { report: 'total=998' };
+          }
+          if (req.agentId === 'compliance-reviewer') {
+            return { verdict: 'pass' };
+          }
+          return { sent: true };
+        });
+
+        const runId = await startWorkflowRun(app, workflowId, {
+          standard: 'GB-2026',
+        });
+        const completed = await waitForRun(app, runId, (r) =>
+          TERMINAL_STATUSES.has(r.status),
+        );
+        expect(completed.status).toBe('COMPLETED');
+        expect(completed.output).toEqual({ verdict: 'pass' });
+
+        expect(stubWorkbench.calls).toHaveLength(3);
+        const [callA, callB, callC] = stubWorkbench.calls;
+        expect(callA.upstreamHandoff).toBeUndefined();
+        expect(callB.upstreamHandoff).toEqual({
+          agent_a: {
+            nodeId: 'agent_a',
+            label: '计算节点',
+            kind: 'agent',
+            output: { report: 'total=998' },
+          },
+        });
+        expect(callB.input).toEqual({ standard: 'GB-2026' });
+        expect(callC.upstreamHandoff).toBeUndefined();
+        expect(callC.input).toEqual({ standard: 'GB-2026' });
       } finally {
         await deleteWorkflowQuietly(app, workflowId);
       }

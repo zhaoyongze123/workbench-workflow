@@ -154,6 +154,13 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         !Array.isArray(inputData.inputs)
           ? (inputData.inputs as Record<string, unknown>)
           : undefined;
+      const rawUpstreamHandoff =
+        inputData.upstreamHandoff !== null &&
+        typeof inputData.upstreamHandoff === 'object' &&
+        !Array.isArray(inputData.upstreamHandoff) &&
+        Object.keys(inputData.upstreamHandoff as Record<string, unknown>).length > 0
+          ? (inputData.upstreamHandoff as Record<string, unknown>)
+          : undefined;
       const nodeId = (task.referenceTaskName ?? task.taskId).replace(/(__\d+)+$/, '');
       const session: 'isolated' | 'run' =
         inputData.session === 'run' ? 'run' : 'isolated';
@@ -169,6 +176,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
       const { outputData, sessionId } = await this.executeAgentOnce({
         agentCode,
         instruction,
+        upstreamHandoff: rawUpstreamHandoff,
         inputs,
         outputSchema,
         session,
@@ -378,6 +386,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
   private async executeAgentOnce(params: {
     agentCode: string;
     instruction: string;
+    upstreamHandoff?: Record<string, unknown>;
     inputs?: Record<string, unknown>;
     outputSchema?: SchemaField[];
     session?: 'isolated' | 'run';
@@ -390,6 +399,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
     const handle = await this.workbench.executeAgent({
       agentId: params.agentCode,
       instruction: params.instruction,
+      upstreamHandoff: params.upstreamHandoff,
       input: params.inputs,
       outputSchema: params.outputSchema,
       session: params.session,

@@ -13,6 +13,8 @@ export interface AgentSummary {
 export interface AgentExecutionRequest {
   agentId: string;
   instruction: string;
+  /** 自动接收的直接上游节点成果（与显式 inputs 正交，互不覆盖） */
+  upstreamHandoff?: Record<string, unknown>;
   input?: Record<string, unknown>;
   /** 输出约定：Worker 从任务输入透传，适配器用于约束 Agent 返回结构化 JSON */
   outputSchema?: SchemaField[];

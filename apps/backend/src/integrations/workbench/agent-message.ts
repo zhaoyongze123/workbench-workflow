@@ -3,12 +3,20 @@ import type { AgentExecutionRequest } from './workbench.port.js';
 export const AGENT_SYSTEM_PROMPT =
   '你是 Workbench Workflow 中某个 Agent 节点的执行体。请严格完成节点指令，并只输出一个 json 对象，不要输出 Markdown 代码块或额外解释。';
 
-/** 构造与具体平台无关的节点消息：指令 + 显式输入 + 输出约定 */
+/** 构造与具体平台无关的节点消息：指令 + 上游交接成果 + 显式输入 + 输出约定 */
 export function buildAgentUserMessage(request: AgentExecutionRequest): string {
   const sections: string[] = ['[节点任务指令]', request.instruction.trim() || '请完成当前节点任务。'];
 
+  if (request.upstreamHandoff && Object.keys(request.upstreamHandoff).length > 0) {
+    sections.push(
+      '',
+      '[上游任务成果（自动接收）]',
+      JSON.stringify(request.upstreamHandoff, null, 2),
+    );
+  }
+
   if (request.input && Object.keys(request.input).length > 0) {
-    sections.push('', '[输入参数]', JSON.stringify(request.input, null, 2));
+    sections.push('', '[指定输入参数]', JSON.stringify(request.input, null, 2));
   }
 
   if (request.outputSchema && request.outputSchema.length > 0) {

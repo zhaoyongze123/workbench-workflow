@@ -741,6 +741,76 @@ describe('compileWorkflowDraft', () => {
       report: '${summary_agent.output.report}',
     });
   });
+
+  it('Agent 自动接收上游成果与指定输入正交编译', () => {
+    const canvas: EditorCanvasDocument = {
+      nodes: [
+        { id: 'start', kind: 'start', label: 'Start', position: { x: 0, y: 0 } },
+        { id: 'agent_a', kind: 'agent', label: '计算助手', position: { x: 100, y: 0 } },
+        { id: 'agent_b', kind: 'agent', label: '审核助手', position: { x: 200, y: 0 } },
+        { id: 'agent_c', kind: 'agent', label: '独立助手', position: { x: 300, y: 0 } },
+        { id: 'end', kind: 'end', label: 'End', position: { x: 400, y: 0 } },
+      ],
+      edges: [
+        { id: 'e1', source: 'start', target: 'agent_a' },
+        { id: 'e2', source: 'agent_a', target: 'agent_b' },
+        { id: 'e3', source: 'agent_b', target: 'agent_c' },
+        { id: 'e4', source: 'agent_c', target: 'end' },
+      ],
+    };
+    const business: WorkbenchBusinessConfig = {
+      nodes: {
+        start: {
+          kind: 'start',
+          inputSchema: [{ name: 'rule', type: 'string', required: true }],
+        },
+        agent_a: {
+          kind: 'agent',
+          agentCode: 'calc-agent',
+          instruction: '计算',
+        },
+        agent_b: {
+          kind: 'agent',
+          agentCode: 'review-agent',
+          instruction: '审核',
+          inputs: { rule: '${workflow.input.rule}' },
+        },
+        agent_c: {
+          kind: 'agent',
+          agentCode: 'isolated-agent',
+          instruction: '独立处理',
+          inheritUpstream: false,
+          inputs: { rule: '${workflow.input.rule}' },
+        },
+        end: { kind: 'end', outputs: [] },
+      },
+    };
+    const compiled = compileWorkflowDraft({ workflowId: 'demo', version: 1, canvas, business });
+    const [taskA, taskB, taskC] = compiled.workflowDef.tasks as Array<{
+      inputParameters: Record<string, unknown>;
+    }>;
+
+    // 紧接 start 的节点不生成 upstreamHandoff
+    expect(taskA.inputParameters.inheritUpstream).toBe(true);
+    expect(taskA.inputParameters.upstreamHandoff).toEqual({});
+
+    // 默认开启 inheritUpstream 且与显式 inputs 分离
+    expect(taskB.inputParameters.inheritUpstream).toBe(true);
+    expect(taskB.inputParameters.upstreamHandoff).toEqual({
+      agent_a: {
+        nodeId: 'agent_a',
+        label: '计算助手',
+        kind: 'agent',
+        output: '${agent_a.output}',
+      },
+    });
+    expect(taskB.inputParameters.inputs).toEqual({ rule: '${workflow.input.rule}' });
+
+    // 关闭 inheritUpstream 后不接收上游成果，仅保留 inputs
+    expect(taskC.inputParameters.inheritUpstream).toBe(false);
+    expect(taskC.inputParameters.upstreamHandoff).toEqual({});
+    expect(taskC.inputParameters.inputs).toEqual({ rule: '${workflow.input.rule}' });
+  });
 });
 
 describe('schema validation', () => {

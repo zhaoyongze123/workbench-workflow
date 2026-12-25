@@ -433,6 +433,29 @@ class DraftCompiler {
         node.id,
       );
     }
+    const inheritUpstream = config.inheritUpstream ?? true;
+    const upstreamHandoff: Record<string, JsonValue> = {};
+    if (inheritUpstream) {
+      const incomingEdges = this.incoming.get(node.id) ?? [];
+      for (const edge of incomingEdges) {
+        const src = this.nodes.get(edge.source);
+        if (
+          src &&
+          (src.kind === 'agent' ||
+            src.kind === 'human' ||
+            src.kind === 'supervisor' ||
+            src.kind === 'join')
+        ) {
+          upstreamHandoff[src.id] = {
+            nodeId: src.id,
+            label: src.label,
+            kind: src.kind,
+            output: `\${${src.id}.output}`,
+          };
+        }
+      }
+    }
+
     return {
       name: WORKBENCH_AGENT_TASK_NAME,
       taskReferenceName: node.id,
@@ -441,6 +464,8 @@ class DraftCompiler {
       inputParameters: {
         agentCode: config.agentCode,
         instruction: config.instruction,
+        inheritUpstream,
+        upstreamHandoff,
         inputs: toJsonValue(config.inputs ?? {}),
         outputSchema: toJsonValue(config.outputSchema ?? []),
         session: config.session ?? 'isolated',

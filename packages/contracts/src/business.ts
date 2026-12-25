@@ -45,6 +45,8 @@ export const agentNodeConfigSchema = z
     agentCode: z.string(),
     /** 任务指令，支持内嵌 Conductor 原生 ${...} 变量表达式；草稿允许暂空，发布时必须填写 */
     instruction: z.string(),
+    /** 是否自动接收直接上游节点的任务成果（默认 true，与指定输入 inputs 互补不覆盖） */
+    inheritUpstream: z.boolean().optional(),
     /** 显式输入映射，值可包含原生 ${...} 变量表达式 */
     inputs: z.record(z.string().regex(FIELD_NAME_PATTERN), templateValueSchema).optional(),
     /** 仅声明需要被后续节点、条件或循环引用的输出字段，不声明则不暴露变量 */

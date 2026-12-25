@@ -9,6 +9,7 @@ interface AgentInputsEditorProps {
   inputs: Record<string, JsonValue>
   onChange: (inputs: Record<string, JsonValue>) => void
   disabled?: boolean
+  title?: string
 }
 
 /** Agent 显式输入映射：key 为原生 inputParameters 字段名，value 支持 ${...} 变量表达式 */
@@ -16,6 +17,7 @@ export function AgentInputsEditor({
   inputs,
   onChange,
   disabled,
+  title = '指定输入',
 }: AgentInputsEditorProps) {
   const entries = Object.entries(inputs)
 
@@ -48,7 +50,7 @@ export function AgentInputsEditor({
   return (
     <div className='flex flex-col gap-2'>
       <div className='flex items-center justify-between'>
-        <Label className='text-xs font-medium'>显式输入映射</Label>
+        <Label className='text-xs font-medium'>{title}</Label>
         <Button
           className='h-7 px-2 text-xs'
           disabled={disabled}

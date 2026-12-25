@@ -62,7 +62,7 @@ import { NodePinPanel } from './components/node-pin-panel'
 import { SchemaBuilder } from './components/schema-builder'
 import { TemplateBadgeTextarea } from './components/template-badge-textarea'
 import { WorkflowCapabilitySection } from './components/workflow-capability-section'
-import { AgentInputsEditor } from './config/agent-inputs-editor'
+import { AgentInputConfigSection } from './config/agent-input-config'
 import { ConditionBranchesEditor } from './config/condition-branches-editor'
 import { EndOutputsEditor } from './config/end-outputs-editor'
 import { HumanNodeEditor } from './config/human-node-editor'
@@ -268,7 +268,7 @@ function CodeBlock({ title, data }: { title: string; data: unknown }) {
 
 /**
  * Agent 主配置区：
- * 按业务心智顺排「执行智能体 → 任务指令 → 输出结果」，仅把运行治理项（会话、重试、超时、显式输入映射）收入折叠高级设置。
+ * 按业务心智顺排「执行智能体 → 任务指令 → 输入配置 → 输出结果」，仅把运行治理项（会话、重试、超时）收入折叠高级设置。
  */
 function AgentPrimaryEditor({
   nodeId,
@@ -281,6 +281,7 @@ function AgentPrimaryEditor({
     useWorkflowEditorStore()
 
   const sessionMode = config.session ?? 'isolated'
+  const inheritUpstream = config.inheritUpstream ?? true
 
   return (
     <div className='flex flex-col gap-4' data-testid='agent-node-editor'>
@@ -305,6 +306,15 @@ function AgentPrimaryEditor({
             value={config.instruction}
           />
         </Field>
+
+        <AgentInputConfigSection
+          inheritUpstream={inheritUpstream}
+          inputs={config.inputs ?? {}}
+          onInheritUpstreamChange={(checked) =>
+            updateAgentConfig(nodeId, { inheritUpstream: checked })
+          }
+          onInputsChange={(inputs) => updateAgentConfig(nodeId, { inputs })}
+        />
 
         <div className='flex flex-col gap-1.5'>
           <div className='flex items-center justify-between'>
@@ -400,11 +410,6 @@ function AgentPrimaryEditor({
                 />
               </Field>
             </div>
-
-            <AgentInputsEditor
-              inputs={config.inputs ?? {}}
-              onChange={(inputs) => updateAgentConfig(nodeId, { inputs })}
-            />
           </AccordionContent>
         </AccordionItem>
       </Accordion>
