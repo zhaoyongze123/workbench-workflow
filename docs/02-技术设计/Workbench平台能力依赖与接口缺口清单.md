@@ -255,6 +255,36 @@ getAgent(agentCode: string): Promise<WorkbenchAgentSummary | null>;
 | `run.failed` | Agent 执行失败 | `error: { code, message }` |
 | `run.cancelled` | Agent 执行取消 | `summary` |
 
+##### (5) 查询会话多轮上下文与 Turn 关联（P1 增强项，Session Inspector）
+- **背景说明**：在循环执行、审核退回与 Session 复用场景下，Workflow 执行中心采用「工作流执行拓扑 + 只读 Agent 会话观察器（Session Inspector）」形态。同一个 Agent 在同一 `conversationId` 下可能经历多轮执行，需支持按会话拉取连续多轮上下文，并按 `runId` / `turnId` 精确定位当前节点对应的轮次。
+- **Method & Path**：`GET /basilcraw/api/application/v1/agents/conversations/{conversationId}/turns`
+- **Query**：`cursor?: string`、`limit?: number`、`sourceWorkflowRunId?: string`（可选，仅返回指定工作流运行产生的轮次）
+- **权限要求**：按当前用户或委托身份鉴权，仅允许该会话所有者或明确授权主体读取，跨用户或跨租户访问返回 `403`。
+- **Response `200`**：
+  ```json
+  {
+    "conversationId": "conv_...",
+    "items": [
+      {
+        "turnId": "turn_...",
+        "conversationId": "conv_...",
+        "turnIndex": 1,
+        "runId": "run_...",
+        "status": "completed",
+        "sourceLabel": "工作流 · 数据采集节点",
+        "inputMessage": "根据采集的业务数据生成本月经营分析报告...",
+        "answer": "已完成本月经营分析报告...",
+        "outputs": [],
+        "createdAt": "2026-12-25T06:32:01Z",
+        "completedAt": "2026-12-25T06:32:13Z"
+      }
+    ],
+    "nextCursor": null,
+    "hasMore": false
+  }
+  ```
+- **Run 与 Turn 关联要求**：`POST /basilcraw/api/application/v1/agents/chat` 与 `GET /basilcraw/api/application/v1/agents/runs/{runId}` 返回体需明确带出 `conversationId` 与 `turnId`，便于 Workflow 记录 `NodeRun ↔ Session Turn` 映射。
+
 #### 3. 建议 `@basilos-ai/workbench-sdk` 接口签名
 
 ```ts
@@ -291,6 +321,7 @@ export interface InvokeAgentRequest {
 
 export interface AgentRunResult {
   conversationId: string;
+  turnId?: string;
   runId: string;
   status:
     | 'queued'
@@ -333,8 +364,23 @@ export interface AgentRunEvent {
   usage?: { inputTokens?: number; outputTokens?: number };
 }
 
+export interface AgentConversationTurn {
+  turnId: string;
+  conversationId: string;
+  turnIndex: number;
+  runId: string;
+  status: AgentRunResult['status'];
+  sourceLabel?: string;
+  inputMessage: string;
+  answer?: string;
+  outputs?: AgentOutputSummary[];
+  createdAt: string;
+  completedAt?: string | null;
+}
+
 invokeAgent(request: InvokeAgentRequest): Promise<{
   conversationId: string;
+  turnId?: string;
   runId: string;
   status: string;
   resultUrl: string;
@@ -348,12 +394,22 @@ streamAgentRunEvents(
   runId: string,
   options?: { cursor?: string; signal?: AbortSignal },
 ): AsyncIterable<AgentRunEvent>;
+listAgentSessionTurns(
+  conversationId: string,
+  options?: { cursor?: string; limit?: number; sourceWorkflowRunId?: string },
+): Promise<{
+  conversationId: string;
+  items: AgentConversationTurn[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}>;
 ```
 
 #### 4. 验收用例
 1. 同 `Idempotency-Key` 重复调用 `chat`，仅触发一次 Agent 执行，返回相同 `runId`；同键不同 `message` 返回 `409`。
 2. 传入 `outputSchema` 时，终态返回的 `structuredOutput` 严格满足 JSON Schema 约定。
 3. **运行可观测性（P1）**：订阅 `streamAgentRunEvents` 可实时收到阶段、工具与产物事件；断线后携带 `cursor` 调用 `listAgentRunEvents` 或重连 SSE 可无遗漏补拉；无权查看该 `runId` 的用户返回 `403`。
+4. **多轮会话观察（P1）**：同一 `conversationId` 经历多次调用后，调用 `listAgentSessionTurns` 可按 `turnIndex` 连续返回全部轮次并携带 `runId` 与 `turnId`，支持工作流节点精准定位；无权访问该会话的用户返回 `403`。
 
 ---
 
