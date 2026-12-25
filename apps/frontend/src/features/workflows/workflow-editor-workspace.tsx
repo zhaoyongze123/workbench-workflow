@@ -535,7 +535,7 @@ export function WorkflowEditorWorkspace({
         <div className='flex min-h-0 flex-1 overflow-hidden'>
           {isDesktopPanel ? (
             <ResizablePanelGroup orientation='horizontal'>
-              <ResizablePanel defaultSize={70} minSize={45}>
+              <ResizablePanel minSize='45%'>
                 <div className='relative h-full w-full'>
                   <div className='absolute inset-0'>
                     <WorkflowCanvas />
@@ -543,7 +543,11 @@ export function WorkflowEditorWorkspace({
                 </div>
               </ResizablePanel>
               <ResizableHandle withHandle />
-              <ResizablePanel defaultSize={30} maxSize={55} minSize={22}>
+              <ResizablePanel
+                defaultSize='380px'
+                maxSize='55%'
+                minSize='320px'
+              >
                 <aside className='flex h-full w-full flex-col bg-background'>
                   {configPanel}
                 </aside>
