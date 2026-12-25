@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { type Table } from '@tanstack/react-table'
 import { X } from 'lucide-react'
+import { AnimatePresence, motion } from 'motion/react'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -10,6 +11,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { SPRING_GENTLE } from '@/components/motion'
 
 type DataTableBulkActionsProps<TData> = {
   table: Table<TData>
@@ -119,43 +121,45 @@ export function DataTableBulkActions<TData>({
     }
   }
 
-  if (selectedCount === 0) {
-    return null
-  }
-
   return (
-    <>
-      {/* Live region for screen reader announcements */}
-      <div
-        aria-live='polite'
-        aria-atomic='true'
-        className='sr-only'
-        role='status'
-      >
-        {announcement}
-      </div>
+    <AnimatePresence>
+      {selectedCount > 0 && (
+        <>
+          {/* Live region for screen reader announcements */}
+          <div
+            aria-live='polite'
+            aria-atomic='true'
+            className='sr-only'
+            role='status'
+          >
+            {announcement}
+          </div>
 
-      <div
-        ref={toolbarRef}
-        role='toolbar'
-        aria-label={`Bulk actions for ${selectedCount} selected ${entityName}${selectedCount > 1 ? 's' : ''}`}
-        aria-describedby='bulk-actions-description'
-        tabIndex={-1}
-        onKeyDown={handleKeyDown}
-        className={cn(
-          'fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-xl',
-          'transition-all delay-100 duration-300 ease-out hover:scale-105',
-          'focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none'
-        )}
-      >
-        <div
-          className={cn(
-            'p-2 shadow-xl',
-            'rounded-xl border',
-            'bg-background/95 backdrop-blur-lg supports-backdrop-filter:bg-background/60',
-            'flex items-center gap-x-2'
-          )}
-        >
+          <motion.div
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            aria-describedby='bulk-actions-description'
+            aria-label={`Bulk actions for ${selectedCount} selected ${entityName}${selectedCount > 1 ? 's' : ''}`}
+            className={cn(
+              'fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-xl',
+              'focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none'
+            )}
+            exit={{ opacity: 0, y: 16, scale: 0.96 }}
+            initial={{ opacity: 0, y: 24, scale: 0.96 }}
+            key='bulk-actions-bar'
+            onKeyDown={handleKeyDown}
+            ref={toolbarRef}
+            role='toolbar'
+            tabIndex={-1}
+            transition={SPRING_GENTLE}
+          >
+            <div
+              className={cn(
+                'p-2 shadow-xl',
+                'rounded-xl border',
+                'bg-background/95 backdrop-blur-lg supports-backdrop-filter:bg-background/60',
+                'flex items-center gap-x-2'
+              )}
+            >
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -203,8 +207,10 @@ export function DataTableBulkActions<TData>({
           />
 
           {children}
-        </div>
-      </div>
-    </>
+            </div>
+          </motion.div>
+        </>
+      )}
+    </AnimatePresence>
   )
 }

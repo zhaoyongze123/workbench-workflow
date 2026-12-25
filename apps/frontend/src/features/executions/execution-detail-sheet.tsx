@@ -1,16 +1,14 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
-  Check,
   ChevronDown,
-  Copy,
   ExternalLink,
   Pause,
   RotateCcw,
   UserCheck,
   XCircle,
 } from 'lucide-react'
-import { toast } from 'sonner'
+import { AnimatedCopyButton } from '@/components/motion'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -107,21 +105,6 @@ export function ExecutionDetailSheet({
   inputLabels,
   outputLabels,
 }: ExecutionDetailSheetProps) {
-  const [copiedId, setCopiedId] = useState(false)
-
-  useEffect(() => {
-    if (!copiedId) return
-    const timer = window.setTimeout(() => setCopiedId(false), 1500)
-    return () => window.clearTimeout(timer)
-  }, [copiedId])
-
-  const handleCopyRunId = () => {
-    if (!detail?.runId) return
-    void navigator.clipboard.writeText(detail.runId)
-    setCopiedId(true)
-    toast.success('已复制 Run ID')
-  }
-
   return (
     <Sheet onOpenChange={onOpenChange} open={open}>
       <SheetContent
@@ -133,19 +116,12 @@ export function ExecutionDetailSheet({
             <div className='flex flex-wrap items-center gap-2'>
               <SheetTitle>运行详情</SheetTitle>
               {detail && (
-                <button
-                  className='inline-flex items-center gap-1 rounded border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground transition-colors hover:text-foreground'
-                  onClick={handleCopyRunId}
+                <AnimatedCopyButton
+                  displayText={detail.runId.slice(0, 8)}
                   title='点击复制完整 Run ID'
-                  type='button'
-                >
-                  <span>{detail.runId.slice(0, 8)}</span>
-                  {copiedId ? (
-                    <Check className='size-3 text-emerald-600' />
-                  ) : (
-                    <Copy className='size-3' />
-                  )}
-                </button>
+                  toastMessage='已复制 Run ID'
+                  value={detail.runId}
+                />
               )}
             </div>
             <SheetDescription className='tabular-nums'>
@@ -361,20 +337,11 @@ export function ExecutionDetailSheet({
                         <span className='font-mono break-all'>
                           {detail.runId}
                         </span>
-                        <Button
-                          aria-label='复制运行 ID'
-                          className='size-7'
-                          onClick={() => {
-                            void navigator.clipboard
-                              .writeText(detail.runId)
-                              .then(() => toast.success('运行 ID 已复制'))
-                              .catch(() => toast.error('复制失败'))
-                          }}
-                          size='icon'
-                          variant='ghost'
-                        >
-                          <Copy className='size-3.5' />
-                        </Button>
+                        <AnimatedCopyButton
+                          title='复制运行 ID'
+                          toastMessage='运行 ID 已复制'
+                          value={detail.runId}
+                        />
                       </div>
                       <pre className='max-h-52 overflow-auto rounded-md border bg-muted/40 p-3 font-mono'>
                         {JSON.stringify(

@@ -1,6 +1,8 @@
 import { type ReactNode } from 'react'
 import { Link, useLocation } from '@tanstack/react-router'
 import { ChevronRight } from 'lucide-react'
+import { motion } from 'motion/react'
+import { SPRING_SNAPPY } from '@/components/motion'
 import {
   Collapsible,
   CollapsibleContent,
@@ -64,11 +66,20 @@ function NavBadge({ children }: { children: ReactNode }) {
 
 function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
   const { setOpenMobile } = useSidebar()
+  const active = checkIsActive(href, item)
   return (
-    <SidebarMenuItem>
+    <SidebarMenuItem className='relative'>
+      {active && (
+        <motion.span
+          aria-hidden='true'
+          className='bg-primary absolute top-1.5 bottom-1.5 left-0 z-10 w-0.5 rounded-full'
+          layoutId='sidebar-active-indicator'
+          transition={SPRING_SNAPPY}
+        />
+      )}
       <SidebarMenuButton
         asChild
-        isActive={checkIsActive(href, item)}
+        isActive={active}
         tooltip={item.title}
       >
         <Link to={item.url} onClick={() => setOpenMobile(false)}>

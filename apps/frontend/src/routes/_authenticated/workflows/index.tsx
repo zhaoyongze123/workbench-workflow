@@ -28,6 +28,7 @@ import {
   Upload,
   Workflow as WorkflowIcon,
 } from 'lucide-react'
+import { AnimatePresence, motion } from 'motion/react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -98,12 +99,16 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
   DataTableColumnHeader,
   DataTablePagination,
 } from '@/components/data-table'
+import {
+  AnimatedSegmentedControl,
+  EASE_SMOOTH,
+  MotionSpotlightCard,
+} from '@/components/motion'
 import { Main } from '@/components/layout/main'
 import { StatusIndicator } from '@/components/status-indicator'
 import {
@@ -654,34 +659,20 @@ function WorkflowsListPage() {
                 value={keyword}
               />
             </InputGroup>
-            <ToggleGroup
-              onValueChange={(value) => {
-                if (
-                  value === 'all' ||
-                  value === 'published' ||
-                  value === 'unpublished' ||
-                  value === 'disabled'
-                ) {
-                  setStatusFilter(value)
-                }
-              }}
-              type='single'
+            <AnimatedSegmentedControl
+              layoutId='workflows-status-filter'
+              onValueChange={setStatusFilter}
+              options={[
+                { value: 'all', label: `全部 (${counts.total})` },
+                { value: 'published', label: `已发布 (${counts.published})` },
+                {
+                  value: 'unpublished',
+                  label: `草稿 (${counts.unpublished})`,
+                },
+                { value: 'disabled', label: `已停用 (${counts.disabled})` },
+              ]}
               value={statusFilter}
-              variant='outline'
-            >
-              <ToggleGroupItem className='tabular-nums' value='all'>
-                全部 ({counts.total})
-              </ToggleGroupItem>
-              <ToggleGroupItem className='tabular-nums' value='published'>
-                已发布 ({counts.published})
-              </ToggleGroupItem>
-              <ToggleGroupItem className='tabular-nums' value='unpublished'>
-                草稿 ({counts.unpublished})
-              </ToggleGroupItem>
-              <ToggleGroupItem className='tabular-nums' value='disabled'>
-                已停用 ({counts.disabled})
-              </ToggleGroupItem>
-            </ToggleGroup>
+            />
             {hasFilter && (
               <Button onClick={clearFilters} size='sm' variant='ghost'>
                 清除筛选
@@ -703,28 +694,30 @@ function WorkflowsListPage() {
                   </SelectGroup>
                 </SelectContent>
               </Select>
-              <ToggleGroup
+              <AnimatedSegmentedControl
+                layoutId='workflows-view-mode'
                 onValueChange={(value) => {
-                  if (value === 'card' || value === 'table') {
-                    setViewMode(value)
-                    try {
-                      localStorage.setItem(VIEW_STORAGE_KEY, value)
-                    } catch {
-                      // ignore storage error
-                    }
+                  setViewMode(value)
+                  try {
+                    localStorage.setItem(VIEW_STORAGE_KEY, value)
+                  } catch {
+                    // ignore storage error
                   }
                 }}
-                type='single'
+                options={[
+                  {
+                    value: 'card',
+                    ariaLabel: '卡片视图',
+                    label: <LayoutGrid className='size-4' />,
+                  },
+                  {
+                    value: 'table',
+                    ariaLabel: '表格视图',
+                    label: <List className='size-4' />,
+                  },
+                ]}
                 value={viewMode}
-                variant='outline'
-              >
-                <ToggleGroupItem aria-label='卡片视图' value='card'>
-                  <LayoutGrid className='size-4' />
-                </ToggleGroupItem>
-                <ToggleGroupItem aria-label='表格视图' value='table'>
-                  <List className='size-4' />
-                </ToggleGroupItem>
-              </ToggleGroup>
+              />
             </div>
           </div>
 
@@ -745,68 +738,86 @@ function WorkflowsListPage() {
                 </Button>
               </EmptyContent>
             </Empty>
-          ) : viewMode === 'table' ? (
-            <div className='flex flex-col gap-4'>
-              <div className='overflow-hidden rounded-lg border bg-card'>
-                <Table>
-                  <TableHeader>
-                    {table.getHeaderGroups().map((headerGroup) => (
-                      <TableRow key={headerGroup.id}>
-                        {headerGroup.headers.map((header) => (
-                          <TableHead key={header.id}>
-                            {header.isPlaceholder
-                              ? null
-                              : flexRender(
-                                  header.column.columnDef.header,
-                                  header.getContext()
-                                )}
-                          </TableHead>
-                        ))}
-                      </TableRow>
-                    ))}
-                  </TableHeader>
-                  <TableBody>
-                    {table.getRowModel().rows.map((row) => (
-                      <TableRow
-                        className='cursor-pointer'
-                        key={row.id}
-                        onClick={() =>
-                          void navigate({
-                            to: '/workflows/$workflowId',
-                            params: { workflowId: row.original.id },
-                          })
-                        }
-                      >
-                        {row.getVisibleCells().map((cell) => (
-                          <TableCell key={cell.id}>
-                            {flexRender(
-                              cell.column.columnDef.cell,
-                              cell.getContext()
-                            )}
-                          </TableCell>
-                        ))}
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-              <DataTablePagination
-                table={table}
-                totalCount={filteredWorkflows.length}
-              />
-            </div>
           ) : (
-            <div className='flex flex-col gap-4'>
-              <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-3'>
-                {pagedCardWorkflows.map((workflow) => {
-                const published = workflow.publishedVersion !== null
-                const canRun = published && workflow.enabled
-                const preview = workflow.nodePreview ?? []
-                return (
-                  <Card
-                    className='flex flex-col justify-between transition-colors hover:border-foreground/20'
-                    key={workflow.id}
-                  >
+            <AnimatePresence mode='wait'>
+              {viewMode === 'table' ? (
+                <motion.div
+                  animate={{ opacity: 1, y: 0 }}
+                  className='flex flex-col gap-4'
+                  exit={{ opacity: 0, y: -4 }}
+                  initial={{ opacity: 0, y: 4 }}
+                  key='table-view'
+                  transition={{ duration: 0.16, ease: EASE_SMOOTH }}
+                >
+                  <div className='overflow-hidden rounded-lg border bg-card'>
+                    <Table>
+                      <TableHeader>
+                        {table.getHeaderGroups().map((headerGroup) => (
+                          <TableRow key={headerGroup.id}>
+                            {headerGroup.headers.map((header) => (
+                              <TableHead key={header.id}>
+                                {header.isPlaceholder
+                                  ? null
+                                  : flexRender(
+                                      header.column.columnDef.header,
+                                      header.getContext()
+                                    )}
+                              </TableHead>
+                            ))}
+                          </TableRow>
+                        ))}
+                      </TableHeader>
+                      <TableBody>
+                        {table.getRowModel().rows.map((row) => (
+                          <TableRow
+                            className='cursor-pointer'
+                            key={row.id}
+                            onClick={() =>
+                              void navigate({
+                                to: '/workflows/$workflowId',
+                                params: { workflowId: row.original.id },
+                              })
+                            }
+                          >
+                            {row.getVisibleCells().map((cell) => (
+                              <TableCell key={cell.id}>
+                                {flexRender(
+                                  cell.column.columnDef.cell,
+                                  cell.getContext()
+                                )}
+                              </TableCell>
+                            ))}
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                  <DataTablePagination
+                    table={table}
+                    totalCount={filteredWorkflows.length}
+                  />
+                </motion.div>
+              ) : (
+                <motion.div
+                  animate={{ opacity: 1, y: 0 }}
+                  className='flex flex-col gap-4'
+                  exit={{ opacity: 0, y: -4 }}
+                  initial={{ opacity: 0, y: 4 }}
+                  key='card-view'
+                  transition={{ duration: 0.16, ease: EASE_SMOOTH }}
+                >
+                  <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-3'>
+                    {pagedCardWorkflows.map((workflow, index) => {
+                      const published = workflow.publishedVersion !== null
+                      const canRun = published && workflow.enabled
+                      const preview = workflow.nodePreview ?? []
+                      return (
+                        <MotionSpotlightCard
+                          delay={Math.min(index * 0.03, 0.18)}
+                          key={workflow.id}
+                          layout='position'
+                        >
+                          <Card className='flex h-full flex-col justify-between transition-colors hover:border-foreground/20'>
                     <CardHeader className='pb-3'>
                       <div className='flex items-start justify-between gap-2'>
                         <div className='min-w-0 flex-1'>
@@ -997,42 +1008,47 @@ function WorkflowsListPage() {
                         <Play className='size-3.5' data-icon='inline-start' />
                         运行
                       </Button>
-                    </CardFooter>
-                  </Card>
-                )
-              })}
-              </div>
-              {cardTotalPages > 1 && (
-                <div className='flex items-center justify-between gap-2'>
-                  <span className='text-xs text-muted-foreground tabular-nums'>
-                    共 {filteredWorkflows.length} 条 · 第 {safeCardPage} /{' '}
-                    {cardTotalPages} 页
-                  </span>
-                  <div className='flex items-center gap-2'>
-                    <Button
-                      disabled={safeCardPage <= 1}
-                      onClick={() => setCardPage((prev) => Math.max(1, prev - 1))}
-                      size='sm'
-                      variant='outline'
-                    >
-                      上一页
-                    </Button>
-                    <Button
-                      disabled={safeCardPage >= cardTotalPages}
-                      onClick={() =>
-                        setCardPage((prev) =>
-                          Math.min(cardTotalPages, prev + 1)
-                        )
-                      }
-                      size='sm'
-                      variant='outline'
-                    >
-                      下一页
-                    </Button>
+                      </CardFooter>
+                    </Card>
+                  </MotionSpotlightCard>
+                      )
+                    })}
                   </div>
-                </div>
+                  {cardTotalPages > 1 && (
+                    <div className='flex items-center justify-between gap-2'>
+                      <span className='text-xs text-muted-foreground tabular-nums'>
+                        共 {filteredWorkflows.length} 条 · 第 {safeCardPage} /{' '}
+                        {cardTotalPages} 页
+                      </span>
+                      <div className='flex items-center gap-2'>
+                        <Button
+                          disabled={safeCardPage <= 1}
+                          onClick={() =>
+                            setCardPage((prev) => Math.max(1, prev - 1))
+                          }
+                          size='sm'
+                          variant='outline'
+                        >
+                          上一页
+                        </Button>
+                        <Button
+                          disabled={safeCardPage >= cardTotalPages}
+                          onClick={() =>
+                            setCardPage((prev) =>
+                              Math.min(cardTotalPages, prev + 1)
+                            )
+                          }
+                          size='sm'
+                          variant='outline'
+                        >
+                          下一页
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </motion.div>
               )}
-            </div>
+            </AnimatePresence>
           )}
         </>
       )}

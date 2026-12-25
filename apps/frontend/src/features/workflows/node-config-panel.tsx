@@ -1,3 +1,4 @@
+import { motion } from 'motion/react'
 import {
   Bot,
   CircleDashed,
@@ -48,6 +49,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { InfoTooltip } from '@/components/info-tooltip'
+import { SPRING_SNAPPY } from '@/components/motion'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -908,15 +910,31 @@ export function NodeConfigPanel({
             value={innerTab}
           >
             <TabsList className='grid w-full grid-cols-2'>
-              <TabsTrigger className='text-xs' value='basic'>
-                配置
+              <TabsTrigger className='relative text-xs' value='basic'>
+                {innerTab === 'basic' && (
+                  <motion.span
+                    aria-hidden='true'
+                    className='absolute inset-0 rounded-md bg-background shadow-xs'
+                    layoutId='editor-node-subtab'
+                    transition={SPRING_SNAPPY}
+                  />
+                )}
+                <span className='relative z-10'>配置</span>
               </TabsTrigger>
               <TabsTrigger
-                className='text-xs'
+                className='relative text-xs'
                 data-testid='inspector-sample-tab'
                 value='sample'
               >
-                {sampleTabLabel}
+                {innerTab === 'sample' && (
+                  <motion.span
+                    aria-hidden='true'
+                    className='absolute inset-0 rounded-md bg-background shadow-xs'
+                    layoutId='editor-node-subtab'
+                    transition={SPRING_SNAPPY}
+                  />
+                )}
+                <span className='relative z-10'>{sampleTabLabel}</span>
               </TabsTrigger>
             </TabsList>
 
@@ -948,9 +966,29 @@ export function NodeConfigPanel({
       >
         <div className='shrink-0 border-b px-4 py-2'>
           <TabsList className='grid w-full grid-cols-3'>
-            <TabsTrigger value='properties'>属性</TabsTrigger>
-            <TabsTrigger value='runs'>运行</TabsTrigger>
-            <TabsTrigger value='versions'>版本</TabsTrigger>
+            {(
+              [
+                { value: 'properties', label: '属性' },
+                { value: 'runs', label: '运行' },
+                { value: 'versions', label: '版本' },
+              ] as const
+            ).map((item) => (
+              <TabsTrigger
+                className='relative'
+                key={item.value}
+                value={item.value}
+              >
+                {activeTab === item.value && (
+                  <motion.span
+                    aria-hidden='true'
+                    className='absolute inset-0 rounded-md bg-background shadow-xs'
+                    layoutId='editor-inspector-tab'
+                    transition={SPRING_SNAPPY}
+                  />
+                )}
+                <span className='relative z-10'>{item.label}</span>
+              </TabsTrigger>
+            ))}
           </TabsList>
         </div>
 

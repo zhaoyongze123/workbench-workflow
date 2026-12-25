@@ -35,7 +35,10 @@ import {
 } from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import {
+  AnimatedCollapse,
+  AnimatedSegmentedControl,
+} from '@/components/motion'
 import { cn } from '@/lib/utils'
 import { AgentSessionInspector } from '@/features/agent-session/agent-session-inspector'
 import { ExecutionStepsView } from '@/features/executions/execution-steps-view'
@@ -699,24 +702,19 @@ export function WorkflowRuns({
     <>
     <div className='space-y-3'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
-        <ToggleGroup
+        <AnimatedSegmentedControl
+          layoutId='editor-runs-kind'
           onValueChange={(value) => {
-            if (value === 'all' || value === 'production' || value === 'test') {
-              setKindFilter(value)
-              setPage(1)
-            }
+            setKindFilter(value)
+            setPage(1)
           }}
-          size='sm'
-          type='single'
+          options={[
+            { value: 'all', label: `全部 (${executions.length})` },
+            { value: 'production', label: '正式' },
+            { value: 'test', label: '测试' },
+          ]}
           value={kindFilter}
-          variant='outline'
-        >
-          <ToggleGroupItem value='all'>
-            全部 ({executions.length})
-          </ToggleGroupItem>
-          <ToggleGroupItem value='production'>正式</ToggleGroupItem>
-          <ToggleGroupItem value='test'>测试</ToggleGroupItem>
-        </ToggleGroup>
+        />
         <span className='text-xs text-muted-foreground tabular-nums'>
           共 {filteredExecutions.length} 条
         </span>
@@ -818,7 +816,7 @@ export function WorkflowRuns({
               </button>
             </div>
 
-            {isExpanded && (
+            <AnimatedCollapse open={isExpanded}>
               <div className='bg-muted/20 border-t'>
                 <div className='space-y-4 p-4'>
                   {execution.error && (
@@ -899,7 +897,7 @@ export function WorkflowRuns({
                   </div>
                 </div>
               </div>
-            )}
+            </AnimatedCollapse>
           </div>
           )
         })

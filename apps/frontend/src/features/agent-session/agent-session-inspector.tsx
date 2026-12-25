@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { motion } from 'motion/react'
+import { EASE_SMOOTH, ShimmerText } from '@/components/motion'
 import {
   AlertCircle,
   Bot,
@@ -376,6 +378,12 @@ export function AgentSessionInspector({
                         key={turn.taskId}
                         scrollAnchor={isFocusedTurn}
                       >
+                        <motion.div
+                          animate={{ opacity: 1, y: 0 }}
+                          className='flex flex-col gap-3'
+                          initial={{ opacity: 0, y: 6 }}
+                          transition={{ duration: 0.2, ease: EASE_SMOOTH }}
+                        >
                         <div className='flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums'>
                           <span className='font-medium'>
                             第 {turn.turnIndex} 轮 · {turn.sourceLabel}
@@ -429,7 +437,7 @@ export function AgentSessionInspector({
                               <Bubble align='start' variant='muted'>
                                 <BubbleContent className='flex items-center gap-2 text-xs text-muted-foreground'>
                                   <Loader2 className='size-3.5 animate-spin' />
-                                  正在生成回复…
+                                  <ShimmerText>正在生成回复…</ShimmerText>
                                 </BubbleContent>
                               </Bubble>
                             ) : null}
@@ -447,6 +455,7 @@ export function AgentSessionInspector({
                             )}
                           </MessageContent>
                         </Message>
+                        </motion.div>
                       </MessageScrollerItem>
                     )
                   })}

@@ -11,6 +11,7 @@ import {
   Workflow as WorkflowIcon,
 } from 'lucide-react'
 import { Area, AreaChart, CartesianGrid, XAxis } from 'recharts'
+import { AnimatePresence, motion } from 'motion/react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -46,7 +47,11 @@ import {
 } from '@/components/ui/hover-card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import {
+  AnimatedNumber,
+  AnimatedSegmentedControl,
+  MotionSpotlightCard,
+} from '@/components/motion'
 import { Main } from '@/components/layout/main'
 import { StatusIndicator } from '@/components/status-indicator'
 import * as opsApi from '@/features/operations/api'
@@ -207,121 +212,133 @@ export function Dashboard() {
         </Empty>
       ) : summary ? (
         <div className='flex flex-col gap-6'>
-          {/* Dashboard-01 指标卡组：渐变卡片基底 + 右上角状态胶囊 + 底部行动线索 */}
+          {/* Dashboard-01 指标卡组：Pointer Spotlight + 弹簧数字 + 错峰入场 */}
           <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
-            <Card className='bg-gradient-to-t from-primary/5 to-card shadow-xs dark:bg-card'>
-              <CardHeader>
-                <CardDescription>异常待干预</CardDescription>
-                <CardTitle
-                  className={
-                    failedRuns > 0
-                      ? 'text-2xl font-semibold text-destructive tabular-nums'
-                      : 'text-2xl font-semibold tabular-nums'
-                  }
-                >
-                  {failedRuns}
-                </CardTitle>
-                <CardAction>
-                  {failedRuns > 0 ? (
-                    <Badge variant='destructive'>需处理</Badge>
-                  ) : (
-                    <Badge variant='outline'>
-                      <CheckCircle2 className='size-3 text-emerald-600' />
-                      正常
+            <MotionSpotlightCard delay={0}>
+              <Card className='h-full bg-gradient-to-t from-primary/5 to-card shadow-xs dark:bg-card'>
+                <CardHeader>
+                  <CardDescription>异常待干预</CardDescription>
+                  <CardTitle
+                    className={
+                      failedRuns > 0
+                        ? 'text-2xl font-semibold text-destructive tabular-nums'
+                        : 'text-2xl font-semibold tabular-nums'
+                    }
+                  >
+                    <AnimatedNumber value={failedRuns} />
+                  </CardTitle>
+                  <CardAction>
+                    {failedRuns > 0 ? (
+                      <Badge variant='destructive'>需处理</Badge>
+                    ) : (
+                      <Badge variant='outline'>
+                        <CheckCircle2 className='size-3 text-emerald-600' />
+                        正常
+                      </Badge>
+                    )}
+                  </CardAction>
+                </CardHeader>
+                <CardFooter className='flex items-center justify-between text-xs text-muted-foreground'>
+                  <span>近期运行样本 {recentWindowTotal} 次</span>
+                  <Link
+                    className='inline-flex items-center gap-1 font-medium text-foreground hover:underline'
+                    search={failedRuns > 0 ? { status: 'FAILED' } : undefined}
+                    to='/executions'
+                  >
+                    查看
+                    <ArrowRight className='size-3' />
+                  </Link>
+                </CardFooter>
+              </Card>
+            </MotionSpotlightCard>
+
+            <MotionSpotlightCard delay={0.04}>
+              <Card className='h-full bg-gradient-to-t from-primary/5 to-card shadow-xs dark:bg-card'>
+                <CardHeader>
+                  <CardDescription>近 24 小时运行</CardDescription>
+                  <CardTitle className='text-2xl font-semibold tabular-nums'>
+                    <AnimatedNumber value={summary.runs.last24h} />
+                  </CardTitle>
+                  <CardAction>
+                    <Badge variant='outline' className='tabular-nums'>
+                      成功率 {successRate}%
                     </Badge>
-                  )}
-                </CardAction>
-              </CardHeader>
-              <CardFooter className='flex items-center justify-between text-xs text-muted-foreground'>
-                <span>近期运行样本 {recentWindowTotal} 次</span>
-                <Link
-                  className='inline-flex items-center gap-1 font-medium text-foreground hover:underline'
-                  search={failedRuns > 0 ? { status: 'FAILED' } : undefined}
-                  to='/executions'
-                >
-                  查看
-                  <ArrowRight className='size-3' />
-                </Link>
-              </CardFooter>
-            </Card>
+                  </CardAction>
+                </CardHeader>
+                <CardFooter className='flex items-center justify-between text-xs text-muted-foreground tabular-nums'>
+                  <span>
+                    累计 {summary.runs.total}
+                    {runningRuns > 0 ? ` · ${runningRuns} 运行中` : ''}
+                  </span>
+                  <Link
+                    className='inline-flex items-center gap-1 font-medium text-foreground hover:underline'
+                    to='/executions'
+                  >
+                    执行中心
+                    <ArrowRight className='size-3' />
+                  </Link>
+                </CardFooter>
+              </Card>
+            </MotionSpotlightCard>
 
-            <Card className='bg-gradient-to-t from-primary/5 to-card shadow-xs dark:bg-card'>
-              <CardHeader>
-                <CardDescription>近 24 小时运行</CardDescription>
-                <CardTitle className='text-2xl font-semibold tabular-nums'>
-                  {summary.runs.last24h}
-                </CardTitle>
-                <CardAction>
-                  <Badge variant='outline' className='tabular-nums'>
-                    成功率 {successRate}%
-                  </Badge>
-                </CardAction>
-              </CardHeader>
-              <CardFooter className='flex items-center justify-between text-xs text-muted-foreground tabular-nums'>
-                <span>
-                  累计 {summary.runs.total}
-                  {runningRuns > 0 ? ` · ${runningRuns} 运行中` : ''}
-                </span>
-                <Link
-                  className='inline-flex items-center gap-1 font-medium text-foreground hover:underline'
-                  to='/executions'
-                >
-                  执行中心
-                  <ArrowRight className='size-3' />
-                </Link>
-              </CardFooter>
-            </Card>
+            <MotionSpotlightCard delay={0.08}>
+              <Card className='h-full bg-gradient-to-t from-primary/5 to-card shadow-xs dark:bg-card'>
+                <CardHeader>
+                  <CardDescription>工作流</CardDescription>
+                  <CardTitle className='text-2xl font-semibold tabular-nums'>
+                    <AnimatedNumber value={summary.workflows.total} />
+                  </CardTitle>
+                  <CardAction>
+                    <Badge variant='outline' className='tabular-nums'>
+                      已发布 {summary.workflows.published}
+                    </Badge>
+                  </CardAction>
+                </CardHeader>
+                <CardFooter className='flex items-center justify-between text-xs text-muted-foreground tabular-nums'>
+                  <span>已启用 {summary.workflows.enabled} 个</span>
+                  <Link
+                    className='inline-flex items-center gap-1 font-medium text-foreground hover:underline'
+                    to='/workflows'
+                  >
+                    管理
+                    <ArrowRight className='size-3' />
+                  </Link>
+                </CardFooter>
+              </Card>
+            </MotionSpotlightCard>
 
-            <Card className='bg-gradient-to-t from-primary/5 to-card shadow-xs dark:bg-card'>
-              <CardHeader>
-                <CardDescription>工作流</CardDescription>
-                <CardTitle className='text-2xl font-semibold tabular-nums'>
-                  {summary.workflows.total}
-                </CardTitle>
-                <CardAction>
-                  <Badge variant='outline' className='tabular-nums'>
-                    已发布 {summary.workflows.published}
-                  </Badge>
-                </CardAction>
-              </CardHeader>
-              <CardFooter className='flex items-center justify-between text-xs text-muted-foreground tabular-nums'>
-                <span>已启用 {summary.workflows.enabled} 个</span>
-                <Link
-                  className='inline-flex items-center gap-1 font-medium text-foreground hover:underline'
-                  to='/workflows'
-                >
-                  管理
-                  <ArrowRight className='size-3' />
-                </Link>
-              </CardFooter>
-            </Card>
-
-            <Card className='bg-gradient-to-t from-primary/5 to-card shadow-xs dark:bg-card'>
-              <CardHeader>
-                <CardDescription>自动化入口</CardDescription>
-                <CardTitle className='text-2xl font-semibold tabular-nums'>
-                  {summary.triggers.enabled + summary.capabilities.enabled}
-                </CardTitle>
-                <CardAction>
-                  <Badge variant='outline' className='tabular-nums'>
-                    已激活
-                  </Badge>
-                </CardAction>
-              </CardHeader>
-              <CardFooter className='flex items-center justify-between text-xs text-muted-foreground tabular-nums'>
-                <span>
-                  触发器 {summary.triggers.enabled} · 开放能力{' '}
-                  {summary.capabilities.enabled}
-                </span>
-                <Link
-                  className='inline-flex items-center gap-1 font-medium text-foreground hover:underline'
-                  to='/workflows'
-                >
-                  前往配置
-                  <ArrowRight className='size-3' />
-                </Link>
-              </CardFooter>
-            </Card>
+            <MotionSpotlightCard delay={0.12}>
+              <Card className='h-full bg-gradient-to-t from-primary/5 to-card shadow-xs dark:bg-card'>
+                <CardHeader>
+                  <CardDescription>自动化入口</CardDescription>
+                  <CardTitle className='text-2xl font-semibold tabular-nums'>
+                    <AnimatedNumber
+                      value={
+                        summary.triggers.enabled + summary.capabilities.enabled
+                      }
+                    />
+                  </CardTitle>
+                  <CardAction>
+                    <Badge variant='outline' className='tabular-nums'>
+                      已激活
+                    </Badge>
+                  </CardAction>
+                </CardHeader>
+                <CardFooter className='flex items-center justify-between text-xs text-muted-foreground tabular-nums'>
+                  <span>
+                    触发器 {summary.triggers.enabled} · 开放能力{' '}
+                    {summary.capabilities.enabled}
+                  </span>
+                  <Link
+                    className='inline-flex items-center gap-1 font-medium text-foreground hover:underline'
+                    to='/workflows'
+                  >
+                    前往配置
+                    <ArrowRight className='size-3' />
+                  </Link>
+                </CardFooter>
+              </Card>
+            </MotionSpotlightCard>
           </div>
 
           {/* 交互式双系列 AreaChart */}
@@ -332,20 +349,16 @@ export function Dashboard() {
                 正式 {summary.runs.production} · 测试 {summary.runs.test}
               </CardDescription>
               <CardAction>
-                <ToggleGroup
-                  onValueChange={(value) => {
-                    if (value === '7d' || value === '14d' || value === '30d') {
-                      setTimeRange(value)
-                    }
-                  }}
-                  type='single'
+                <AnimatedSegmentedControl
+                  layoutId='dashboard-time-range'
+                  onValueChange={setTimeRange}
+                  options={[
+                    { value: '7d', label: '近 7 天' },
+                    { value: '14d', label: '近 14 天' },
+                    { value: '30d', label: '近 30 天' },
+                  ]}
                   value={timeRange}
-                  variant='outline'
-                >
-                  <ToggleGroupItem value='7d'>近 7 天</ToggleGroupItem>
-                  <ToggleGroupItem value='14d'>近 14 天</ToggleGroupItem>
-                  <ToggleGroupItem value='30d'>近 30 天</ToggleGroupItem>
-                </ToggleGroup>
+                />
               </CardAction>
             </CardHeader>
             <CardContent className='px-2 pt-2 sm:px-6'>
@@ -444,52 +457,58 @@ export function Dashboard() {
                   </CardHeader>
                   <CardContent className='pt-0'>
                     <div className='divide-y'>
-                      {failedList.map((item) => (
-                        <div
-                          className='flex flex-wrap items-center justify-between gap-3 py-2.5'
-                          key={item.runId}
-                        >
-                          <div className='flex min-w-0 flex-1 flex-col gap-0.5'>
-                            <div className='flex flex-wrap items-center gap-2'>
-                              <span className='truncate text-sm font-medium'>
-                                {item.workflowName ?? item.workflowId}
-                              </span>
-                              <span className='text-xs text-muted-foreground tabular-nums'>
-                                v{item.workflowVersion} ·{' '}
-                                {formatRelativeTime(item.createdAt)}
-                              </span>
-                            </div>
-                            {item.errorMessage && (
-                              <p className='truncate text-xs text-muted-foreground'>
-                                {item.errorMessage}
-                              </p>
-                            )}
-                          </div>
-                          <div className='flex shrink-0 items-center gap-2'>
-                            <Button size='sm' variant='outline' asChild>
-                              <Link
-                                search={{ runId: item.runId }}
-                                to='/executions'
-                              >
-                                排查
-                              </Link>
-                            </Button>
-                            <Button
-                              disabled={rerunningId === item.runId}
-                              onClick={() => void handleQuickRerun(item.runId)}
-                              size='sm'
-                              variant='secondary'
-                            >
-                              {rerunningId === item.runId ? (
-                                <Spinner data-icon='inline-start' />
-                              ) : (
-                                <RotateCcw data-icon='inline-start' />
+                      <AnimatePresence initial={false}>
+                        {failedList.map((item) => (
+                          <motion.div
+                            animate={{ opacity: 1, height: 'auto' }}
+                            className='flex flex-wrap items-center justify-between gap-3 py-2.5'
+                            exit={{ opacity: 0, height: 0 }}
+                            initial={{ opacity: 0, height: 0 }}
+                            key={item.runId}
+                            transition={{ duration: 0.18 }}
+                          >
+                            <div className='flex min-w-0 flex-1 flex-col gap-0.5'>
+                              <div className='flex flex-wrap items-center gap-2'>
+                                <span className='truncate text-sm font-medium'>
+                                  {item.workflowName ?? item.workflowId}
+                                </span>
+                                <span className='text-xs text-muted-foreground tabular-nums'>
+                                  v{item.workflowVersion} ·{' '}
+                                  {formatRelativeTime(item.createdAt)}
+                                </span>
+                              </div>
+                              {item.errorMessage && (
+                                <p className='truncate text-xs text-muted-foreground'>
+                                  {item.errorMessage}
+                                </p>
                               )}
-                              重跑
-                            </Button>
-                          </div>
-                        </div>
-                      ))}
+                            </div>
+                            <div className='flex shrink-0 items-center gap-2'>
+                              <Button size='sm' variant='outline' asChild>
+                                <Link
+                                  search={{ runId: item.runId }}
+                                  to='/executions'
+                                >
+                                  排查
+                                </Link>
+                              </Button>
+                              <Button
+                                disabled={rerunningId === item.runId}
+                                onClick={() => void handleQuickRerun(item.runId)}
+                                size='sm'
+                                variant='secondary'
+                              >
+                                {rerunningId === item.runId ? (
+                                  <Spinner data-icon='inline-start' />
+                                ) : (
+                                  <RotateCcw data-icon='inline-start' />
+                                )}
+                                重跑
+                              </Button>
+                            </div>
+                          </motion.div>
+                        ))}
+                      </AnimatePresence>
                     </div>
                   </CardContent>
                 </Card>
