@@ -1,5 +1,8 @@
 import type { UserSyncRequest } from '@basilos-ai/workbench-sdk';
 import type { SchemaField } from '@workbench-workflow/contracts';
+import type { AgentStreamEvent } from './agent-sse-parser.js';
+
+export type { AgentStreamEvent };
 
 export const WORKBENCH_PORT = Symbol('WORKBENCH_PORT');
 export const WORKBENCH_PLATFORM_PORT = Symbol('WORKBENCH_PLATFORM_PORT');
@@ -41,10 +44,28 @@ export type AgentExecutionStatus =
   | 'failed'
   | 'cancelled';
 
+export interface AgentUsageSummary {
+  inputTokens?: string | null;
+  outputTokens?: string | null;
+  totalTokens?: string | null;
+  cacheReadTokens?: string | null;
+  cacheWriteTokens?: string | null;
+  cachedTokens?: string | null;
+  credits?: string | null;
+  partial?: boolean;
+}
+
 export interface AgentExecutionResult {
   executionId: string;
   status: AgentExecutionStatus;
   output?: unknown;
+  answer?: string;
+  modelName?: string | null;
+  interactionRequired?: boolean;
+  usage?: {
+    run?: AgentUsageSummary;
+    conversation?: AgentUsageSummary;
+  };
   error?: string;
 }
 
@@ -131,6 +152,10 @@ export interface WorkbenchPort {
   executeAgent(request: AgentExecutionRequest): Promise<AgentExecutionHandle>;
   getExecution(executionId: string): Promise<AgentExecutionResult>;
   cancelExecution(executionId: string): Promise<void>;
+  streamExecutionEvents?(
+    executionId: string,
+    signal?: AbortSignal,
+  ): AsyncIterable<AgentStreamEvent>;
 }
 
 /**

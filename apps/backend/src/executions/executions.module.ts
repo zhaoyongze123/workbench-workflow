@@ -5,6 +5,7 @@ import { WorkflowsModule } from '../workflows/workflows.module.js';
 import { ExecutionControlService } from './execution-control.service.js';
 import { ExecutionHumanTasksService } from './execution-human-tasks.service.js';
 import { ExecutionProjectionService } from './execution-projection.service.js';
+import { ExecutionSessionService } from './execution-session.service.js';
 import { ExecutionsController } from './executions.controller.js';
 import { ExecutionsService } from './executions.service.js';
 
@@ -16,12 +17,14 @@ import { ExecutionsService } from './executions.service.js';
     ExecutionProjectionService,
     ExecutionHumanTasksService,
     ExecutionControlService,
+    ExecutionSessionService,
     ExecutionsService,
   ],
   exports: [
     ExecutionProjectionService,
     ExecutionHumanTasksService,
     ExecutionControlService,
+    ExecutionSessionService,
     ExecutionsService,
   ],
 })

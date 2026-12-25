@@ -276,15 +276,36 @@ export type AgentExecutionPersistStatus =
   | 'failed'
   | 'cancelled';
 
+export type AgentExecutionUsageRecord = {
+  run?: {
+    inputTokens?: string | null;
+    outputTokens?: string | null;
+    totalTokens?: string | null;
+    cacheReadTokens?: string | null;
+    cacheWriteTokens?: string | null;
+    cachedTokens?: string | null;
+    credits?: string | null;
+    partial?: boolean;
+  };
+  conversation?: {
+    inputTokens?: string | null;
+    outputTokens?: string | null;
+    totalTokens?: string | null;
+    credits?: string | null;
+    partial?: boolean;
+  };
+};
+
 /**
  * 外部 Agent 远端执行关联持久化：
- * 将 idempotencyKey -> remoteRunId / conversationId / resultUrl 落库，
+ * 将 idempotencyKey -> remoteRunId / conversationId / resultUrl / streamUrl 落库，
  * 保证 Worker 重启或 Conductor 任务重试时可恢复查询，不盲目重放有副作用的 Agent 调用。
  */
 export const agentExecutions = pgTable(
   'agent_executions',
   {
     idempotencyKey: varchar('idempotency_key', { length: 255 }).primaryKey(),
+    requestId: varchar('request_id', { length: 64 }),
     conductorWorkflowId: varchar('conductor_workflow_id', { length: 120 }).notNull(),
     conductorTaskId: varchar('conductor_task_id', { length: 120 }).notNull(),
     nodeId: varchar('node_id', { length: 120 }).notNull().default(''),
@@ -292,6 +313,12 @@ export const agentExecutions = pgTable(
     remoteRunId: varchar('remote_run_id', { length: 200 }),
     conversationId: varchar('conversation_id', { length: 200 }),
     resultUrl: varchar('result_url', { length: 1000 }),
+    streamUrl: varchar('stream_url', { length: 1000 }),
+    inputMessage: text('input_message'),
+    answer: text('answer'),
+    modelName: varchar('model_name', { length: 120 }),
+    interactionRequired: boolean('interaction_required').notNull().default(false),
+    usage: jsonb('usage').$type<AgentExecutionUsageRecord | null>(),
     status: varchar('status', { length: 32 })
       .$type<AgentExecutionPersistStatus>()
       .notNull(),

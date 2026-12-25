@@ -24,6 +24,7 @@ import {
   WorkbenchAuthGuard,
   type WorkbenchAuthenticatedRequest,
 } from '../integrations/workbench/workbench-auth.guard.js';
+import { ExecutionSessionService } from './execution-session.service.js';
 import { ExecutionsService } from './executions.service.js';
 
 const TERMINAL_RUN_STATUSES = new Set([
@@ -39,7 +40,10 @@ const TERMINAL_RUN_STATUSES = new Set([
 @UseGuards(WorkbenchAuthGuard)
 @Controller()
 export class ExecutionsController {
-  constructor(private readonly executions: ExecutionsService) {}
+  constructor(
+    private readonly executions: ExecutionsService,
+    private readonly sessionService: ExecutionSessionService,
+  ) {}
 
   @Post('workflows/:workflowId/runs')
   @ApiOperation({ summary: '按已发布版本启动真实运行' })
@@ -162,6 +166,30 @@ export class ExecutionsController {
     @Req() req: WorkbenchAuthenticatedRequest,
   ) {
     return this.executions.getRunEvents(runId, req.workbenchUser);
+  }
+
+  @Get('runs/:runId/tasks/:taskId/session')
+  @ApiOperation({ summary: '查询指定任务关联的 Agent 多轮只读会话视图' })
+  getTaskSession(
+    @Param('runId') runId: string,
+    @Param('taskId') taskId: string,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.sessionService.getTaskSession(runId, taskId, req.workbenchUser);
+  }
+
+  @Sse('runs/:runId/tasks/:taskId/stream')
+  @ApiOperation({ summary: '代理订阅指定 Agent 任务的实时 SSE 执行流' })
+  streamTaskSession(
+    @Param('runId') runId: string,
+    @Param('taskId') taskId: string,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ): Observable<MessageEvent> {
+    return this.sessionService.streamTaskSessionEvents(
+      runId,
+      taskId,
+      req.workbenchUser,
+    );
   }
 
   @Post('workflows/:workflowId/test-runs')
