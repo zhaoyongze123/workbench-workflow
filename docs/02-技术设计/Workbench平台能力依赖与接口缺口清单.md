@@ -19,7 +19,7 @@
 | **CAP-04** | **P1** | **Agent 执行取消** | 已有 `POST /client/chat/runs/{runId}/cancel` 与 `POST /public/v1/.../runs/{runId}/cancel` | 为入口 A 补齐 `POST /basilcraw/api/application/v1/agents/runs/{runId}/cancel` 及幂等终态语义 | 新增 `cancelAgentRun(runId)` 方法与 Scope | `WorkbenchPort.cancelExecution`（已在 `ExecutionsService.cancelRun` 接入调用，当前捕获 `501`） |
 | **CAP-05** | **P1** | **组织架构：用户与角色目录** | 仅有管理端 `GET /users`、`/roles`、`/departments`（`WORKBENCH_JSESSIONID`） | 新增最小化只读目录投影接口，避免直接暴露高权限管理接口 | 新增 `listDirectoryUsers` / `listDirectoryRoles` | `WorkbenchPlatformPort.listDirectoryUsers` / `listDirectoryRoles`（当前抛 `501`） |
 | **CAP-06** | **P1** | **交互式站内信 / 待办卡片（含直接审批/重试回调）** | 仅有用户读取侧 `GET /basilcraw/api/client/notifications`（列表/未读/已读） | 新增发送与更新可交互待办卡片接口；支持用户在站内信/待办中心直接点击「通过」「驳回」「重试」，由网关带用户身份回调 APP 并原地更新卡片 | 新增 `sendInboxNotification`、`updateInboxNotification` 与回调验签 `receiveNotificationAction` | `WorkbenchPlatformPort.sendInboxNotification`（当前抛 `501`）；APP 侧需新增动作回调端点 |
-| **CAP-07** | **P2** | **平台事件中心（订阅与推送）** | 当前无统一业务事件目录与订阅 CRUD（见 `Workbench-OpenAPI.md` 第 2 节） | 设计并开放事件目录、订阅 CRUD 与网关签名 Webhook 推送及去重机制 | 新增订阅管理方法与 `receivePlatformEvent` 验签助手 | `WorkbenchPlatformPort.subscribePlatformEvent`（当前抛 `501`） |
+| **CAP-07** | **P2** | **平台事件中心（双向发布与订阅分发）** | 当前无统一业务事件目录与订阅 CRUD（见 `Workbench-OpenAPI.md` 第 2 节） | 建设 Workbench Event Center：支持**主平台**与**接入 APP**双源事件注册、目录发现、权限控制、订阅管理、事件路由与可靠投递 | 新增事件注册/发布（`registerEventSchemas`/`publishEvent`）与目录订阅/验签（`listEventCatalog`/`subscribeEvent`/`receivePlatformEvent`） | `WorkbenchPlatformPort.subscribePlatformEvent`（当前抛 `501`） |
 
 ---
 
@@ -642,24 +642,161 @@ receiveNotificationAction(
 
 ---
 
-### CAP-07 `[P2]` 平台事件中心（事件发现、订阅与回调接收）
+### CAP-07 `[P2]` Workbench Event Center（双向事件发布、订阅与可靠分发）
 
-#### 1. 业务场景与平台现状参考
+#### 1. 业务场景与两类事件来源
 - **平台现状**：`Workbench-OpenAPI.md` 第 2 节明确指出，当前平台后端**尚未建立供第三方应用统一注册、订阅和管理业务事件的模块**（仅有进程内事件、Run SSE 和用户同步专用推送）。
-- **业务诉求**：Workflow 触发器支持订阅 Workbench 平台业务事件，事件发生时由平台网关签名推送至 APP，APP 按 `eventId` 去重后自动启动工作流。
+- **核心目标**：建立统一的 **Workbench Event Center**，同时支持两类事件来源；任何接入 Workbench 且获得相应权限的 APP，既可以**开放（发布）自身的业务事件**，也可以**订阅平台或其他 APP 开放的业务事件**：
 
-#### 2. 建议 HTTP API 契约
-1. **平台事件类型目录**：`GET /basilcraw/api/application/v1/events/types`（Scope：`events.read`）-> 返回 `{ eventType, name, description, payloadSchema }[]`。
-2. **订阅管理 CRUD**：
-   - `POST /basilcraw/api/application/v1/events/subscriptions`（Scope：`events.subscribe`，入参 `{ eventType, callbackPath, filter? }`，返回 `{ subscriptionId, eventType, active }`）。
-   - `GET /basilcraw/api/application/v1/events/subscriptions` & `DELETE /basilcraw/api/application/v1/events/subscriptions/{subscriptionId}`。
-3. **APP 侧接收契约**：`POST /integration/events`（APP 声明 Scope：`events.receive`，身份 `application`），请求体 `{ eventId, subscriptionId, eventType, occurredAt, payload }`；非 `2xx` 平台退避重试，APP 按 `eventId` 幂等去重。
+| 事件来源 | `sourceApp` 示例 | 典型事件示例（`eventType`） |
+| --- | --- | --- |
+| **Workbench 主平台** | `workbench` | `workbench.agent.run.completed`（Agent 执行完成）、`workbench.user.created`（用户创建）、`workbench.file.uploaded`（文件上传） |
+| **接入 Workbench 的业务 APP** | `oa-approval` / `erp` / `crm` / `workbench-workflow` | `oa.approval.approved`（OA 审批通过）、`erp.order.created`（ERP 订单创建）、`crm.customer.updated`（CRM 客户变更）、`workflow.run.completed`（工作流运行完成） |
 
-#### 3. 建议 `@basilos-ai/workbench-sdk` 接口签名
+#### 2. 预期架构
+
+```mermaid
+flowchart LR
+  P["Workbench 主平台\n(Agent完成 / 用户创建 / 文件上传)"] --> EC
+  OA["OA 审批 APP\n(审批通过)"] --> EC
+  OTHER_PUB["其他业务 APP\n(ERP订单 / CRM客户变更)"] --> EC
+
+  subgraph EC["Workbench Event Center"]
+    direction TB
+    R["事件注册 & Schema 校验"]
+    C["事件目录 & 权限控制"]
+    S["订阅管理 & 过滤路由"]
+    D["可靠投递 (退避重试 / 死信)"]
+  end
+
+  EC -->|"按订阅关系网关签名分发"| WF["Workflow APP\n(自动触发工作流)"]
+  EC -->|"按订阅关系网关签名分发"| OTHER_SUB["其他订阅 APP"]
+```
+
+#### 3. 建议 HTTP API 契约
+
+##### (1) 事件注册（发布方 APP 声明开放事件）
+- **Method & Path**：`PUT /basilcraw/api/application/v1/events/schemas`（也可随 `/basilcraw/api/application/contracts` 一并声明同步）
+- **Metadata**：`x-workbench-identity: ["application"]`，`x-workbench-required-scopes: ["events.register"]`
+- **Request Body**：
+```json
+{
+  "events": [
+    {
+      "eventType": "oa.approval.approved",
+      "version": "1.0.0",
+      "name": "OA 审批通过",
+      "description": "当审批单最终通过时触发",
+      "visibility": "authorized_apps",
+      "payloadSchema": {
+        "type": "object",
+        "required": ["instanceId", "applicantId"],
+        "properties": {
+          "instanceId": { "type": "string" },
+          "applicantId": { "type": "string" },
+          "amount": { "type": "number" }
+        }
+      }
+    }
+  ]
+}
+```
+
+##### (2) 发布业务事件（发布方 APP 推送事件至 Event Center）
+- **Method & Path**：`POST /basilcraw/api/application/v1/events/publish`
+- **Metadata**：`x-workbench-identity: ["application"]`，`x-workbench-required-scopes: ["events.publish"]`
+- **Headers**：`Idempotency-Key: <string>`（必填，防止发布方网络重试产生重复事件）
+- **权限与校验**：Event Center 根据调用方 `appId` 校验其**仅允许发布自己名下已注册的 `eventType`**（越权发布他人 APP 事件返回 `403`），并按 `payloadSchema` 校验载荷合法性。
+- **Request Body**：
+```json
+{
+  "eventType": "oa.approval.approved",
+  "eventVersion": "1.0.0",
+  "occurredAt": "2026-12-25T05:30:00.000Z",
+  "subject": "instance:apv_9981",
+  "payload": {
+    "instanceId": "apv_9981",
+    "applicantId": "u_10086",
+    "amount": 1280
+  }
+}
+```
+- **Response `202 Accepted`**：`{ "code": 0, "message": "ok", "data": { "eventId": "evt_01J...", "acceptedAt": "2026-12-25T05:30:00.120Z" } }`
+
+##### (3) 事件目录发现与订阅管理（订阅方 APP）
+- **查询可订阅事件目录**：`GET /basilcraw/api/application/v1/events/catalog`
+  - Metadata：`x-workbench-identity: ["application", "user_delegated"]`，`x-workbench-required-scopes: ["events.catalog.read"]`
+  - Query：`sourceApp?: string`、`keyword?: string`、`cursor?: string`、`limit?: number`
+  - 仅返回当前 APP **已获授权订阅**的主平台事件与其他业务 APP 事件。
+- **创建 / 查询 / 删除订阅**：
+  - `POST /basilcraw/api/application/v1/events/subscriptions`（Scope：`events.subscribe`）：
+  ```json
+  // Request
+  {
+    "sourceApp": "oa-approval",
+    "eventType": "oa.approval.approved",
+    "callbackPath": "/integration/events",
+    "filter": { "definitionCode": "expense_claim" }
+  }
+  // Response 201
+  {
+    "code": 0,
+    "message": "ok",
+    "data": {
+      "subscriptionId": "sub_01J...",
+      "sourceApp": "oa-approval",
+      "eventType": "oa.approval.approved",
+      "active": true
+    }
+  }
+  ```
+  - `GET /basilcraw/api/application/v1/events/subscriptions` & `DELETE /basilcraw/api/application/v1/events/subscriptions/{subscriptionId}`。
+
+##### (4) 订阅方回调接收与可靠投递
+- **Method & Path**：`POST /integration/events`（订阅方 APP 对外 OpenAPI 声明 Scope：`events.receive`，身份模式：`application`）
+- **Request Body**：
+```json
+{
+  "eventId": "evt_01J...",
+  "subscriptionId": "sub_01J...",
+  "sourceApp": "oa-approval",
+  "eventType": "oa.approval.approved",
+  "eventVersion": "1.0.0",
+  "occurredAt": "2026-12-25T05:30:00.000Z",
+  "payload": {
+    "instanceId": "apv_9981",
+    "applicantId": "u_10086",
+    "amount": 1280
+  }
+}
+```
+- **可靠投递语义**：Event Center 提供**至少一次（at-least-once）**投递保证；APP 返回 `2xx` 视为签收，非 `2xx` 或超时时按指数退避重试，超过最大重试次数进入死信队列并支持管理员重放；APP 侧依据 `eventId` 做幂等去重，防止重复触发工作流。
+
+#### 4. 建议 `@basilos-ai/workbench-sdk` 接口签名
 
 ```ts
-export interface PlatformEventType {
+export interface EventSchemaDefinition {
   eventType: string;
+  version: string;
+  name: string;
+  description?: string;
+  visibility?: 'private' | 'authorized_apps' | 'public';
+  payloadSchema?: Record<string, unknown>;
+}
+
+export interface PublishEventInput {
+  eventType: string;
+  eventVersion?: string;
+  occurredAt?: string;
+  subject?: string;
+  payload: Record<string, unknown>;
+  idempotencyKey: string;
+}
+
+export interface EventCatalogItem {
+  sourceApp: string;
+  eventType: string;
+  version: string;
   name: string;
   description?: string;
   payloadSchema?: Record<string, unknown>;
@@ -667,6 +804,7 @@ export interface PlatformEventType {
 
 export interface PlatformEventSubscription {
   subscriptionId: string;
+  sourceApp: string;
   eventType: string;
   active: boolean;
   callbackPath: string;
@@ -676,19 +814,35 @@ export interface PlatformEventSubscription {
 export interface PlatformEventDelivery {
   eventId: string;
   subscriptionId: string;
+  sourceApp: string;
   eventType: string;
+  eventVersion: string;
   occurredAt: string;
   payload: Record<string, unknown>;
 }
 
-listPlatformEventTypes(): Promise<PlatformEventType[]>;
-subscribePlatformEvent(input: {
+// 发布方（Producer）
+registerEventSchemas(events: EventSchemaDefinition[]): Promise<void>;
+publishEvent(input: PublishEventInput): Promise<{ eventId: string; acceptedAt: string }>;
+
+// 订阅方（Consumer）
+listEventCatalog(options?: {
+  sourceApp?: string;
+  keyword?: string;
+  cursor?: string;
+  limit?: number;
+}): Promise<{ items: EventCatalogItem[]; nextCursor: string | null; hasMore: boolean }>;
+
+subscribeEvent(input: {
+  sourceApp: string;
   eventType: string;
   callbackPath: string;
   filter?: Record<string, unknown>;
 }): Promise<PlatformEventSubscription>;
-unsubscribePlatformEvent(subscriptionId: string): Promise<void>;
 
+unsubscribeEvent(subscriptionId: string): Promise<void>;
+
+// 订阅回调网关验签助手（镜像 receiveUserSync）
 receivePlatformEvent(
   client: WorkbenchClient,
   headers: Parameters<WorkbenchClient['verifyGatewayRequest']>[0],
@@ -697,6 +851,12 @@ receivePlatformEvent(
   handler: (event: PlatformEventDelivery) => Promise<void>,
 ): Promise<void>;
 ```
+
+#### 5. 验收用例
+1. **主平台事件驱动**：Workflow 订阅 `workbench.file.uploaded`，用户在平台上传文件后，Workflow `/integration/events` 收到带合法网关签名的推送并自动启动对应工作流。
+2. **跨 APP 事件驱动**：OA APP 注册并发布 `oa.approval.approved`，Workflow APP 在目录发现并订阅后，OA 审批通过即自动触发 Workflow 后续流程。
+3. **权限隔离与越权拦截**：未获授权订阅 `erp.order.created` 返回 `403`；A 应用尝试发布 B 应用名下事件返回 `403`。
+4. **可靠投递与幂等去重**：Workflow 短暂返回 `503` 时 Event Center 自动重试直至成功；同一 `eventId` 重复投递时 Workflow 幂等签收（`200`）且不重复启动运行。
 
 ---
 
