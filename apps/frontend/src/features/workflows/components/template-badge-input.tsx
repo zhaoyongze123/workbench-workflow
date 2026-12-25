@@ -8,14 +8,20 @@
  * 展示层将节点 id 映射为当前显示名，重命名节点不会改变变量引用。
  */
 import { useEffect, useRef, useState, type ClipboardEvent } from 'react'
-import { parseReferenceExpression } from '@workbench-workflow/contracts'
 import { cn } from '@/lib/utils'
 import {
   useEditorNodes,
   useSelectedNodeId,
 } from '../store/workflow-editor-store'
-import type { EditorNode } from '../types'
 import { TemplateAutocomplete } from './template-autocomplete'
+import {
+  TEMPLATE_EXPRESSION_PATTERN,
+  createTemplateBadgeElement,
+  doesReferenceExist,
+  findAdjacentTemplateBadge,
+  getDisplayTextForTemplate,
+  removeBadgeAndRestoreCaret,
+} from './template-badge-utils'
 import { VariablePicker } from './variable-picker'
 
 export interface TemplateBadgeInputProps {
@@ -25,61 +31,6 @@ export interface TemplateBadgeInputProps {
   disabled?: boolean
   className?: string
   id?: string
-}
-
-const TEMPLATE_EXPRESSION_PATTERN = /\$\{([^}]+)\}/g
-
-function parseToken(token: string) {
-  const inner = token.match(/^\$\{([^}]+)\}$/)
-  if (!inner) return null
-  return parseReferenceExpression(inner[1], token)
-}
-
-// 校验引用对象是否存在：流程输入需要 Start 节点，节点/循环引用需要对应稳定 id
-function doesReferenceExist(token: string, nodes: EditorNode[]): boolean {
-  const parsed = parseToken(token)
-  if (!parsed) return false
-  if (parsed.kind === 'workflowInput') {
-    return nodes.some((node) => node.data.type === 'start')
-  }
-  if (
-    parsed.kind === 'nodeOutput' ||
-    parsed.kind === 'loopItem' ||
-    parsed.kind === 'loopIndex' ||
-    parsed.kind === 'loopVariable'
-  ) {
-    return nodes.some((node) => node.id === parsed.nodeId)
-  }
-  return false
-}
-
-// 展示层用当前节点标签替换稳定节点 id，底层存储仍为原生表达式
-function getDisplayTextForTemplate(token: string, nodes: EditorNode[]): string {
-  const parsed = parseToken(token)
-  if (!parsed) return token
-
-  if (parsed.kind === 'workflowInput') {
-    return `工作流输入${
-      parsed.path.length > 0 ? `.${parsed.path.join('.')}` : ''
-    }`
-  }
-  const node = nodes.find((item) => item.id === parsed.nodeId)
-  const label = node?.data.label || parsed.nodeId || '未知节点'
-  if (parsed.kind === 'loopVariable') {
-    return `${label}.变量.${parsed.path.join('.')}`
-  }
-  if (parsed.kind === 'loopItem') {
-    return `${label}.当前元素${
-      parsed.path.length > 0 ? `.${parsed.path.join('.')}` : ''
-    }`
-  }
-  if (parsed.kind === 'loopIndex') {
-    return `${label}.轮次`
-  }
-  if (parsed.kind === 'nodeOutput') {
-    return `${label}.${parsed.path.join('.')}`
-  }
-  return parsed.expression
 }
 
 /**
@@ -271,14 +222,13 @@ export function TemplateBadgeInput({
         container.appendChild(textNode)
       }
 
-      const badge = document.createElement('span')
-      const nodeExists = doesReferenceExist(fullMatch, nodes)
-      badge.className = nodeExists
-        ? 'inline-flex items-center gap-1 rounded bg-secondary px-1.5 py-0.5 text-secondary-foreground font-mono text-xs border border-border mx-0.5'
-        : 'inline-flex items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-destructive font-mono text-xs border border-destructive/20 mx-0.5'
-      badge.contentEditable = 'false'
-      badge.setAttribute('data-template', fullMatch)
-      badge.textContent = getDisplayTextForTemplate(fullMatch, nodes)
+      const badge = createTemplateBadgeElement({
+        template: fullMatch,
+        displayText: getDisplayTextForTemplate(fullMatch, nodes),
+        exists: doesReferenceExist(fullMatch, nodes),
+        disabled,
+        onRemove: removeBadgeAndSync,
+      })
       container.appendChild(badge)
 
       lastIndex = pattern.lastIndex
@@ -339,6 +289,16 @@ export function TemplateBadgeInput({
     return result
   }
 
+  const removeBadgeAndSync = (badge: HTMLElement) => {
+    if (!contentRef.current || disabled) return
+    removeBadgeAndRestoreCaret(contentRef.current, badge)
+    const nextValue = extractValue()
+    shouldUpdateDisplay.current = nextValue === ''
+    setInternalValue(nextValue)
+    onChange?.(nextValue)
+    setShowAutocomplete(false)
+  }
+
   const handleInput = () => {
     const newValue = extractValue()
 
@@ -351,52 +311,17 @@ export function TemplateBadgeInput({
     const newTemplates = (newValue.match(tokenPattern) || []).length
 
     if (newTemplates > oldTemplates) {
-      setInternalValue(newValue)
-      onChange?.(newValue)
       shouldUpdateDisplay.current = true
-      setShowAutocomplete(false)
-
-      requestAnimationFrame(() => updateDisplay())
-      return
-    }
-
-    if (newTemplates === oldTemplates && newTemplates > 0) {
       setInternalValue(newValue)
       onChange?.(newValue)
-
-      const lastAtSign = newValue.lastIndexOf('@')
-
-      if (lastAtSign !== -1) {
-        const filter = newValue.slice(lastAtSign + 1)
-
-        if (!filter.includes(' ')) {
-          setAutocompleteFilter(filter)
-          setAtSignPosition(lastAtSign)
-
-          if (contentRef.current) {
-            const inputRect = contentRef.current.getBoundingClientRect()
-            const position = {
-              top: inputRect.bottom + 4,
-              left: inputRect.left,
-            }
-            setAutocompletePosition(position)
-          }
-          setShowAutocomplete(true)
-        } else {
-          setShowAutocomplete(false)
-        }
-      } else {
-        setShowAutocomplete(false)
-      }
-
+      setShowAutocomplete(false)
       return
     }
 
     if (newTemplates < oldTemplates) {
+      shouldUpdateDisplay.current = newValue === ''
       setInternalValue(newValue)
       onChange?.(newValue)
-      shouldUpdateDisplay.current = true
-      requestAnimationFrame(() => updateDisplay())
       return
     }
 
@@ -495,6 +420,27 @@ export function TemplateBadgeInput({
     document.execCommand('insertText', false, text)
   }
 
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      return
+    }
+    if (
+      contentRef.current &&
+      !disabled &&
+      (e.key === 'Backspace' || e.key === 'Delete')
+    ) {
+      const adjacent = findAdjacentTemplateBadge(
+        contentRef.current,
+        e.key === 'Backspace' ? 'backward' : 'forward'
+      )
+      if (adjacent) {
+        e.preventDefault()
+        removeBadgeAndSync(adjacent)
+      }
+    }
+  }
+
   useEffect(() => {
     if (shouldUpdateDisplay.current) {
       updateDisplay()
@@ -518,6 +464,7 @@ export function TemplateBadgeInput({
             onBlur={handleBlur}
             onFocus={handleFocus}
             onInput={handleInput}
+            onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             ref={contentRef}
             role='textbox'
