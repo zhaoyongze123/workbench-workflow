@@ -1,37 +1,707 @@
-# Workbench 平台能力依赖与接口缺口清单
+# Workbench 平台能力依赖与 SDK 扩展需求规格书
 
-> 对应架构基线：`@basilos-ai/workbench-sdk@0.1.0-beta.7` · Conductor `3.34.12` · NestJS `apps/backend`
-
-## 1. 平台能力依赖与缺口总表
-
-| 能力名称 | 业务用途 | APP 接口契约（Port / HTTP） | 平台接口 / 协议 | 官方 SDK 支持情况 | 授权要求（Scope / 身份模式） | 当前实现状态 | 真实联调结果 | 责任归属 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **SSO / 网关身份校验** | 识别操作人身份并实现用户间隔离与审计 | `WorkbenchPlatformPort.authenticateRequest` · `GET /api/workbench/me` · 全部业务路由 `WorkbenchAuthGuard` | 网关签名头 / `GET /oauth/userinfo` | 支持（`readBrowserUser`）+ 网关 HMAC-SHA256 兼容 | `openid`, `profile`（`user_delegated`） | **已实现**（默认 fail-closed 拒绝匿名请求；仅非生产显式配置 `WORKBENCH_DEV_AUTH_BYPASS=true` 时本地放行） | E2E 已验证默认 `401`、HMAC 验签、`403` 与审计；真实线上域名待联调 | **只需 APP 接入配置** |
-| **用户档案同步** | 接收平台成员变更推送并持久化版本与启停状态 | `WorkbenchPlatformPort.applyUserSync` · `PUT /api/integration/users/:workbenchUserId` | `PUT /integration/users/{workbenchUserId}` | 支持（`receiveUserSync` / `USER_SYNC_OPERATION`） | `users.sync`（`application`） | **已实现**（持久化至 PostgreSQL `workbench_users`，按 `version` 幂等防过期覆盖，停用即拒绝鉴权） | E2E 已验证版本递增、过期忽略与停用拦截 | **只需 APP 接入配置** |
-| **应用身份与 Token 管理** | 服务端调用平台 Agent、目录与跨应用能力 | `WorkbenchSdkBridge.getAppAccessToken` | `POST /oauth/token`（`client_credentials`） | 支持（`WorkbenchClient.getApplicationToken`） | `application` | **已实现**（已迁移官方 SDK + 静态 Token 兼容） | 单测与契约构建通过；真实平台凭证待联调 | **只需 APP 接入配置** |
-| **OpenAPI 契约声明与 Scope 校验** | 向 Workbench 网关注册对外开放的工作流能力并校验调用方 Scope | `@WorkbenchScope` / `@WorkbenchIdentities` · `WorkbenchOpenApiGuard` · `GET /api/workbench/manifest` · `pnpm run sdk:publish-contract` | `POST /basilcraw/api/application/contracts` | 支持（`WorkbenchRegistry.openApi` + `WorkbenchClient.publishContract` + `verifyGatewayRequest`） | `workflow:capabilities:read/invoke`, `workflow:runs:read`, `workflow:human-tasks:complete`, `users.sync` | **已实现**（开放接口已强制 `WorkbenchOpenApiGuard` 校验；支持 `--dry-run` 与正式发布） | `--dry-run` 实测通过 | **只需 APP 接入配置** |
-| **Agent 运行与轮询（入口 A）** | Conductor Worker 调度真实 Agent 执行并恢复远端运行关联 | `WorkbenchPort.executeAgent` / `getExecution` · `WorkersService` | `POST /basilcraw/api/application/v1/agents/:code/chat` & `resultUrl` | 入口 A 协议由 `WorkbenchPlatformAdapter` 承载（目前仅应用态 Token；按创建者用户委托执行待离线委托开放） | `agents.invoke`（`application`，未来扩展 `user_delegated`） | **已实现**（`workflow_run_sessions` 按节点隔离 + `agent_executions` 持久化恢复 + Zod 校验） | Conductor 真实调度与重试 E2E 已通过；真实 `WORKBENCH_ORIGIN` 与用户委托执行待联调 | **应用态只需配置；用户委托执行需平台与 SDK 扩展** |
-| **Agent 目录列表与详情** | 编辑器 `AgentSelector` 拉取可选 Agent 列表 | `WorkbenchPort.listAgents` / `getAgent` · `GET /api/agents` | 平台尚未提供标准应用态 Agent 目录接口 | 不支持 | 待平台定义（`agents.read`） | **显式不可用**：后端抛出 `UnsupportedCapabilityError` -> `501 CAPABILITY_UNSUPPORTED`；前端禁用手动输入并保留已有配置 | 前端单测与真实浏览器冒烟已验证 `501` 降级 | **需平台开发 + SDK 扩展** |
-| **Agent 执行取消** | 流程取消时同步中止正在运行的远端 Agent | `WorkbenchPort.cancelExecution` | 平台入口 A 未提供取消端点 | 不支持 | 待平台定义 | **显式不可用**：抛出 `UnsupportedCapabilityError`；流程层面由 Conductor `terminate` 中止后续步骤 | 契约已声明 | **需平台开发** |
-| **用户及角色目录查询** | 人工节点配置指派人 / 角色时做候选人联想 | `WorkbenchPlatformPort.listDirectoryUsers` / `listDirectoryRoles` | 平台未开放组织架构目录 OAuth Scope | 不支持 | 待平台开放目录 Scope | **显式不可用**：抛出 `UnsupportedCapabilityError` -> `501` | 契约已声明 | **需平台开发** |
-| **离线用户委托** | 定时 / Webhook 触发代表特定用户执行 | `WorkbenchPlatformPort.requestOfflineDelegation` | 仅支持一次性用户确认码 `asUserWithCode`，无离线委托 | 仅支持交互式确认码 | 待平台与 SDK 扩展 | **显式不可用**：抛出 `UnsupportedCapabilityError` -> `501` | 契约已声明 | **需平台开发 + SDK 扩展** |
-| **平台事件中心** | 订阅平台级事件触发工作流 | `WorkbenchPlatformPort.subscribePlatformEvent` | 平台事件中心建设中 | 不支持 | 待平台定义 | **显式不可用**：抛出 `UnsupportedCapabilityError` -> `501` | 契约已声明 | **需平台开发** |
-| **站内信 / 通知发送** | 人工审批节点暂停时主动通知处理人 | `WorkbenchPlatformPort.sendInboxNotification` | 平台站内信能力未开放 | 不支持 | 待平台定义 | **显式不可用**：抛出 `UnsupportedCapabilityError` -> `501` | 契约已声明 | **需平台开发** |
+> **面向读者**：Workbench 平台后端研发、OpenAPI 网关研发、`@basilos-ai/workbench-sdk` 维护者  
+> **参考基线**：
+> - 官方 SDK：`@basilos-ai/workbench-sdk@0.1.0-beta.7`
+> - 平台接口基线：`Workbench-OpenAPI.md`（OpenAPI 3.0.0，`/basilcraw/api/...` 前缀，413 条路径，基线 `e6d3e7ea5`）
+> - Workflow APP 适配端口：[`workbench.port.ts`](../../apps/backend/src/integrations/workbench/workbench.port.ts) · 异常分类 [`platform-error.ts`](../../apps/backend/src/integrations/workbench/platform-error.ts)  
+> **文档范围**：仅覆盖当前**尚未开放或尚未纳入官方 SDK** 的 7 项平台依赖能力（已接入的 SSO/网关鉴权、官方用户同步 `PUT /integration/users/{workbenchUserId}`、应用 Token 管理、OpenAPI Scope 声明不在此重复）。当前 Workflow APP 侧对下列未开放能力均已建立强类型契约并显式抛出 `UnsupportedCapabilityError`（HTTP `501 CAPABILITY_UNSUPPORTED`），待平台与 SDK 交付后即可切换上线。
 
 ---
 
-## 2. 统一平台异常分类与重试策略
+## 1. 缺口能力总览与排期优先级
 
-所有平台异常统一由 `apps/backend/src/integrations/workbench/platform-error.ts` 分类，HTTP 层由 `PlatformExceptionFilter` 脱敏返回（绝不泄露堆栈、内部 URL、Token 或原始响应体），Worker 层据此决定 Conductor 任务状态：
+| 编号 | 优先级 | 能力名称 | 平台现有接口参考（`Workbench-OpenAPI.md`） | 平台后端开发工作 | SDK 扩展工作 | APP 侧当前占位与接入点 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **CAP-01** | **P0** | **Agent 目录查询（列表与详情）** | 已有 `GET /basilcraw/api/client/managed-agents`、`/agents`、`/{id}`（`oauthBearer`） | 开放面向应用发现的 Agent 列表与详情接口，补齐 `x-workbench-identity` 与 `agents.read` Scope，按用户权限过滤 | 新增 `listAgents` / `getAgent` 方法与 `agents.read` Scope | `GET /api/agents` -> `WorkbenchPort.listAgents()` / `getAgent()`（当前抛 `501`） |
+| **CAP-02** | **P0** | **Agent 执行与结果恢复增强（入口 A 契约化）** | 已有 `public/v1/agents/{agentId}/chat`、`client/chat/runs/{runId}` 及入口 A `/application/v1/agents/{agentCode}/chat` | 固化入口 A `x-workbench-identity` 与 `agents.invoke`、保障 `Idempotency-Key` 强幂等、支持用户委托身份执行 | 将入口 A 正式封装为 `invokeAgent` / `getAgentRun` 一等方法 | `WorkbenchPlatformAdapter.executeAgent` / `getExecution`（已持久化 `agent_executions`） |
+| **CAP-03** | **P0** | **离线用户委托（后台授权）** | 已有 `POST /basilcraw/api/client/application-authorizations`（短时一次性委托码）与 `/application/token` | 扩展长期可撤销的离线委托授权记录及 `POST /basilcraw/api/application/token` 换票协议 | 新增委托创建/撤销及 `asDelegatedUser` / 换票方法 | `WorkbenchPlatformPort.requestOfflineDelegation`（当前抛 `501`） |
+| **CAP-04** | **P1** | **Agent 执行取消** | 已有 `POST /client/chat/runs/{runId}/cancel` 与 `POST /public/v1/.../runs/{runId}/cancel` | 为入口 A 补齐 `POST /basilcraw/api/application/v1/agents/runs/{runId}/cancel` 及幂等终态语义 | 新增 `cancelAgentRun(runId)` 方法与 Scope | `WorkbenchPort.cancelExecution`（已在 `ExecutionsService.cancelRun` 接入调用，当前捕获 `501`） |
+| **CAP-05** | **P1** | **组织架构：用户与角色目录** | 仅有管理端 `GET /users`、`/roles`、`/departments`（`WORKBENCH_JSESSIONID`） | 新增最小化只读目录投影接口，避免直接暴露高权限管理接口 | 新增 `listDirectoryUsers` / `listDirectoryRoles` | `WorkbenchPlatformPort.listDirectoryUsers` / `listDirectoryRoles`（当前抛 `501`） |
+| **CAP-06** | **P1** | **交互式站内信 / 待办卡片（含直接审批/重试回调）** | 仅有用户读取侧 `GET /basilcraw/api/client/notifications`（列表/未读/已读） | 新增发送与更新可交互待办卡片接口；支持用户在站内信/待办中心直接点击「通过」「驳回」「重试」，由网关带用户身份回调 APP 并原地更新卡片 | 新增 `sendInboxNotification`、`updateInboxNotification` 与回调验签 `receiveNotificationAction` | `WorkbenchPlatformPort.sendInboxNotification`（当前抛 `501`）；APP 侧需新增动作回调端点 |
+| **CAP-07** | **P2** | **平台事件中心（订阅与推送）** | 当前无统一业务事件目录与订阅 CRUD（见 `Workbench-OpenAPI.md` 第 2 节） | 设计并开放事件目录、订阅 CRUD 与网关签名 Webhook 推送及去重机制 | 新增订阅管理方法与 `receivePlatformEvent` 验签助手 | `WorkbenchPlatformPort.subscribePlatformEvent`（当前抛 `501`） |
 
-| 标准错误码 | HTTP 状态 | 可重试 | Conductor Worker 处理动作 | 前端引导（`actionHint`） |
+---
+
+## 2. 全局平台与 SDK 统一约定（对齐 `Workbench-OpenAPI.md`）
+
+1. **路径前缀与平台发现元数据**：
+   - 平台内部路由统一以 `/basilcraw/api` 为前缀（平台发现结果 `/basilcraw/api/application/catalog` 会去掉该前缀，由 SDK 按网关地址拼接）。
+   - 根据平台 `src/admin/applications/application-sdk.service.ts` 筛选规则：**任何要被 SDK 发现和调用的平台接口，必须在 Swagger/OpenAPI 上显式声明 `x-workbench-identity` 与非空的 `x-workbench-required-scopes`**，仅声明 Bearer 无法被发现。
+2. **调用身份模式（Identity Modes）**：
+   - `application`：应用身份（`POST /basilcraw/api/application/token` + `client_credentials`）。
+   - `user_delegated`：在线用户委托（网关签名或用户委托令牌）。
+   - `offline_user_delegated` *(CAP-03 新增)*：定时任务 / Webhook / Conductor Worker 持长期委托 `grantId` 换取短期用户委托令牌。
+3. **统一响应信封与错误码映射**（Workflow APP `platform-error.ts` 严格依赖 HTTP 状态码区分可重试性）：
+
+| HTTP 状态码 | 平台 / SDK 语义（`WorkbenchError.code`） | APP 侧分类 | 是否可重试 | APP / Conductor 行为 |
 | --- | --- | --- | --- | --- |
-| `CAPABILITY_UNSUPPORTED` | `501` | 否 | `FAILED_WITH_TERMINAL_ERROR`（立即终止） | `contact_admin`（提示平台暂未开放） |
-| `APP_UNAUTHORIZED` | `403` | 否 | `FAILED_WITH_TERMINAL_ERROR`（立即终止） | `contact_admin`（联系管理员检查应用授权） |
-| `USER_FORBIDDEN` | `403` | 否 | `FAILED_WITH_TERMINAL_ERROR`（立即终止） | `contact_admin`（联系管理员开通权限） |
-| `AUTH_EXPIRED` | `401` | 否 | `FAILED_WITH_TERMINAL_ERROR`（立即终止） | `relogin`（引导重新登录 Workbench SSO） |
-| `CONTRACT_MISMATCH` | `502` | 否 | `FAILED_WITH_TERMINAL_ERROR`（立即终止） | `contact_admin`（联系技术排查契约） |
-| `NETWORK_ERROR` | `503` | **是** | `FAILED`（Conductor 原生指数退避重试，复用 `idempotencyKey`） | `retry`（展示重试按钮） |
-| `TIMEOUT` | `504` | **是** | `FAILED`（Conductor 原生指数退避重试，复用 `idempotencyKey`） | `retry`（展示重试按钮） |
-| `RATE_LIMITED` | `429` | **是** | `FAILED`（Conductor 原生指数退避重试，复用 `idempotencyKey`） | `retry`（展示重试按钮） |
-| `UPSTREAM_ERROR` | `502` | **是** | `FAILED`（Conductor 原生指数退避重试，复用 `idempotencyKey`） | `retry`（展示重试按钮） |
+| `400` / `404` / `405` / `409` / `422` | 参数非法 / 不存在 / 状态冲突 / 契约不匹配 | `CONTRACT_MISMATCH` | **否** | Worker 立即回写 `FAILED_WITH_TERMINAL_ERROR`，不重试 |
+| `401` | `invalid_token`（令牌无效或过期） | `AUTH_EXPIRED` | **否** | 引导重新登录或刷新委托 |
+| `403` | `insufficient_scope` / `consent_required` / `identity_not_allowed` | `APP_UNAUTHORIZED` / `USER_FORBIDDEN` | **否** | 提示管理员开通 Scope 或联系授权 |
+| `429` | `rate_limited`（建议附带 `Retry-After` 头） | `RATE_LIMITED` | **是** | Conductor 指数退避重试 |
+| `408` / `504` | `timeout` | `TIMEOUT` | **是** | Conductor 指数退避重试 |
+| `501` | `unsupported_feature` | `CAPABILITY_UNSUPPORTED` | **否** | 提示平台能力未开放 |
+| `500` / `502` / `503` | `http_error` | `UPSTREAM_ERROR` | **是** | Conductor 指数退避重试 |
+
+4. **幂等性契约（Idempotency）**：
+   - 写接口（**CAP-02**、**CAP-06**、**CAP-07**）支持请求头 `Idempotency-Key`（1～128 字符）。平台需在 **至少 24 小时** 内按 `(appId, endpoint, Idempotency-Key)` 去重：同参数重放返回首次成功结果（禁止重复产生副作用）；同键不同参数返回 `409 Conflict`。
+5. **分页与限流**：列表接口统一使用 `cursor` + `limit`（默认 `20`，最大 `100`），返回 `{ items, nextCursor, hasMore }`；触发限流返回 `429` 与 `Retry-After`。
+
+---
+
+## 3. 平台能力与 SDK 详细规格
+
+---
+
+### CAP-01 `[P0]` Agent 目录查询（列表与详情）
+
+#### 1. 业务场景与平台现状参考
+- **调用方**：Workflow 编辑器 `AgentSelector` -> APP `GET /api/agents` -> Workbench 平台。
+- **平台现状**：`Workbench-OpenAPI.md` 中已有 `ClientManagedAgent` 模块：
+  - `GET /basilcraw/api/client/managed-agents`（`oauthBearer`）
+  - `GET /basilcraw/api/client/managed-agents/agents`（`oauthBearer`）
+  - `GET /basilcraw/api/client/managed-agents/{id}`（`oauthBearer`）
+  但上述接口未声明 `x-workbench-identity` 与 `x-workbench-required-scopes`，且未进入 `@basilos-ai/workbench-sdk`。
+
+#### 2. 职责拆分
+- **平台后端**：可直接在上述 `ClientManagedAgent` 能力或新增 `/basilcraw/api/application/v1/agents` 门面接口上声明 `x-workbench-identity: ["user_delegated", "application"]` 与 `x-workbench-required-scopes: ["agents.read"]`，并按当前用户可见范围过滤。
+- **SDK**：提供 `listAgents` 与 `getAgent`。
+- **APP 现状**：已实现 `GET /api/agents`，当前抛 `501 CAPABILITY_UNSUPPORTED`，前端已有完整 5 态交互。
+
+#### 3. 建议 HTTP API 契约
+
+##### (1) 查询 Agent 列表
+- **Method & Path**：`GET /basilcraw/api/application/v1/agents`（或对齐开放 `/basilcraw/api/client/managed-agents/agents`）
+- **Metadata**：`x-workbench-identity: ["user_delegated", "application"]`，`x-workbench-required-scopes: ["agents.read"]`
+- **Query**：`keyword?: string`、`status?: 'active' | 'all'`（默认 `active`）、`cursor?: string`、`limit?: number`
+- **Response `200 OK`**：
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "items": [
+      {
+        "agentCode": "finance-expense-auditor",
+        "name": "报销单合规审核助手",
+        "description": "核对发票金额、报销科目与差旅标准",
+        "status": "active",
+        "version": "1.4.0",
+        "updatedAt": "2026-12-20T08:30:00.000Z"
+      }
+    ],
+    "nextCursor": "eyJpZCI6IjEyMyJ9",
+    "hasMore": true
+  }
+}
+```
+
+##### (2) 查询单个 Agent 详情
+- **Method & Path**：`GET /basilcraw/api/application/v1/agents/{agentCode}`
+- **Response `200 OK`**：
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "agentCode": "finance-expense-auditor",
+    "name": "报销单合规审核助手",
+    "description": "核对发票金额、报销科目与差旅标准",
+    "status": "active",
+    "version": "1.4.0",
+    "supportsConversation": true,
+    "updatedAt": "2026-12-20T08:30:00.000Z"
+  }
+}
+```
+- 不存在返回 `404`；当前用户无权访问返回 `403`。
+
+#### 4. 建议 `@basilos-ai/workbench-sdk` 接口签名
+
+```ts
+export interface WorkbenchAgentSummary {
+  agentCode: string;
+  name: string;
+  description?: string;
+  status: 'active' | 'disabled' | 'archived';
+  version?: string;
+  supportsConversation?: boolean;
+  updatedAt?: string;
+}
+
+export interface ListAgentsOptions {
+  keyword?: string;
+  status?: 'active' | 'all';
+  cursor?: string;
+  limit?: number;
+}
+
+export interface ListAgentsResult {
+  items: WorkbenchAgentSummary[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+listAgents(options?: ListAgentsOptions): Promise<ListAgentsResult>;
+getAgent(agentCode: string): Promise<WorkbenchAgentSummary | null>;
+```
+
+#### 5. 验收用例
+1. 用户 A 与用户 B 调用 `listAgents` 仅返回各自有权使用的 `active` Agent；直接 `getAgent` 无权限 Agent 返回 `403`。
+2. `keyword` 与 `cursor` 分页准确；缺 `agents.read` 返回 `403`，Token 过期返回 `401`。
+
+---
+
+### CAP-02 `[P0]` Agent 执行与结果恢复增强（入口 A 契约化）
+
+#### 1. 业务场景与平台现状参考
+- **调用方**：Conductor Worker 执行 `workbench_agent` 与 `workbench_supervisor` 任务节点。
+- **平台现状**：`Workbench-OpenAPI.md` 中已有 `Public agent chat`（API Key 体系）、`clientChat`（Cookie/Bearer 体系）以及入口 A（`POST /basilcraw/api/application/v1/agents/{agentCode}/chat` + `GET resultUrl`，当前未纳入 Swagger/SDK）。
+- **核心诉求**：
+  1. 将入口 A 正式纳入平台 OpenAPI（声明 `agents.invoke` Scope）与官方 SDK；
+  2. 平台明确保证 `Idempotency-Key` / `requestId` 的服务端强幂等去重；
+  3. 配合 **CAP-03** 支持按工作流创建者用户委托身份执行 Agent。
+
+#### 2. 建议 HTTP API 契约
+
+##### (1) 异步发起执行
+- **Method & Path**：`POST /basilcraw/api/application/v1/agents/{agentCode}/chat`
+- **Metadata**：`x-workbench-identity: ["application", "user_delegated", "offline_user_delegated"]`，`x-workbench-required-scopes: ["agents.invoke"]`
+- **Headers**：`Authorization: Bearer <token>`、`Idempotency-Key: <string>`
+- **Request Body**：
+```json
+{
+  "message": "请审核报销单 #EXP-2026-001 并按 JSON Schema 输出结果",
+  "requestId": "wf-123:agent_1:0",
+  "conversationId": "conv_01J..."
+}
+```
+- **Response `200 OK` / `202 Accepted`**：
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "conversationId": "conv_01J...",
+    "runId": "run_01J...",
+    "status": "queued",
+    "resultUrl": "/basilcraw/api/application/v1/agents/runs/run_01J..."
+  }
+}
+```
+
+##### (2) 查询执行结果
+- **Method & Path**：`GET /basilcraw/api/application/v1/agents/runs/{runId}`（与 `resultUrl` 一致）
+- **Response `200 OK`**：
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "conversationId": "conv_01J...",
+    "runId": "run_01J...",
+    "status": "completed",
+    "answer": "{\"approved\":true,\"reason\":\"单据齐全\"}",
+    "interactionRequired": false,
+    "errorCode": null,
+    "errorMessage": null
+  }
+}
+```
+
+#### 3. 建议 `@basilos-ai/workbench-sdk` 接口签名
+
+```ts
+export interface InvokeAgentRequest {
+  agentCode: string;
+  message: string;
+  conversationId?: string;
+  idempotencyKey: string;
+}
+
+export interface InvokeAgentAccepted {
+  conversationId: string;
+  runId: string;
+  status: 'queued' | 'streaming' | 'recovering' | 'paused' | 'completed';
+  resultUrl: string;
+}
+
+export interface AgentRunResult {
+  conversationId: string;
+  runId: string;
+  status:
+    | 'queued'
+    | 'streaming'
+    | 'recovering'
+    | 'paused'
+    | 'completed'
+    | 'failed'
+    | 'cancelled'
+    | 'waiting_human';
+  answer?: string;
+  interactionRequired?: boolean;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+}
+
+invokeAgent(request: InvokeAgentRequest): Promise<InvokeAgentAccepted>;
+getAgentRun(runIdOrResultUrl: string): Promise<AgentRunResult>;
+```
+
+#### 4. 验收用例
+1. 同 `Idempotency-Key` 重复调用 `chat`，仅触发一次 Agent 执行，返回相同 `runId`；同键不同 `message` 返回 `409`。
+2. 轮询 `getAgentRun` 完整覆盖进行中状态与 `completed`/`failed`/`cancelled`/`waiting_human` 终态。
+
+---
+
+### CAP-03 `[P0]` 离线用户委托（后台授权）
+
+#### 1. 业务场景与平台现状参考
+- **调用方**：定时触发器、Webhook 触发器及异步 Conductor Worker 在工作流创建者离线时代表其执行 Agent。
+- **平台现状**：`Workbench-OpenAPI.md` 已有：
+  - `POST /basilcraw/api/client/application-authorizations`（用户确认后创建**短时一次性委托码**）
+  - `POST /basilcraw/api/application/token`（支持用一次性委托码或网关上下文换取用户委托 Token）
+  但尚不支持**长期可撤销的后台离线委托**（`grantId`）。
+
+#### 2. 建议 HTTP API 契约（沿用现有 `/client/...` 与 `/application/token` 体系）
+
+##### (1) 创建离线委托授权（在线用户确认）
+- **Method & Path**：`POST /basilcraw/api/client/application-delegations`
+- **Authorization**：`WORKBENCH_JSESSIONID` / `user_delegated`（仅限本人确认）
+- **Request Body**：
+```json
+{
+  "applicationId": "workbench-workflow",
+  "scopes": ["agents.invoke"],
+  "resourceRef": "workflow:8f9c2b1a-...",
+  "expiresInSeconds": 2592000
+}
+```
+- **Response `201 Created`**：
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "grantId": "dlg_01J...",
+    "userId": "u_10086",
+    "scopes": ["agents.invoke"],
+    "resourceRef": "workflow:8f9c2b1a-...",
+    "expiresAt": "2027-01-24T05:00:00.000Z"
+  }
+}
+```
+
+##### (2) 后台换取短期委托 Access Token（扩展现有 `/application/token`）
+- **Method & Path**：`POST /basilcraw/api/application/token`
+- **Request Body**：
+```json
+{
+  "grant_type": "urn:workbench:params:oauth:grant-type:offline-delegation",
+  "client_id": "workbench-workflow",
+  "client_secret": "<app_secret>",
+  "grant_id": "dlg_01J...",
+  "audience": "workbench",
+  "scope": "agents.invoke"
+}
+```
+- **Response `200 OK`**：返回短期（如 900s）Bearer Token；若委托已撤销、已过期或用户已被停用，返回 `401`/`403`（`DELEGATION_REVOKED` / `DELEGATION_EXPIRED`）。
+
+##### (3) 撤销离线委托
+- **Method & Path**：`DELETE /basilcraw/api/client/application-delegations/{grantId}`
+
+#### 3. 建议 `@basilos-ai/workbench-sdk` 接口签名
+
+```ts
+export interface OfflineDelegationGrant {
+  grantId: string;
+  userId: string;
+  scopes: string[];
+  resourceRef?: string;
+  expiresAt?: string;
+}
+
+createOfflineDelegation(
+  userContext: GatewayUserContext,
+  input: { scopes: readonly string[]; resourceRef?: string; expiresInSeconds?: number },
+): Promise<OfflineDelegationGrant>;
+revokeOfflineDelegation(grantId: string): Promise<void>;
+getDelegatedUserToken(input: {
+  grantId: string;
+  audience: string;
+  scopes: readonly string[];
+}): Promise<ApplicationToken>;
+asDelegatedUser(grantId: string): GatewayCaller;
+```
+
+#### 4. 验收用例
+1. 创建委托后，后台使用 `asDelegatedUser(grantId)` 成功调用用户 A 授权的 Agent，调用未授权 Agent 返回 `403`。
+2. 撤销委托或停用用户后，换票立即失败（`401`/`403`）。
+
+---
+
+### CAP-04 `[P1]` Agent 执行取消
+
+#### 1. 业务场景与平台现状参考
+- **平台现状**：`Workbench-OpenAPI.md` 中已有 `POST /basilcraw/api/client/chat/runs/{runId}/cancel` 和 `POST /basilcraw/api/public/v1/agents/{agentId}/conversations/{conversationId}/runs/{runId}/cancel`，但入口 A（应用态）缺少对应取消端点。
+- **APP 现状**：`ExecutionsService.cancelRun` 已自动从 `agent_executions` 取出活跃 `remoteRunId` 并调用 `workbench.cancelExecution`，只待平台与 SDK 开放。
+
+#### 2. 建议 HTTP API 契约
+- **Method & Path**：`POST /basilcraw/api/application/v1/agents/runs/{runId}/cancel`
+- **Metadata**：`x-workbench-identity: ["application", "user_delegated", "offline_user_delegated"]`，`x-workbench-required-scopes: ["agents.invoke"]`
+- **Request Body**（可选）：`{ "reason": "Workflow run terminated by user" }`
+- **Response `200 OK`**：
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "runId": "run_01J...",
+    "status": "cancelled",
+    "alreadyTerminal": false
+  }
+}
+```
+- **边界语义**：`runId` 不存在返回 `404`；若已处于 `completed`/`failed`/`cancelled` 终态，幂等返回 `200` 且 `alreadyTerminal: true`。
+
+#### 3. 建议 `@basilos-ai/workbench-sdk` 接口签名
+
+```ts
+export interface CancelAgentRunResult {
+  runId: string;
+  status: string;
+  alreadyTerminal: boolean;
+}
+
+cancelAgentRun(runId: string, reason?: string): Promise<CancelAgentRunResult>;
+```
+
+---
+
+### CAP-05 `[P1]` 组织架构：用户与角色目录查询
+
+#### 1. 业务场景与平台现状参考
+- **调用方**：Workflow 编辑器配置 `Human` 人工审批节点的 `assigneeUsers` 与 `assigneeRoles`。
+- **平台现状**：`Workbench-OpenAPI.md` 中仅有后台管理接口 `GET /basilcraw/api/users` 与 `GET /basilcraw/api/roles`（均绑定 `WORKBENCH_JSESSIONID` 高权限管理端），不应直接向普通子应用开放管理级列表接口。
+
+#### 2. 建议 HTTP API 契约（最小化只读目录投影）
+- **查询用户**：`GET /basilcraw/api/application/v1/directory/users`
+  - Metadata：`x-workbench-identity: ["user_delegated", "application"]`，`x-workbench-required-scopes: ["directory.users.read"]`
+  - Query：`keyword?: string`、`activeOnly?: boolean`（默认 `true`）、`cursor?: string`、`limit?: number`
+  - Response `items[]` 仅暴露最小化字段：`{ userId, username, displayName, email?, active }`
+- **查询角色**：`GET /basilcraw/api/application/v1/directory/roles`
+  - Metadata：`x-workbench-identity: ["user_delegated", "application"]`，`x-workbench-required-scopes: ["directory.roles.read"]`
+  - Response `items[]`：`{ roleCode, roleName, description? }`
+
+#### 3. 建议 `@basilos-ai/workbench-sdk` 接口签名
+
+```ts
+export interface DirectoryUser {
+  userId: string;
+  username: string;
+  displayName: string;
+  email?: string | null;
+  active: boolean;
+}
+
+export interface DirectoryRole {
+  roleCode: string;
+  roleName: string;
+  description?: string;
+}
+
+listDirectoryUsers(options?: {
+  keyword?: string;
+  activeOnly?: boolean;
+  cursor?: string;
+  limit?: number;
+}): Promise<{ items: DirectoryUser[]; nextCursor: string | null; hasMore: boolean }>;
+
+listDirectoryRoles(options?: {
+  keyword?: string;
+  cursor?: string;
+  limit?: number;
+}): Promise<{ items: DirectoryRole[]; nextCursor: string | null; hasMore: boolean }>;
+```
+
+---
+
+### CAP-06 `[P1]` 交互式站内信 / 待办卡片（支持直接审批与重试）
+
+#### 1. 业务场景与核心交互闭环
+- **核心产品诉求**：当工作流暂停在 `Human` 人工审批节点或异常失败时，平台向处理人发送站内信/待办卡片；**用户在 Workbench 的站内信或待办中心即可直接点击「通过」「驳回」「重试」等动作按钮（可选填审批意见），无需跳转回 Workflow APP 页面**即可完成处理并推进工作流，同时卡片状态原地刷新为已处理。
+- **平台现状**：`Workbench-OpenAPI.md` 中 `clientNotifications` 目前仅有读取与标记已读接口（`GET /basilcraw/api/client/notifications`、`unread-count`、`PATCH .../read`、`read-all`），尚无发送接口、动作按钮渲染与操作回调协议。
+
+#### 2. 完整双向链路设计
+
+```
+[Workflow APP]                                   [Workbench 平台 & 站内信中心]
+   │                                                       │
+   │ 1. 暂停于人工节点 / 运行失败                            │
+   │    POST /basilcraw/api/application/v1/notifications   │
+   ├──────────────────────────────────────────────────────►│ 投递可交互待办卡片
+   │    (带 actions: 通过 / 驳回 / 重试, externalRef)       │
+   │                                                       │
+   │ 2. 用户在站内信直接点击「通过」                          │
+   │    POST {APP_BASE}/integration/notifications/actions  │
+   │◄──────────────────────────────────────────────────────┤ 网关带用户身份(user_delegated)回调
+   │    (校验处理人权限 -> 推进 Conductor -> 返回 cardUpdate) │
+   │    200 { toast, cardUpdate: completed }               │
+   ├──────────────────────────────────────────────────────►│ 站内信卡片原地变为「已通过」并禁用按钮
+   │                                                       │
+   │ 3. 若用户在 APP 内直接处理或取消了运行                   │
+   │    PATCH /basilcraw/api/application/v1/notifications/{notificationId}
+   ├──────────────────────────────────────────────────────►│ 同步将平台待办卡片置为 completed / expired
+```
+
+#### 3. 建议 HTTP API 契约
+
+##### (1) 平台侧：发送可交互站内信 / 待办卡片
+- **Method & Path**：`POST /basilcraw/api/application/v1/notifications`
+- **Metadata**：`x-workbench-identity: ["application"]`，`x-workbench-required-scopes: ["notifications.send"]`
+- **Headers**：`Idempotency-Key: <string>`（推荐 `{runId}:{taskId}:notify`）
+- **Request Body**：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `recipientUsers` | `string[]` | 至少填一项 | 目标 `userId` 列表（单次上限 200） |
+| `recipientRoles` | `string[]` | 至少填一项 | 目标 `roleCode` 列表（由平台展开有效成员） |
+| `title` | `string` | 是 | 通知标题（如 `待审批：报销单复核`） |
+| `content` | `string` | 是 | 摘要详情（支持纯文本 / 简要 key-value 展示） |
+| `category` | `'human_task' \| 'workflow_alert' \| 'system'` | 否 | 通知分类 |
+| `externalRef` | `string` | 否 | 业务关联键（如 `run:{runId}:task:{taskId}`），用于去重和状态回写 |
+| `actionUrl` | `string` | 否 | 兜底跳转链接（如需要查看完整流程图时的 APP 页面路径） |
+| `actions` | `NotificationAction[]` | 否 | 卡片内直接渲染的交互按钮数组（最多建议 4 个） |
+
+**`NotificationAction` 结构**：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `actionId` | `string` | 是 | 动作标识（如 `approve`、`reject`、`retry`） |
+| `label` | `string` | 是 | 按钮文案（如 `通过`、`驳回`、`重试`） |
+| `style` | `'primary' \| 'danger' \| 'default'` | 否 | 按钮视觉样式 |
+| `confirmText` | `string` | 否 | 点击前二次确认文案（如 `确认驳回该审批任务吗？`） |
+| `inputFields` | `Array<{ key: string; label: string; type: 'text'; required?: boolean; placeholder?: string }>` | 否 | 弹窗/展开输入的补充字段（如驳回时要求填写 `reason`） |
+| `callbackPath` | `string` | 是 | 平台回调 APP 的相对路径（固定如 `/integration/notifications/actions`） |
+| `payload` | `Record<string, unknown>` | 否 | 透传回 APP 的上下文数据（如 `{ "runId": "...", "taskId": "...", "output": { "approved": true } }`） |
+
+- **Send Request 示例**：
+```json
+{
+  "recipientRoles": ["finance_reviewer"],
+  "title": "待审批：差旅报销核验",
+  "content": "申请人：李四 | 金额：¥1,280.00 | 请核对发票并审批",
+  "category": "human_task",
+  "externalRef": "run:0194a...:task:facac...",
+  "actionUrl": "/human-tasks",
+  "actions": [
+    {
+      "actionId": "approve",
+      "label": "通过",
+      "style": "primary",
+      "callbackPath": "/integration/notifications/actions",
+      "payload": { "actionType": "human_task_complete", "runId": "0194a...", "taskId": "facac...", "output": { "approved": true } }
+    },
+    {
+      "actionId": "reject",
+      "label": "驳回",
+      "style": "danger",
+      "confirmText": "确认驳回此审批？",
+      "inputFields": [{ "key": "comment", "label": "驳回原因", "type": "text", "required": true }],
+      "callbackPath": "/integration/notifications/actions",
+      "payload": { "actionType": "human_task_complete", "runId": "0194a...", "taskId": "facac...", "output": { "approved": false } }
+    }
+  ]
+}
+```
+- **Response `202 Accepted`**：
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "notificationId": "ntf_01J...",
+    "acceptedAt": "2026-12-25T05:10:00.000Z"
+  }
+}
+```
+
+##### (2) APP 侧：接收站内信按钮点击回调（平台网关发起）
+- **Method & Path**：`POST /integration/notifications/actions`
+- **APP OpenAPI 声明**：Scope `notifications.actions.handle`，身份模式 **`user_delegated`**（平台网关必须验签并透传**实际点击按钮的用户身份**，APP 据此做权限校验与审计人记录！）
+- **Headers**：`Idempotency-Key` / `actionExecutionId`（防止用户连点重复提交）
+- **Request Body**（平台发给 APP）：
+```json
+{
+  "actionExecutionId": "act_01J...",
+  "notificationId": "ntf_01J...",
+  "actionId": "approve",
+  "externalRef": "run:0194a...:task:facac...",
+  "actorUserId": "u_10086",
+  "payload": { "actionType": "human_task_complete", "runId": "0194a...", "taskId": "facac...", "output": { "approved": true } },
+  "formValues": { "comment": "单据无误" }
+}
+```
+- **Response `200 OK`**（APP 返回给平台，平台据此原地更新前端卡片）：
+```json
+{
+  "accepted": true,
+  "toast": "审批已通过",
+  "cardUpdate": {
+    "cardStatus": "completed",
+    "summaryText": "已通过 · 张敏 · 2026-12-25 13:25",
+    "disableActions": true
+  }
+}
+```
+- **异常返回**：无权操作返回 `403`；任务已被其他人处理或已取消返回 `409`（可同时返回 `cardUpdate: { cardStatus: "completed", disableActions: true }` 让前端立即灰掉过期按钮）。
+
+##### (3) 平台侧：APP 主动更新 / 失效卡片状态
+- **Method & Path**：`PATCH /basilcraw/api/application/v1/notifications/{notificationId}`（或按 `externalRef` 批量更新）
+- **Metadata**：`x-workbench-identity: ["application"]`，`x-workbench-required-scopes: ["notifications.send"]`
+- **Request Body**：
+```json
+{
+  "cardStatus": "completed",
+  "summaryText": "已在 Workflow 工作台处理",
+  "disableActions": true
+}
+```
+
+#### 4. 建议 `@basilos-ai/workbench-sdk` 接口签名
+
+```ts
+export interface NotificationActionDefinition {
+  actionId: string;
+  label: string;
+  style?: 'primary' | 'danger' | 'default';
+  confirmText?: string;
+  inputFields?: Array<{
+    key: string;
+    label: string;
+    type: 'text';
+    required?: boolean;
+    placeholder?: string;
+  }>;
+  callbackPath: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface SendInboxNotificationInput {
+  recipientUsers?: string[];
+  recipientRoles?: string[];
+  title: string;
+  content: string;
+  category?: 'human_task' | 'workflow_alert' | 'system';
+  externalRef?: string;
+  actionUrl?: string;
+  actions?: NotificationActionDefinition[];
+  idempotencyKey?: string;
+}
+
+export interface NotificationCardUpdate {
+  cardStatus: 'pending' | 'completed' | 'expired';
+  summaryText?: string;
+  disableActions?: boolean;
+}
+
+export interface NotificationActionCallback {
+  actionExecutionId: string;
+  notificationId: string;
+  actionId: string;
+  externalRef?: string;
+  actorUserId: string;
+  payload?: Record<string, unknown>;
+  formValues?: Record<string, string>;
+}
+
+export interface NotificationActionResult {
+  accepted: boolean;
+  toast?: string;
+  cardUpdate?: NotificationCardUpdate;
+}
+
+sendInboxNotification(input: SendInboxNotificationInput): Promise<{ notificationId: string; acceptedAt: string }>;
+updateInboxNotification(notificationId: string, update: NotificationCardUpdate): Promise<void>;
+
+// 类似 receiveUserSync：校验网关 user_delegated 签名与 Scope 后回调 APP 执行审批/重试
+receiveNotificationAction(
+  client: WorkbenchClient,
+  headers: Parameters<WorkbenchClient['verifyGatewayRequest']>[0],
+  method: string,
+  body: unknown,
+  handler: (action: NotificationActionCallback, actor: Actor) => Promise<NotificationActionResult>,
+): Promise<NotificationActionResult>;
+```
+
+#### 5. 验收用例
+1. 流程暂停在 `Human` 节点并向 `finance_reviewer` 角色发送带「通过 / 驳回」按钮的待办卡片；属于该角色的用户 B 在站内信直接点击「通过」，网关带用户 B 身份回调 APP，APP 完成任务并记录审计人为用户 B，站内信卡片原地变为「已通过」且按钮禁用。
+2. 不属于该角色的成员点击或伪造请求返回 `403`；若用户 A 先在 APP 页面完成审批，APP 调用 `updateInboxNotification` 使平台卡片立即变为不可点击；若用户连点两次，凭借 `actionExecutionId` 幂等处理。
+3. 失败告警卡片点击「重试」可直接触发 APP `retryFailedRun` 并更新卡片状态。
+
+---
+
+### CAP-07 `[P2]` 平台事件中心（事件发现、订阅与回调接收）
+
+#### 1. 业务场景与平台现状参考
+- **平台现状**：`Workbench-OpenAPI.md` 第 2 节明确指出，当前平台后端**尚未建立供第三方应用统一注册、订阅和管理业务事件的模块**（仅有进程内事件、Run SSE 和用户同步专用推送）。
+- **业务诉求**：Workflow 触发器支持订阅 Workbench 平台业务事件，事件发生时由平台网关签名推送至 APP，APP 按 `eventId` 去重后自动启动工作流。
+
+#### 2. 建议 HTTP API 契约
+1. **平台事件类型目录**：`GET /basilcraw/api/application/v1/events/types`（Scope：`events.read`）-> 返回 `{ eventType, name, description, payloadSchema }[]`。
+2. **订阅管理 CRUD**：
+   - `POST /basilcraw/api/application/v1/events/subscriptions`（Scope：`events.subscribe`，入参 `{ eventType, callbackPath, filter? }`，返回 `{ subscriptionId, eventType, active }`）。
+   - `GET /basilcraw/api/application/v1/events/subscriptions` & `DELETE /basilcraw/api/application/v1/events/subscriptions/{subscriptionId}`。
+3. **APP 侧接收契约**：`POST /integration/events`（APP 声明 Scope：`events.receive`，身份 `application`），请求体 `{ eventId, subscriptionId, eventType, occurredAt, payload }`；非 `2xx` 平台退避重试，APP 按 `eventId` 幂等去重。
+
+#### 3. 建议 `@basilos-ai/workbench-sdk` 接口签名
+
+```ts
+export interface PlatformEventType {
+  eventType: string;
+  name: string;
+  description?: string;
+  payloadSchema?: Record<string, unknown>;
+}
+
+export interface PlatformEventSubscription {
+  subscriptionId: string;
+  eventType: string;
+  active: boolean;
+  callbackPath: string;
+  createdAt?: string;
+}
+
+export interface PlatformEventDelivery {
+  eventId: string;
+  subscriptionId: string;
+  eventType: string;
+  occurredAt: string;
+  payload: Record<string, unknown>;
+}
+
+listPlatformEventTypes(): Promise<PlatformEventType[]>;
+subscribePlatformEvent(input: {
+  eventType: string;
+  callbackPath: string;
+  filter?: Record<string, unknown>;
+}): Promise<PlatformEventSubscription>;
+unsubscribePlatformEvent(subscriptionId: string): Promise<void>;
+
+receivePlatformEvent(
+  client: WorkbenchClient,
+  headers: Parameters<WorkbenchClient['verifyGatewayRequest']>[0],
+  method: string,
+  body: unknown,
+  handler: (event: PlatformEventDelivery) => Promise<void>,
+): Promise<void>;
+```
+
+---
+
+## 4. 分期交付与联调验收顺序
+
+1. **第一阶段（P0 核心闭环）**：交付 **CAP-01（Agent 目录）**、**CAP-02（入口 A 强幂等与 SDK 化）**、**CAP-03（离线用户委托）**，打通“画布选真实 Agent -> 定时/触发器按创建者权限安全运行 -> 故障重试零重复副作用”。
+2. **第二阶段（P1 协同与交互待办）**：交付 **CAP-04（Agent 取消）**、**CAP-05（只读用户/角色目录）**、**CAP-06（交互式站内信待办卡片与回调）**，实现人工审批在站内信内一键通过/驳回/重试并原地刷新卡片状态。
+3. **第三阶段（P2 事件驱动）**：交付 **CAP-07（平台事件中心）**，补全事件触发编排能力。
