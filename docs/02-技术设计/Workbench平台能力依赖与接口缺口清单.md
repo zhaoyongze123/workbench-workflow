@@ -3,7 +3,7 @@
 > **面向读者**：Workbench 平台后端研发、OpenAPI 网关研发、`@basilos-ai/workbench-sdk` 维护者  
 > **参考基线**：
 > - 官方 SDK：`@basilos-ai/workbench-sdk@0.1.0-beta.7`
-> - 平台接口基线：`Workbench-OpenAPI.md`（OpenAPI 3.0.0，`/basilcraw/api/...` 前缀，413 条路径，基线 `e6d3e7ea5`）
+> - 平台接口基线：`Workbench-OpenAPI.md`（OpenAPI 3.0.0，`/basilcraw/api/...` 前缀，413 条路径）与平台源码静态核查（`workbench-backend`、`workbench-runtime`、`workbench-sdk`、`workbench-frontend` `dev` 快照）
 > - Workflow APP 适配端口：[`workbench.port.ts`](../../apps/backend/src/integrations/workbench/workbench.port.ts) · 异常分类 [`platform-error.ts`](../../apps/backend/src/integrations/workbench/platform-error.ts)  
 > **定位说明**：本文档面向 **OA APP** 与 **Workflow APP** 的统一平台及 SDK 能力需求（只要任一 APP 需要即纳入）。已接入的 SSO/网关鉴权、官方用户同步 `PUT /integration/users/{workbenchUserId}`、应用 Token 管理、OpenAPI Scope 声明不在此重复。  
 > **产品边界收敛**：Workflow APP 专注 Agent 自动化编排，**保留运行时人工干预（执行异常重试/终止），移除业务型人工审批节点**；正常业务审批全部由 OA APP 承接或由 Workflow Agent 调用 OA Action 发起，审批后通过事件中心联动续跑。
@@ -14,11 +14,11 @@
 
 | 编号 | 能力名称 | 优先级 | Workflow | OA | 平台现有接口参考（`Workbench-OpenAPI.md`） | 平台后端 & SDK 核心工作 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **CAP-01** | **Agent 目录查询** | **P0** | 需要 | — | 已有 `GET /basilcraw/api/client/managed-agents`、`/agents`、`/{id}`（`oauthBearer`） | 开放面向应用的 Agent 列表与详情查询，声明 `x-workbench-identity` 与 `agents.read` Scope，按用户权限过滤；SDK 提供 `listAgents` / `getAgent` |
-| **CAP-02** | **Agent 执行、结果恢复与运行可观测性** | **P0**（事件流 **P1**） | 需要 | — | 已有 `public/v1/agents/{agentId}/chat`、`client/chat/runs/{runId}/stream` 及 `runtime-event-projector`/`replay` | 固化入口 A `agents.invoke`、强幂等、用户委托、结构化入参/产物返回；开放 `runs/{runId}/events` 与 `/stream`；SDK 封装 `invokeAgent` / `getAgentRun` / `listAgentRunEvents` / `streamAgentRunEvents` |
-| **CAP-03** | **Agent 上下文与产物传递** | **P0** | 需要 | — | 已有用户读取侧 `GET /basilcraw/api/client/task-outputs/...` 与 `POST /client/chat/attachments/upload` | 开放应用/委托态按 `runId` 查产物及单产物详情/下载接口，支持上游 `outputId` 跨会话只读授权挂载至下游独立 Agent；SDK 提供 `listAgentRunOutputs` / `getOutput` / `downloadOutput` |
+| **CAP-01** | **Agent 目录查询** | **P0** | 需要 | — | 已有成员端 `GET /basilcraw/api/client/managed-agents`（`/agents`、`/:id`）与管理员绑定查询 `/admin/applications/:applicationId/agents` | A 通道目前无统一授权目录：开放面向应用的**用户级授权** Agent 列表与详情查询，声明 `x-workbench-identity` 与 `agents.read` Scope；SDK 提供 `listAgents` / `getAgent` |
+| **CAP-02** | **Agent 执行、结果恢复与运行可观测性** | **P0**（事件流 **P1**） | 需要 | — | **A 通道已存在**：`POST /application/v1/agents/{agentCode}/chat`、`GET .../conversations/{conversationId}/runs/{runId}`（含 `runUsage`）及 `.../stream`（7 类 SSE 帧）；**C 通道已存在**：`tool.started/completed/failed` | **核心缺口**：① 在 `projectPublicEvent` 放开 `tool.started/completed/failed` 过滤；② A 通道 `chat` 补充 `outputSchema` 结构化输出约束与 `context`；③ 补齐会话多轮查询 `conversations/{conversationId}/turns`；④ SDK 封装 `invokeAgent` / `getAgentRun` / `streamAgentRunEvents` / `listAgentSessionTurns` |
+| **CAP-03** | **Agent 上下文与产物传递** | **P0** | 需要 | — | A 通道已支持应用身份传公网 HTTPS `attachments`（委托身份 403）；平台另有用户侧 `GET /client/task-outputs/...` | A/P 当前无 `artifacts` 清单或生成事件：开放应用/委托态按 `runId` 查产物与下载接口，支持 `artifactRefs` 跨会话只读挂载；SDK 提供 `listAgentRunOutputs` / `getOutput` / `downloadOutput` |
 | **CAP-04** | **离线用户委托** | **P0** | 需要 | — | 已有 `POST /basilcraw/api/client/application-authorizations`（短时一次性委托码）与 `/application/token` | 扩展长期可撤销离线委托记录及 `/application/token` 换票协议；SDK 提供 `createOfflineDelegation` / `revokeOfflineDelegation` / `asDelegatedUser` |
-| **CAP-05** | **Agent 执行取消** | **P1** | 需要 | — | 已有 `POST /client/chat/runs/{runId}/cancel` 与 `POST /public/v1/.../runs/{runId}/cancel` | 为入口 A 补齐 `POST /basilcraw/api/application/v1/agents/runs/{runId}/cancel` 及幂等终态返回；SDK 提供 `cancelAgentRun` |
+| **CAP-05** | **Agent 执行取消** | **P1** | 需要 | — | **P/C 通道已存在**：`POST /public/v1/agents/{agentId}/conversations/{conversationId}/runs/{runId}/cancel` 与 `POST /client/chat/runs/{runId}/cancel` | 为入口 A 补充对称路由 `POST /basilcraw/api/application/v1/agents/{agentCode}/conversations/{conversationId}/runs/{runId}/cancel`，幂等返回终态；SDK 提供 `cancelAgentRun` |
 | **CAP-06** | **统一站内消息与交互式待办能力** | **P1** | 需要 | 需要 | 仅有用户读取侧 `GET /basilcraw/api/client/notifications`（列表/未读/已读） | 提供业务无关的站内消息与交互卡片发送、更新能力，及按钮点击后带 `user_delegated` 身份回调来源 APP 的通道；SDK 提供 `sendInboxNotification` / `updateInboxNotification` / `receiveNotificationAction` |
 | **CAP-07** | **统一事件中心** | **P2** | 需要 | 需要 | 当前无统一业务事件目录与订阅 CRUD（见 `Workbench-OpenAPI.md` 第 2 节） | 建设 Workbench Event Center：支持**主平台**与**接入 APP**双源事件注册、目录发现、权限控制、订阅管理、事件路由与可靠投递；SDK 提供注册/发布/订阅/验签方法 |
 
@@ -127,9 +127,12 @@ getAgent(agentCode: string): Promise<WorkbenchAgentSummary | null>;
 
 > **分期说明**：执行发起与结果恢复为 **P0 核心**；Agent 运行实时/历史事件可观测性为 **P1 增强项**（直接复用平台已有 Redis Stream / `runtime-event-projector` / `runtime-sse-broker` 投影，不新增独立平台模块）。
 
-#### 1. 业务场景、两层观测边界与平台现状参考
-- **两层观测职责**：Conductor 负责工作流级状态（节点输入输出、耗时、重试次数）；Workbench Agent Runtime 负责 Agent 内部观测（当前阶段、工具调用、中间产物、内部异常），**仅在执行中心点开对应 Agent 节点时按需展开，绝不将每次工具调用拆成 Conductor Task，也不展示逐 Token 思考流**。
-- **平台现状**：`Workbench-OpenAPI.md` 已有 `Public agent chat`、`clientChat`（含 `GET .../runs/{runId}/stream` SSE 及 `runtime-event-replay` 断线补拉）以及入口 A（`POST /basilcraw/api/application/v1/agents/{agentCode}/chat` + `GET resultUrl`），但入口 A 尚未进 Swagger/SDK。
+#### 1. 业务场景、两层观测边界与平台现状核查
+- **两层观测职责**：Conductor 负责工作流级状态（节点输入输出、耗时、重试次数）；Workbench Agent Runtime 负责 Agent 内部观测（当前阶段、工具调用、中间产物、内部异常），**仅在执行中心/调试面板点开对应 Agent 时按需展开，绝不将每次工具调用拆成 Conductor Task，也不展示逐 Token 思考流**。
+- **平台源码核查现状（重要校准）**：
+  - **已存在（A 通道 `/basilcraw/api/application/v1/agents/:agentCode`）**：`POST .../chat`（严格 DTO 仅接受 `message`、`conversationId`、UUID `requestId`、`modelId`、公网 HTTPS `attachments`；幂等键为请求体 `requestId`）、`GET .../conversations/:conversationId/runs/:runId`（返回 `answer`、`modelId`/`modelName`、`agentVersion`、`interactionRequired`、`runUsage`/`conversationUsage`）以及 `GET .../conversations/:conversationId/runs/:runId/stream`（真实 SSE，已推 `run.snapshot`、`message.delta`、`message.segment.completed`、`interaction.requested`、`run.completed`、`run.failed`、`run.cancelled` **7 类帧**；事件名在 JSON `data.type` 中，无 `event:` 行，终态可能与快照共用 SSE `id:`）。
+  - **仅在内部 C 通道存在、A 通道被过滤**：`tool.started`、`tool.completed`、`tool.failed`（含 `toolCallId`、`toolExecutionId`、`toolKey`、`arguments`、`result`、`code`/`message`）在平台内部 `runtime-sse-broker` 已完整生成，仅在 `public-agent-http.ts` 的 `projectPublicEvent` 中被过滤。
+  - **平台侧剩余精准缺口**：① 在 `projectPublicEvent` 放开 `tool.started` / `tool.completed` / `tool.failed` 过滤；② 为 A 通道 `chat` 补充 `outputSchema` 结构化输出约束与 `context` 注入；③ 补充会话多轮查询 `conversations/:conversationId/turns`；④ 将 A 通道与事件流封装进 `@basilos-ai/workbench-sdk`。
 
 #### 2. 建议 HTTP API 契约
 
@@ -167,32 +170,38 @@ getAgent(agentCode: string): Promise<WorkbenchAgentSummary | null>;
   "attachments": [{ "fileId": "file_01J...", "name": "invoice.pdf" }]
 }
 ```
-- **Response `200 OK` / `202 Accepted`**：
+- **Response `200 OK` / `202 Accepted`（对齐 A 通道真实返回值）**：
 ```json
 {
   "code": 0,
   "message": "ok",
   "data": {
-    "conversationId": "conv_01J...",
-    "runId": "run_01J...",
+    "conversationId": "c987afb2-28c0-4af5-bca9-e12519204fdb",
+    "turnId": "turn_01J...",
+    "runId": "9001",
     "status": "queued",
-    "resultUrl": "/basilcraw/api/application/v1/agents/runs/run_01J..."
+    "resultUrl": "/basilcraw/api/application/v1/agents/{agentCode}/conversations/c987afb2-28c0-4af5-bca9-e12519204fdb/runs/9001",
+    "streamUrl": "/basilcraw/api/application/v1/agents/{agentCode}/conversations/c987afb2-28c0-4af5-bca9-e12519204fdb/runs/9001/stream"
   }
 }
 ```
 
 ##### (2) 查询执行结果
-- **Method & Path**：`GET /basilcraw/api/application/v1/agents/runs/{runId}`
+- **Method & Path**：`GET /basilcraw/api/application/v1/agents/{agentCode}/conversations/{conversationId}/runs/{runId}`（即 `chat` 返回的 `resultUrl`）
 - **Response `200 OK`**：
 ```json
 {
   "code": 0,
   "message": "ok",
   "data": {
-    "conversationId": "conv_01J...",
-    "runId": "run_01J...",
+    "conversationId": "c987afb2-28c0-4af5-bca9-e12519204fdb",
+    "turnId": "turn_01J...",
+    "runId": "9001",
     "status": "completed",
     "answer": "{\"approved\":true,\"reason\":\"单据齐全\"}",
+    "modelId": "701",
+    "modelName": "gemini-pro",
+    "agentVersion": "1.0.0",
     "structuredOutput": { "approved": true, "reason": "单据齐全" },
     "outputs": [
       {
@@ -205,6 +214,7 @@ getAgent(agentCode: string): Promise<WorkbenchAgentSummary | null>;
       }
     ],
     "interactionRequired": false,
+    "runUsage": { "inputTokens": "120", "outputTokens": "45", "totalTokens": "165", "partial": false },
     "errorCode": null,
     "errorMessage": null
   }
@@ -239,9 +249,9 @@ getAgent(agentCode: string): Promise<WorkbenchAgentSummary | null>;
 ```
 
 ##### (4) 订阅实时执行事件（P1 增强项，SSE）
-- **Method & Path**：`GET /basilcraw/api/application/v1/agents/runs/{runId}/stream`
-- **Query**：`cursor?: string`（断线重连游标；省略时先发 `run.snapshot`）
-- **Response**：`Content-Type: text/event-stream`，复刻平台现有 `runtime-sse-broker` / `runtime-event-replay` 语义，推送以下 **9 类最小必要事件**：
+- **Method & Path**：`GET /basilcraw/api/application/v1/agents/{agentCode}/conversations/{conversationId}/runs/{runId}/stream`（即 `chat` 返回的 `streamUrl`）
+- **Query**：`cursor?: string`（断线重连先发 `run.snapshot`；事件名位于 JSON `data.type`，不写 SSE `event:` 行，禁止单按 SSE `id:` 去重以免吞掉与快照同 id 的终态；收到终态后需 `GET resultUrl` 核对最终 `answer` 与 `runUsage`）
+- **Response**：`Content-Type: text/event-stream`。A 通道目前已支持 `run.snapshot`、`message.delta`、`message.segment.completed`、`interaction.requested`、`run.completed`、`run.failed`、`run.cancelled`；**需平台在 `projectPublicEvent` 放开 C 通道已有的工具事件**（`tool.started`、`tool.completed`、`tool.failed`，保留 `toolCallId`、`toolExecutionId`、`toolKey`、`arguments`、`result`、`code`/`message`）：
 
 | 事件 `type` | 含义 | 附带关键字段 |
 | --- | --- | --- |
@@ -528,12 +538,12 @@ asDelegatedUser(grantId: string): GatewayCaller;
 ### CAP-05 `[P1]` Agent 执行取消（Workflow 需要）
 
 #### 1. 业务场景与平台现状参考
-- **平台现状**：`Workbench-OpenAPI.md` 已有 `POST /basilcraw/api/client/chat/runs/{runId}/cancel` 与 `POST /basilcraw/api/public/v1/.../runs/{runId}/cancel`，但入口 A 缺少取消端点；Workflow `ExecutionsService.cancelRun` 已做好调用接入。
+- **平台现状（源码核查校准）**：P 通道（`POST /basilcraw/api/public/v1/agents/{agentId}/conversations/{conversationId}/runs/{runId}/cancel`）与 C 通道（`POST /basilcraw/api/client/chat/runs/{runId}/cancel`）**均已实现取消接口**并返回 `{ cancellationRequested: boolean }`；仅 **A 通道缺失对称路由**。Workflow `ExecutionsService.cancelRun` 已做好调用接入。
 
 #### 2. 建议 HTTP API 契约与 SDK 签名
-- **Method & Path**：`POST /basilcraw/api/application/v1/agents/runs/{runId}/cancel`
+- **Method & Path**：`POST /basilcraw/api/application/v1/agents/{agentCode}/conversations/{conversationId}/runs/{runId}/cancel`
 - **Metadata**：`x-workbench-identity: ["application", "user_delegated", "offline_user_delegated"]`，`x-workbench-required-scopes: ["agents.invoke"]`
-- **边界语义**：`runId` 不存在返回 `404`；已处于终态（`completed`/`failed`/`cancelled`）幂等返回 `200` 且 `{ runId, status, alreadyTerminal: true }`。
+- **边界语义**：`runId` 不存在返回 `404`；活动态发起取消返回 `{ cancellationRequested: true }`；已处于终态（`completed`/`failed`/`cancelled`）幂等返回 `200` 且 `{ runId, status, cancellationRequested: false, alreadyTerminal: true }`。
 
 ```ts
 cancelAgentRun(runId: string, reason?: string): Promise<{
