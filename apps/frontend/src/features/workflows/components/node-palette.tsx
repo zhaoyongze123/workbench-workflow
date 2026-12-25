@@ -11,7 +11,6 @@ import {
   PanelLeftOpen,
   PlayCircle,
   Square,
-  UserCheck,
   Users,
   type LucideIcon,
 } from 'lucide-react'
@@ -47,13 +46,6 @@ const PALETTE_GROUPS: Array<{ title: string; items: PaletteItem[] }> = [
         description: '动态协调多个 Agent 协作',
         icon: Users,
         tone: 'text-indigo-600 dark:text-indigo-400',
-      },
-      {
-        kind: 'human',
-        label: '人工确认',
-        description: '暂停并等待人工审核输入',
-        icon: UserCheck,
-        tone: 'text-orange-600 dark:text-orange-400',
       },
     ],
   },

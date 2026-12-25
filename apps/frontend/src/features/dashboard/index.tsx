@@ -29,7 +29,6 @@ import { Main } from '@/components/layout/main'
 import { StatusIndicator } from '@/components/status-indicator'
 import {
   useDashboardQuery,
-  useHumanTasksQuery,
   useWorkflowsQuery,
 } from '@/features/operations/queries'
 import {
@@ -59,28 +58,15 @@ export function Dashboard() {
   const [createOpen, setCreateOpen] = useState(false)
 
   const summary = dashboardQuery.data
-  const pendingHumans = summary?.humanTasks.pending ?? 0
   const failedRuns = summary?.runs.failed ?? 0
   const runningRuns = summary?.runs.running ?? 0
 
-  const pendingHumansQuery = useHumanTasksQuery('pending', {
-    enabled: pendingHumans > 0,
-  })
-
   const workflows = workflowsQuery.data ?? []
-  const pendingTaskItems = pendingHumans > 0 ? (pendingHumansQuery.data ?? []) : []
   const isInitialLoading = dashboardQuery.isLoading && !summary
   const isRefreshing = dashboardQuery.isFetching || workflowsQuery.isFetching
 
   const handleRefresh = () => {
-    const tasks: Array<Promise<unknown>> = [
-      dashboardQuery.refetch(),
-      workflowsQuery.refetch(),
-    ]
-    if (pendingHumans > 0) {
-      tasks.push(pendingHumansQuery.refetch())
-    }
-    void Promise.all(tasks)
+    void Promise.all([dashboardQuery.refetch(), workflowsQuery.refetch()])
   }
 
   return (
@@ -153,23 +139,23 @@ export function Dashboard() {
           <div className='grid divide-y rounded-lg border bg-card sm:grid-cols-2 sm:divide-y-0 xl:grid-cols-4 xl:divide-x'>
             <Link
               className='group flex flex-col gap-2 px-5 py-4 transition-colors hover:bg-muted/40'
-              to='/human-tasks'
+              to='/executions'
             >
               <div className='flex items-center justify-between text-xs text-muted-foreground'>
-                <span>待处理人工任务</span>
+                <span>异常运行</span>
                 <ArrowRight className='size-3.5 opacity-0 transition-opacity group-hover:opacity-100' />
               </div>
               <div className='flex items-baseline gap-2 tabular-nums'>
                 <span
                   className={
-                    pendingHumans > 0
-                      ? 'text-2xl font-semibold tracking-tight text-amber-600 dark:text-amber-400'
+                    failedRuns > 0
+                      ? 'text-2xl font-semibold tracking-tight text-destructive'
                       : 'text-2xl font-semibold tracking-tight'
                   }
                 >
-                  {pendingHumans}
+                  {failedRuns}
                 </span>
-                <span className='text-xs text-muted-foreground'>项</span>
+                <span className='text-xs text-muted-foreground'>项待干预</span>
               </div>
             </Link>
 
@@ -349,47 +335,6 @@ export function Dashboard() {
             </div>
 
             <div className='flex min-w-0 flex-col gap-6 lg:col-span-4'>
-              <Card>
-                <CardHeader className='flex flex-row items-center justify-between gap-2 pb-2'>
-                  <CardTitle className='text-sm font-medium'>
-                    待处理人工任务
-                  </CardTitle>
-                  <Button size='sm' variant='ghost' asChild>
-                    <Link to='/human-tasks'>全部</Link>
-                  </Button>
-                </CardHeader>
-                <CardContent className='pt-0'>
-                  {pendingTaskItems.length === 0 ? (
-                    <div className='py-6 text-center text-xs text-muted-foreground'>
-                      暂无待处理任务
-                    </div>
-                  ) : (
-                    <div className='divide-y'>
-                      {pendingTaskItems.slice(0, 4).map((task) => (
-                        <Link
-                          className='-mx-2 flex flex-col gap-0.5 rounded-md px-2 py-2.5 transition-colors hover:bg-muted/50'
-                          key={`${task.runId}-${task.taskId}`}
-                          to='/human-tasks'
-                        >
-                          <div className='flex items-center justify-between gap-2'>
-                            <span className='truncate text-sm font-medium'>
-                              {task.title}
-                            </span>
-                            <span className='shrink-0 text-xs font-medium text-amber-600 dark:text-amber-400'>
-                              待处理
-                            </span>
-                          </div>
-                          <span className='truncate text-xs text-muted-foreground'>
-                            {task.workflowName ?? task.workflowId} ·{' '}
-                            {formatRelativeTime(task.createdAt)}
-                          </span>
-                        </Link>
-                      ))}
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-
               <Card>
                 <CardHeader className='flex flex-row items-center justify-between gap-2 pb-2'>
                   <CardTitle className='text-sm font-medium'>工作流</CardTitle>

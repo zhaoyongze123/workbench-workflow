@@ -25,8 +25,6 @@ import {
 } from './platform-error.js';
 import {
   UnsupportedCapabilityError,
-  type DirectoryRole,
-  type DirectoryUser,
   type InboxNotificationReceipt,
   type OfflineDelegationGrant,
   type PlatformEventSubscription,
@@ -261,13 +259,6 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
         category: 'adapter_ready',
         status: hasOrigin ? 'configured' : 'awaiting_env',
         note: '已建立 WORKBENCH_PORT 统一适配层与 PostgreSQL 执行关联持久化；目录、取消与用户委托待平台开放',
-      },
-      {
-        key: 'directory_users_roles',
-        name: '用户及角色目录查询',
-        category: 'unsupported',
-        status: 'unsupported',
-        note: '待平台开放 OAuth Scope（显式返回 UnsupportedCapabilityError）',
       },
       {
         key: 'offline_delegation',
@@ -765,14 +756,6 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
   // 以下平台能力尚未开放，按约束统一显式抛出 UnsupportedCapabilityError，不伪造结果
   // -------------------------------------------------------------------------
 
-  listDirectoryUsers(): Promise<DirectoryUser[]> {
-    return Promise.reject(new UnsupportedCapabilityError('directory.users.list'));
-  }
-
-  listDirectoryRoles(): Promise<DirectoryRole[]> {
-    return Promise.reject(new UnsupportedCapabilityError('directory.roles.list'));
-  }
-
   requestOfflineDelegation(
     _userId: string,
     _scopes: string[],
@@ -787,10 +770,11 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
   }
 
   sendInboxNotification(_params: {
-    recipientUsers?: string[];
-    recipientRoles?: string[];
+    kind?: 'notification' | 'action_card';
+    recipientUsers: string[];
     title: string;
     content: string;
+    actionUrl?: string;
   }): Promise<InboxNotificationReceipt> {
     return Promise.reject(new UnsupportedCapabilityError('inbox.notify'));
   }

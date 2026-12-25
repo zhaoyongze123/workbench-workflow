@@ -102,20 +102,6 @@ export interface WorkbenchCapabilityReadinessItem {
   note: string;
 }
 
-export interface DirectoryUser {
-  userId: string;
-  username: string;
-  displayName: string;
-  email?: string | null;
-  active: boolean;
-}
-
-export interface DirectoryRole {
-  roleCode: string;
-  roleName: string;
-  description?: string;
-}
-
 export interface OfflineDelegationGrant {
   userId: string;
   scopes: string[];
@@ -172,8 +158,6 @@ export interface WorkbenchPlatformPort {
     input: Record<string, unknown>;
     idempotencyKey?: string;
   }): Promise<unknown>;
-  listDirectoryUsers(): Promise<DirectoryUser[]>;
-  listDirectoryRoles(): Promise<DirectoryRole[]>;
   requestOfflineDelegation(
     userId: string,
     scopes: string[],
@@ -182,10 +166,11 @@ export interface WorkbenchPlatformPort {
     eventType: string,
   ): Promise<PlatformEventSubscription>;
   sendInboxNotification(params: {
-    recipientUsers?: string[];
-    recipientRoles?: string[];
+    kind?: 'notification' | 'action_card';
+    recipientUsers: string[];
     title: string;
     content: string;
+    actionUrl?: string;
   }): Promise<InboxNotificationReceipt>;
 }
 
