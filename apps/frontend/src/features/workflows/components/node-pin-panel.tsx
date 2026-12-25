@@ -37,6 +37,7 @@ import {
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
+import { AgentSessionInspector } from '@/features/agent-session/agent-session-inspector'
 import * as api from '../api/workflows-api'
 import {
   WORKFLOW_INPUT_PIN_KEY,
@@ -206,6 +207,10 @@ export function NodePinPanel({
     string,
     unknown
   > | null>(null)
+  const [lastTestRun, setLastTestRun] = useState<{
+    runId: string
+    taskId: string
+  } | null>(null)
   const [showSafetyConfirm, setShowSafetyConfirm] = useState(false)
   const [pendingInferredSchema, setPendingInferredSchema] = useState<
     SchemaField[] | null
@@ -258,6 +263,9 @@ export function NodePinPanel({
           item.referenceTaskName?.replace(/(__\d+)+$/, '') === nodeId ||
           item.referenceTaskName === nodeId
       )
+      if (task?.taskId) {
+        setLastTestRun({ runId: started.runId, taskId: task.taskId })
+      }
       const output =
         task?.outputData &&
         typeof task.outputData === 'object' &&
@@ -462,6 +470,18 @@ export function NodePinPanel({
             ))}
           </div>
         </div>
+      )}
+
+      {config.kind === 'agent' && lastTestRun && (
+        <AgentSessionInspector
+          headerExtra={
+            <Badge className='px-1.5 py-0 text-[10px]' variant='outline'>
+              单步试跑
+            </Badge>
+          }
+          runId={lastTestRun.runId}
+          taskId={lastTestRun.taskId}
+        />
       )}
 
       {/* 风险分级安全确认：同一调试会话仅首次弹窗 */}

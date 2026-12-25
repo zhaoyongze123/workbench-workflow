@@ -1,0 +1,505 @@
+import { useState, type ReactNode } from 'react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import {
+  AlertCircle,
+  Bot,
+  CheckCircle2,
+  Loader2,
+  Lock,
+  RefreshCw,
+  Wrench,
+} from 'lucide-react'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import {
+  Bubble,
+  BubbleContent,
+} from '@/components/ui/bubble'
+import { Button } from '@/components/ui/button'
+import {
+  Message,
+  MessageContent,
+  MessageHeader,
+} from '@/components/ui/message'
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from '@/components/ui/message-scroller'
+import { Spinner } from '@/components/ui/spinner'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  Trace,
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceDescription,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from '@/components/ui/trace'
+import { RichResultView, isArtifactList } from '@/components/rich-result-view'
+import { durationBetween, formatDateTime, formatDuration } from '@/features/operations/run-status'
+import { cn } from '@/lib/utils'
+import {
+  isTurnRunningStatus,
+  resolveTurnDisplayAnswer,
+  type AgentSessionTurnView,
+  type AgentToolTraceItem,
+} from './agent-session-reducer'
+import { useAgentSession } from './use-agent-session'
+
+export interface AgentSessionInspectorProps {
+  runId: string
+  taskId: string
+  enabled?: boolean
+  fieldLabels?: Record<string, string>
+  /** 顶部状态栏右侧扩展插槽（如「单步试跑」徽标） */
+  headerExtra?: ReactNode
+  /** 底部操作栏扩展插槽（如「固定为下游样本」按钮） */
+  footerSlot?: ReactNode
+  className?: string
+}
+
+function ToolTraceRow({ tool }: { tool: AgentToolTraceItem }) {
+  const [open, setOpen] = useState(tool.status === 'failed')
+  const statusProp =
+    tool.status === 'running'
+      ? 'running'
+      : tool.status === 'failed'
+        ? 'error'
+        : undefined
+  const hasDetails =
+    tool.arguments !== undefined ||
+    tool.resultContent !== undefined ||
+    tool.resultDetails !== undefined ||
+    Boolean(tool.errorMessage)
+
+  const line = (
+    <TraceLine status={statusProp}>
+      <TraceIcon>
+        {tool.status === 'running' ? (
+          <Loader2 className='animate-spin' />
+        ) : tool.status === 'failed' ? (
+          <AlertCircle />
+        ) : (
+          <Wrench />
+        )}
+      </TraceIcon>
+      <TraceTitle>{tool.toolKey}</TraceTitle>
+      <TraceDescription>
+        {tool.status === 'running'
+          ? '调用中'
+          : tool.status === 'failed'
+            ? '失败'
+            : '已完成'}
+      </TraceDescription>
+    </TraceLine>
+  )
+
+  if (!hasDetails) {
+    return line
+  }
+
+  return (
+    <TraceCollapsible onOpenChange={setOpen} open={open}>
+      <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>
+        <div className='space-y-2 text-xs'>
+          {tool.errorMessage && (
+            <p className='text-destructive'>{tool.errorMessage}</p>
+          )}
+          {tool.arguments && (
+            <pre className='max-h-36 overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-[11px]'>
+              {JSON.stringify(tool.arguments, null, 2)}
+            </pre>
+          )}
+          {tool.resultContent && (
+            <pre className='max-h-36 overflow-auto rounded-md border bg-background p-2 font-mono text-[11px]'>
+              {tool.resultContent}
+            </pre>
+          )}
+        </div>
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  )
+}
+
+function TurnExecutionTrace({
+  turn,
+  tools,
+  running,
+}: {
+  turn: AgentSessionTurnView
+  tools: AgentToolTraceItem[]
+  running: boolean
+}) {
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null)
+  const open = manualOpen ?? running
+  const duration = durationBetween(turn.startedAt, turn.endedAt)
+  const failed = turn.status === 'failed'
+
+  if (!running && tools.length === 0 && !turn.modelName && duration === null) {
+    return null
+  }
+
+  const summaryTitle = running
+    ? tools.length > 0
+      ? `正在执行 · 已调用 ${tools.length} 个工具`
+      : 'Agent 正在执行…'
+    : failed
+      ? '执行异常'
+      : tools.length > 0
+        ? `已完成 ${tools.length} 次工具调用`
+        : '执行完成'
+
+  return (
+    <Trace className='px-1'>
+      <TraceCollapsible onOpenChange={setManualOpen} open={open}>
+        <TraceCollapsibleTrigger>
+          <TraceLine status={running ? 'running' : failed ? 'error' : undefined}>
+            <TraceIcon>
+              {running ? (
+                <Loader2 className='animate-spin' />
+              ) : failed ? (
+                <AlertCircle />
+              ) : (
+                <CheckCircle2 className='text-emerald-600' />
+              )}
+            </TraceIcon>
+            <TraceTitle className='text-xs'>{summaryTitle}</TraceTitle>
+            {duration !== null && (
+              <TraceDescription className='text-xs'>
+                {formatDuration(duration)}
+              </TraceDescription>
+            )}
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+          <div className='flex flex-col gap-1.5 text-xs'>
+            {turn.modelName && (
+              <span className='text-muted-foreground text-[11px]'>
+                模型：{turn.modelName}
+              </span>
+            )}
+            {tools.map((tool) => (
+              <ToolTraceRow key={tool.toolCallId} tool={tool} />
+            ))}
+            {tools.length === 0 && running && (
+              <span className='text-muted-foreground text-[11px]'>
+                等待平台实时事件…
+              </span>
+            )}
+          </div>
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Trace>
+  )
+}
+
+function extractTurnArtifacts(
+  outputData: Record<string, unknown> | null
+): Record<string, unknown> | null {
+  if (!outputData) return null
+  const matched: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(outputData)) {
+    if (isArtifactList(value)) {
+      matched[key] = value
+    }
+  }
+  return Object.keys(matched).length > 0 ? matched : null
+}
+
+/**
+ * 统一 Agent 只读会话观察器（Session Inspector）：
+ * - 基于官方 shadcn AI Elements（MessageScroller / Message / Bubble / Trace）构建；
+ * - 使用容器查询（@container）自适应执行中心宽屏与编辑器窄侧栏；
+ * - 零业务模式分支，通过 headerExtra / footerSlot 统一服务正式执行、草稿测试与单步试跑。
+ */
+export function AgentSessionInspector({
+  runId,
+  taskId,
+  enabled = true,
+  fieldLabels,
+  headerExtra,
+  footerSlot,
+  className,
+}: AgentSessionInspectorProps) {
+  const { state, loading, error, streaming, reload } = useAgentSession(
+    runId,
+    taskId,
+    enabled
+  )
+  const [tab, setTab] = useState<'session' | 'input' | 'output' | 'artifacts'>(
+    'session'
+  )
+
+  if (loading && !state.session) {
+    return (
+      <div
+        className={cn(
+          'flex items-center justify-center gap-2 rounded-lg border bg-muted/20 py-8 text-xs text-muted-foreground',
+          className
+        )}
+        data-testid='agent-session-loading'
+      >
+        <Spinner className='size-4' />
+        正在加载 Agent 会话…
+      </div>
+    )
+  }
+
+  if (error && !state.session) {
+    return (
+      <Alert className={className} variant='destructive'>
+        <AlertDescription className='flex items-center justify-between gap-2 text-xs'>
+          <span>加载 Agent 会话失败：{error}</span>
+          <Button onClick={reload} size='sm' type='button' variant='outline'>
+            <RefreshCw className='size-3' />
+            重试
+          </Button>
+        </AlertDescription>
+      </Alert>
+    )
+  }
+
+  const session = state.session
+  if (!session) return null
+
+  const activeTurn =
+    session.turns.find((t) => t.taskId === session.activeTaskId) ??
+    session.turns[session.turns.length - 1]
+  const activeOverlay = activeTurn
+    ? state.liveByTaskId[activeTurn.taskId]
+    : undefined
+  const activeArtifacts = activeTurn
+    ? extractTurnArtifacts(activeTurn.outputData)
+    : null
+  const activeTotalTokens = activeTurn?.usage?.run?.totalTokens
+
+  return (
+    <div
+      className={cn(
+        '@container flex flex-col overflow-hidden rounded-lg border bg-card',
+        className
+      )}
+      data-testid='agent-session-inspector'
+    >
+      {/* 统一会话头部 */}
+      <div className='flex flex-wrap items-center justify-between gap-2 border-b bg-muted/25 px-3 py-2'>
+        <div className='flex min-w-0 flex-wrap items-center gap-2'>
+          <span className='inline-flex items-center gap-1.5 text-xs font-medium'>
+            <Bot className='text-primary size-3.5 shrink-0' />
+            <span className='truncate font-mono'>
+              {session.agentCode || 'Agent'}
+            </span>
+          </span>
+          {session.conversationId && (
+            <Badge
+              className='px-1.5 py-0 font-mono text-[10px]'
+              variant='secondary'
+            >
+              Session #{session.conversationId.slice(0, 6)}
+            </Badge>
+          )}
+          <span className='text-muted-foreground text-[11px] tabular-nums'>
+            共 {session.turns.length} 轮
+          </span>
+          {activeTotalTokens && (
+            <span className='hidden text-[11px] text-muted-foreground tabular-nums @md:inline'>
+              · {activeTotalTokens} tokens
+            </span>
+          )}
+        </div>
+        <div className='flex items-center gap-1.5'>
+          {streaming && (
+            <Badge className='gap-1 px-1.5 py-0 text-[10px]' variant='outline'>
+              <Loader2 className='size-2.5 animate-spin' />
+              实时
+            </Badge>
+          )}
+          {headerExtra}
+        </div>
+      </div>
+
+      <Tabs
+        className='flex flex-col'
+        onValueChange={(v) => setTab(v as typeof tab)}
+        value={tab}
+      >
+        <div className='border-b px-3 py-1.5'>
+          <TabsList className='h-7'>
+            <TabsTrigger className='px-2.5 text-xs' value='session'>
+              会话
+            </TabsTrigger>
+            <TabsTrigger className='px-2.5 text-xs' value='input'>
+              输入
+            </TabsTrigger>
+            <TabsTrigger className='px-2.5 text-xs' value='output'>
+              输出
+            </TabsTrigger>
+            <TabsTrigger className='px-2.5 text-xs' value='artifacts'>
+              产物
+            </TabsTrigger>
+          </TabsList>
+        </div>
+
+        <TabsContent className='m-0' value='session'>
+          <MessageScrollerProvider>
+            <MessageScroller className='h-[340px] @lg:h-[420px]'>
+              <MessageScrollerViewport>
+                <MessageScrollerContent className='gap-5 p-3 @md:p-4'>
+                  {session.turns.map((turn) => {
+                    const overlay = state.liveByTaskId[turn.taskId]
+                    const effectiveStatus = overlay?.status ?? turn.status
+                    const running = isTurnRunningStatus(effectiveStatus)
+                    const tools = overlay
+                      ? overlay.toolOrder.map((id) => overlay.toolsById[id])
+                      : []
+                    const displayAnswer = resolveTurnDisplayAnswer(turn, overlay)
+                    const turnError = overlay?.error ?? turn.error
+                    const isFocusedTurn = turn.taskId === session.activeTaskId
+
+                    return (
+                      <MessageScrollerItem
+                        className={cn(
+                          'flex flex-col gap-3 rounded-lg transition-colors',
+                          isFocusedTurn &&
+                            session.turns.length > 1 &&
+                            'bg-muted/20 p-2.5 ring-1 ring-border/70'
+                        )}
+                        data-testid={`session-turn-${turn.turnIndex}`}
+                        key={turn.taskId}
+                        scrollAnchor={isFocusedTurn}
+                      >
+                        <div className='flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums'>
+                          <span className='font-medium'>
+                            第 {turn.turnIndex} 轮 · {turn.sourceLabel}
+                          </span>
+                          {turn.startedAt && (
+                            <span>{formatDateTime(turn.startedAt)}</span>
+                          )}
+                        </div>
+
+                        {turn.inputMessage && (
+                          <Message align='end'>
+                            <MessageContent>
+                              <Bubble
+                                align='end'
+                                className='max-w-full @md:max-w-[85%]'
+                                variant='secondary'
+                              >
+                                <BubbleContent className='text-xs leading-relaxed whitespace-pre-wrap @md:text-sm'>
+                                  {turn.inputMessage}
+                                </BubbleContent>
+                              </Bubble>
+                            </MessageContent>
+                          </Message>
+                        )}
+
+                        <Message align='start'>
+                          <MessageContent>
+                            <MessageHeader className='px-0 text-[11px]'>
+                              {session.agentCode || 'Agent'}
+                            </MessageHeader>
+
+                            <TurnExecutionTrace
+                              running={running}
+                              tools={tools}
+                              turn={turn}
+                            />
+
+                            {displayAnswer ? (
+                              <Bubble
+                                align='start'
+                                className='max-w-full @md:max-w-[92%]'
+                                variant='muted'
+                              >
+                                <BubbleContent className='space-y-2 text-xs leading-relaxed @md:text-sm'>
+                                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                                    {displayAnswer}
+                                  </ReactMarkdown>
+                                </BubbleContent>
+                              </Bubble>
+                            ) : running ? (
+                              <Bubble align='start' variant='muted'>
+                                <BubbleContent className='flex items-center gap-2 text-xs text-muted-foreground'>
+                                  <Loader2 className='size-3.5 animate-spin' />
+                                  正在生成回复…
+                                </BubbleContent>
+                              </Bubble>
+                            ) : null}
+
+                            {turnError && (
+                              <Bubble
+                                align='start'
+                                className='max-w-full'
+                                variant='destructive'
+                              >
+                                <BubbleContent className='text-xs'>
+                                  {turnError}
+                                </BubbleContent>
+                              </Bubble>
+                            )}
+                          </MessageContent>
+                        </Message>
+                      </MessageScrollerItem>
+                    )
+                  })}
+                </MessageScrollerContent>
+              </MessageScrollerViewport>
+              <MessageScrollerButton />
+            </MessageScroller>
+          </MessageScrollerProvider>
+
+          <div className='flex items-center justify-between gap-2 border-t bg-muted/15 px-3 py-1.5 text-[11px] text-muted-foreground'>
+            <span className='inline-flex items-center gap-1'>
+              <Lock className='size-3' />
+              只读执行会话 · 由工作流自动驱动
+            </span>
+            {activeOverlay?.interactionRequired && (
+              <span className='text-amber-600 dark:text-amber-400'>
+                等待交互确认
+              </span>
+            )}
+          </div>
+        </TabsContent>
+
+        <TabsContent className='m-0 p-3' value='input'>
+          <RichResultView
+            compact
+            data={activeTurn?.inputData}
+            emptyText='无输入数据'
+            labels={fieldLabels}
+          />
+        </TabsContent>
+
+        <TabsContent className='m-0 p-3' value='output'>
+          <RichResultView
+            compact
+            data={activeTurn?.outputData}
+            emptyText='暂无输出数据'
+            labels={fieldLabels}
+          />
+        </TabsContent>
+
+        <TabsContent className='m-0 p-3' value='artifacts'>
+          <RichResultView
+            compact
+            data={activeArtifacts}
+            emptyText='本次执行未生成文件或链接产物'
+            labels={fieldLabels}
+          />
+        </TabsContent>
+      </Tabs>
+
+      {footerSlot && (
+        <div className='border-t bg-muted/15 px-3 py-2'>{footerSlot}</div>
+      )}
+    </div>
+  )
+}

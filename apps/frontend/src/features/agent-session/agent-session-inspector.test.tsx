@@ -1,0 +1,94 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { render } from 'vitest-browser-react'
+import { AgentSessionInspector } from './agent-session-inspector'
+import type { AgentSessionView } from './agent-session-reducer'
+
+const mockSession: AgentSessionView = {
+  runId: 'run-1',
+  workflowId: 'wf-1',
+  activeTaskId: 'task-2',
+  nodeId: 'review_agent',
+  agentCode: 'reviewer-agent',
+  conversationId: 'conv-a82f1234',
+  hasLiveStream: false,
+  turns: [
+    {
+      turnIndex: 1,
+      taskId: 'task-1',
+      referenceTaskName: 'review_agent__1',
+      remoteRunId: 'remote-1',
+      status: 'succeeded',
+      sourceLabel: '工作流 · 报价计算',
+      inputMessage: '请审核第 1 版报价单',
+      answer: '毛利率偏低，建议上调报价。',
+      inputData: { amount: 1000 },
+      outputData: { approved: false },
+      modelName: 'gemini-pro',
+      interactionRequired: false,
+      usage: null,
+      error: null,
+      startedAt: 1735100000000,
+      endedAt: 1735100005000,
+    },
+    {
+      turnIndex: 2,
+      taskId: 'task-2',
+      referenceTaskName: 'review_agent__2',
+      remoteRunId: 'remote-2',
+      status: 'succeeded',
+      sourceLabel: '工作流 · 报价计算',
+      inputMessage: '请审核第 2 版报价单',
+      answer: '第 2 版符合合规要求，审核通过。',
+      inputData: { amount: 1200 },
+      outputData: { approved: true },
+      modelName: 'gemini-pro',
+      interactionRequired: false,
+      usage: { run: { totalTokens: '210' } },
+      error: null,
+      startedAt: 1735100010000,
+      endedAt: 1735100015000,
+    },
+  ],
+}
+
+describe('AgentSessionInspector', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('renders multi-turn read-only session context, metadata, tabs, and footer slot', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify(mockSession), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    )
+
+    const screen = await render(
+      <AgentSessionInspector
+        fieldLabels={{ amount: '报价金额', approved: '审核结果' }}
+        footerSlot={<button type='button'>固定为下游样本</button>}
+        runId='run-1'
+        taskId='task-2'
+      />
+    )
+
+    await expect.element(screen.getByTestId('agent-session-inspector')).toBeVisible()
+    await expect.element(screen.getByText('Session #conv-a')).toBeVisible()
+    await expect.element(screen.getByText('共 2 轮')).toBeVisible()
+    await expect.element(screen.getByText('请审核第 1 版报价单')).toBeVisible()
+    await expect
+      .element(screen.getByText('第 2 版符合合规要求，审核通过。'))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('只读执行会话 · 由工作流自动驱动'))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('button', { name: '固定为下游样本' }))
+      .toBeVisible()
+
+    // 切换到「输出」Tab 展示结构化业务字段
+    await screen.getByRole('tab', { name: '输出' }).click()
+    await expect.element(screen.getByText('审核结果')).toBeVisible()
+  })
+})

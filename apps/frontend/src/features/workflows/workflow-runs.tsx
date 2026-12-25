@@ -34,6 +34,7 @@ import {
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
+import { AgentSessionInspector } from '@/features/agent-session/agent-session-inspector'
 import { ExecutionStepsView } from '@/features/executions/execution-steps-view'
 import { durationBetween } from '@/features/operations/run-status'
 import {
@@ -252,6 +253,7 @@ function OutputDisplay({ output }: { output: unknown }) {
 }
 
 function ExecutionLogEntry({
+  executionId,
   log,
   isExpanded,
   onToggle,
@@ -261,6 +263,7 @@ function ExecutionLogEntry({
   isLast,
   onCompleteHuman,
 }: {
+  executionId: string
   log: ExecutionLog
   isExpanded: boolean
   onToggle: () => void
@@ -338,15 +341,28 @@ function ExecutionLogEntry({
                   </Button>
                 </div>
               )}
-            {log.input !== null && log.input !== undefined && (
-              <CollapsibleSection copyData={log.input} title='输入'>
-                <pre className='bg-muted/50 overflow-auto rounded-lg border p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap'>
-                  {JSON.stringify(log.input, null, 2)}
-                </pre>
-              </CollapsibleSection>
-            )}
-            {log.output !== null && log.output !== undefined && (
-              <OutputDisplay output={log.output} />
+            {log.taskId &&
+            (log.nodeType === 'workbench_agent' ||
+              log.nodeType === 'SIMPLE' ||
+              log.nodeType === 'AGENT') ? (
+              <AgentSessionInspector
+                enabled={isExpanded}
+                runId={executionId}
+                taskId={log.taskId}
+              />
+            ) : (
+              <>
+                {log.input !== null && log.input !== undefined && (
+                  <CollapsibleSection copyData={log.input} title='输入'>
+                    <pre className='bg-muted/50 overflow-auto rounded-lg border p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap'>
+                      {JSON.stringify(log.input, null, 2)}
+                    </pre>
+                  </CollapsibleSection>
+                )}
+                {log.output !== null && log.output !== undefined && (
+                  <OutputDisplay output={log.output} />
+                )}
+              </>
             )}
             {log.error && (
               <CollapsibleSection
@@ -781,6 +797,7 @@ export function WorkflowRuns({
                               error: null,
                             })
                           }
+                          runId={execution.id}
                           tasks={rawRun.tasks}
                         />
                       )
@@ -789,6 +806,7 @@ export function WorkflowRuns({
                       <div>
                         {execution.tasks.map((log, logIndex) => (
                           <ExecutionLogEntry
+                            executionId={execution.id}
                             getStatusDotClass={getStatusDotClass}
                             getStatusIcon={getStatusIcon}
                             isExpanded={expandedLogs.has(log.id)}

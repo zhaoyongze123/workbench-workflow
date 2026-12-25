@@ -7,11 +7,12 @@ import {
   UserCheck,
   XCircle,
 } from 'lucide-react'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import type {
   EditorCanvasDocument,
   WorkbenchBusinessConfig,
 } from '@workbench-workflow/contracts'
+import { AgentSessionInspector } from '@/features/agent-session/agent-session-inspector'
 import { Button } from '@/components/ui/button'
 import {
   Collapsible,
@@ -25,6 +26,7 @@ import type { RunTaskView } from '@/features/workflows/api/workflows-api'
 import { cn } from '@/lib/utils'
 
 export interface ExecutionStepsViewProps {
+  runId?: string
   tasks: RunTaskView[]
   canvas?: EditorCanvasDocument | null
   business?: WorkbenchBusinessConfig | null
@@ -454,6 +456,7 @@ function AgentStepHighlight({ outputData }: { outputData: unknown }) {
 }
 
 function TaskRowItem({
+  runId,
   task,
   resolveNodeLabel,
   focusedNodeId,
@@ -461,6 +464,7 @@ function TaskRowItem({
   onCompleteHuman,
   nested = false,
 }: {
+  runId?: string
   task: RunTaskView
   resolveNodeLabel: (nodeId: string) => string
   focusedNodeId?: string | null
@@ -473,6 +477,12 @@ function TaskRowItem({
   const nodeId = normalizeBaseNodeId(task.referenceTaskName)
   const displayName = nodeId ? resolveNodeLabel(nodeId) : '步骤'
   const isFocused = Boolean(focusedNodeId && nodeId === focusedNodeId)
+  const [detailsOpen, setDetailsOpen] = useState(isFocused)
+  const isAgentTask =
+    Boolean(runId && task.taskId) &&
+    (task.taskType === 'workbench_agent' ||
+      task.taskType === 'SIMPLE' ||
+      task.taskType === 'AGENT')
 
   const inputObj = asRecord(task.inputData)
   const nestedInputs = asRecord(inputObj.inputs)
@@ -547,38 +557,49 @@ function TaskRowItem({
         </p>
       )}
 
-      <Collapsible defaultOpen={isFocused}>
+      <Collapsible onOpenChange={setDetailsOpen} open={detailsOpen}>
         <CollapsibleTrigger asChild>
           <Button className='-ml-2 h-7 w-fit text-xs' size='sm' variant='ghost'>
             <ChevronDown data-icon='inline-start' />
-            查看输入与输出
+            {isAgentTask ? '查看会话与输入输出' : '查看输入与输出'}
           </Button>
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <div className='mt-2 space-y-3'>
-            <div className='space-y-1'>
-              <span className='text-[11px] font-medium text-muted-foreground'>
-                步骤输入
-              </span>
-              <RichResultView
-                compact
-                data={task.inputData}
-                emptyText='无输入数据'
-                labels={fieldLabels}
+          {isAgentTask && runId && task.taskId ? (
+            <div className='mt-2'>
+              <AgentSessionInspector
+                enabled={detailsOpen}
+                fieldLabels={fieldLabels}
+                runId={runId}
+                taskId={task.taskId}
               />
             </div>
-            <div className='space-y-1'>
-              <span className='text-[11px] font-medium text-muted-foreground'>
-                步骤输出
-              </span>
-              <RichResultView
-                compact
-                data={task.outputData}
-                emptyText='暂无输出'
-                labels={fieldLabels}
-              />
+          ) : (
+            <div className='mt-2 space-y-3'>
+              <div className='space-y-1'>
+                <span className='text-[11px] font-medium text-muted-foreground'>
+                  步骤输入
+                </span>
+                <RichResultView
+                  compact
+                  data={task.inputData}
+                  emptyText='无输入数据'
+                  labels={fieldLabels}
+                />
+              </div>
+              <div className='space-y-1'>
+                <span className='text-[11px] font-medium text-muted-foreground'>
+                  步骤输出
+                </span>
+                <RichResultView
+                  compact
+                  data={task.outputData}
+                  emptyText='暂无输出'
+                  labels={fieldLabels}
+                />
+              </div>
             </div>
-          </div>
+          )}
         </CollapsibleContent>
       </Collapsible>
     </div>
@@ -586,14 +607,18 @@ function TaskRowItem({
 }
 
 function LoopExecutionCard({
+  runId,
   block,
   business,
+  fieldLabels,
   resolveNodeLabel,
   focusedNodeId,
   onCompleteHuman,
 }: {
+  runId?: string
   block: LoopExecutionBlock
   business?: WorkbenchBusinessConfig | null
+  fieldLabels?: Record<string, string>
   resolveNodeLabel: (nodeId: string) => string
   focusedNodeId?: string | null
   onCompleteHuman?: ExecutionStepsViewProps['onCompleteHuman']
@@ -778,11 +803,13 @@ function LoopExecutionCard({
                 <div className='divide-y border-t'>
                   {round.agentTasks.map((task, idx) => (
                     <TaskRowItem
+                      fieldLabels={fieldLabels}
                       focusedNodeId={focusedNodeId}
                       key={task.taskId ?? `${task.referenceTaskName}-${idx}`}
                       nested
                       onCompleteHuman={onCompleteHuman}
                       resolveNodeLabel={resolveNodeLabel}
+                      runId={runId}
                       task={task}
                     />
                   ))}
@@ -853,6 +880,7 @@ function LoopExecutionCard({
  * 审核结论、退出条件评估、跨轮变量变化与达上限终止状态。
  */
 export function ExecutionStepsView({
+  runId,
   tasks,
   canvas,
   business,
@@ -887,10 +915,12 @@ export function ExecutionStepsView({
           <LoopExecutionCard
             block={block}
             business={business}
+            fieldLabels={fieldLabels}
             focusedNodeId={focusedNodeId}
             key={`loop-${block.loopId}`}
             onCompleteHuman={onCompleteHuman}
             resolveNodeLabel={resolveNodeLabel}
+            runId={runId}
           />
         ) : (
           <TaskRowItem
@@ -902,6 +932,7 @@ export function ExecutionStepsView({
             }
             onCompleteHuman={onCompleteHuman}
             resolveNodeLabel={resolveNodeLabel}
+            runId={runId}
             task={block.task}
           />
         )

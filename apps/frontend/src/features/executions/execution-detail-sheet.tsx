@@ -356,6 +356,7 @@ export function ExecutionDetailSheet({
                   canvas={workflowDetail?.canvas}
                   focusedNodeId={focusedNodeId}
                   onCompleteHuman={onOpenHumanDialog}
+                  runId={detail.runId}
                   tasks={detail.tasks}
                 />
               </TabsContent>
