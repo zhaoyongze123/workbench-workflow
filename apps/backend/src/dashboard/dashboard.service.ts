@@ -113,7 +113,7 @@ export class DashboardService {
       this.db
         .select({
           total: sql<number>`count(*)::int`,
-          last24h: sql<number>`count(*) filter (where ${workflowRuns.createdAt} >= ${since24h})::int`,
+          last24h: sql<number>`count(*) filter (where ${workflowRuns.createdAt} >= ${since24h.toISOString()}::timestamptz)::int`,
           production: sql<number>`count(*) filter (where ${workflowRuns.kind} = 'production')::int`,
           test: sql<number>`count(*) filter (where ${workflowRuns.kind} = 'test')::int`,
         })
