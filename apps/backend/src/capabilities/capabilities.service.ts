@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
@@ -15,6 +16,7 @@ import {
   type PublishedWorkflowSnapshot,
 } from '../common/database/schema.js';
 import { ExecutionsService } from '../executions/executions.service.js';
+import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.port.js';
 import { WorkflowsService } from '../workflows/workflows.service.js';
 
 const capabilityKeySchema = z
@@ -75,8 +77,10 @@ export class CapabilitiesService {
     private readonly executions: ExecutionsService,
   ) {}
 
-  async listCapabilitiesGlobal(): Promise<CapabilityView[]> {
-    const rows = await this.db
+  async listCapabilitiesGlobal(
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<CapabilityView[]> {
+    const baseQuery = this.db
       .select({
         id: workflowCapabilities.id,
         workflowId: workflowCapabilities.workflowId,
@@ -90,15 +94,20 @@ export class CapabilitiesService {
         updatedAt: workflowCapabilities.updatedAt,
       })
       .from(workflowCapabilities)
-      .innerJoin(workflows, eq(workflowCapabilities.workflowId, workflows.id))
-      .orderBy(desc(workflowCapabilities.updatedAt));
-    return rows;
+      .innerJoin(workflows, eq(workflowCapabilities.workflowId, workflows.id));
+    if (currentUser) {
+      return baseQuery
+        .where(eq(workflows.ownerUserId, currentUser.userId))
+        .orderBy(desc(workflowCapabilities.updatedAt));
+    }
+    return baseQuery.orderBy(desc(workflowCapabilities.updatedAt));
   }
 
   async listCapabilitiesForWorkflow(
     workflowId: string,
+    currentUser?: WorkbenchUserIdentity,
   ): Promise<CapabilityView[]> {
-    const workflow = await this.workflows.requireRow(workflowId);
+    const workflow = await this.workflows.requireRow(workflowId, currentUser);
     const rows = await this.db
       .select({
         id: workflowCapabilities.id,
@@ -120,8 +129,9 @@ export class CapabilitiesService {
   async openCapability(
     workflowId: string,
     body: unknown,
+    currentUser?: WorkbenchUserIdentity,
   ): Promise<CapabilityView> {
-    const workflow = await this.workflows.requireRow(workflowId);
+    const workflow = await this.workflows.requireRow(workflowId, currentUser);
     const parsed = createCapabilitySchema.safeParse(body ?? {});
     if (!parsed.success) {
       throw new BadRequestException({
@@ -167,8 +177,9 @@ export class CapabilitiesService {
   async setCapabilityEnabled(
     capabilityId: string,
     enabled: boolean,
+    currentUser?: WorkbenchUserIdentity,
   ): Promise<CapabilityView> {
-    const existing = await this.requireCapability(capabilityId);
+    const existing = await this.requireCapability(capabilityId, currentUser);
     const [row] = await this.db
       .update(workflowCapabilities)
       .set({ enabled, updatedAt: new Date() })
@@ -179,16 +190,21 @@ export class CapabilitiesService {
 
   async getCapabilityCompatibility(
     capabilityId: string,
+    currentUser?: WorkbenchUserIdentity,
   ): Promise<CapabilityCompatibilityView> {
-    const existing = await this.requireCapability(capabilityId);
+    const existing = await this.requireCapability(capabilityId, currentUser);
     return this.computeCompatibility(existing.capability);
   }
 
   /** 升级能力到当前发布版本：仅当新旧输入/输出契约兼容时允许，保证调用方不被破坏 */
-  async upgradeCapability(capabilityId: string): Promise<CapabilityView> {
-    const existing = await this.requireCapability(capabilityId);
+  async upgradeCapability(
+    capabilityId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<CapabilityView> {
+    const existing = await this.requireCapability(capabilityId, currentUser);
     const workflow = await this.workflows.requireRow(
       existing.capability.workflowId,
+      currentUser,
     );
     const compatibility = this.computeCompatibilityWithWorkflow(
       existing.capability,
@@ -307,17 +323,30 @@ export class CapabilitiesService {
     };
   }
 
-  private async requireCapability(capabilityId: string) {
+  private async requireCapability(
+    capabilityId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ) {
     const parsedId = z.string().uuid().safeParse(capabilityId);
     if (!parsedId.success) throw new BadRequestException('无效的能力 ID');
     const [row] = await this.db
-      .select({ capability: workflowCapabilities, workflowName: workflows.name })
+      .select({
+        capability: workflowCapabilities,
+        workflowName: workflows.name,
+        ownerUserId: workflows.ownerUserId,
+      })
       .from(workflowCapabilities)
       .innerJoin(workflows, eq(workflowCapabilities.workflowId, workflows.id))
       .where(eq(workflowCapabilities.id, parsedId.data))
       .limit(1);
     if (!row) throw new NotFoundException(`能力不存在: ${capabilityId}`);
-    return row;
+    if (currentUser && row.ownerUserId !== currentUser.userId) {
+      throw new ForbiddenException({
+        code: 'WORKFLOW_FORBIDDEN',
+        message: '无权访问其他用户的能力资源',
+      });
+    }
+    return { capability: row.capability, workflowName: row.workflowName };
   }
 
   private async requireCapabilityByKey(

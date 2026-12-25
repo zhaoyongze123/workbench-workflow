@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Build contracts, backend, and frontend
+        run: npm run build
+
+      - name: Run contracts and backend unit tests
+        run: npm run test
+
+      - name: Install Playwright Chromium for frontend tests
+        run: npm run test:browser:install --workspace=apps/frontend
+
+      - name: Run frontend unit tests
+        run: npm run test --workspace=apps/frontend

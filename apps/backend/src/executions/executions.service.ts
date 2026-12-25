@@ -194,6 +194,7 @@ export class ExecutionsService {
     workflowId: string,
     body: unknown,
     meta: StartRunMeta = {},
+    currentUser?: WorkbenchUserIdentity,
   ): Promise<{
     runId: string;
     workflowId: string;
@@ -211,7 +212,7 @@ export class ExecutionsService {
       });
     }
 
-    const workflow = await this.workflows.requireRow(workflowId);
+    const workflow = await this.workflows.requireRow(workflowId, currentUser);
     const reject = async (
       code: string,
       message: string,
@@ -495,6 +496,7 @@ export class ExecutionsService {
   async startDraftTestRun(
     workflowId: string,
     body: unknown,
+    currentUser?: WorkbenchUserIdentity,
   ): Promise<{
     runId: string;
     workflowId: string;
@@ -523,7 +525,7 @@ export class ExecutionsService {
       });
     }
 
-    const workflow = await this.workflows.requireRow(workflowId);
+    const workflow = await this.workflows.requireRow(workflowId, currentUser);
     let canvas = parsed.data.canvas ?? workflow.canvas;
     let business = parsed.data.business ?? workflow.businessConfig;
     const testNodeId = parsed.data.nodeId ?? null;
@@ -811,11 +813,14 @@ export class ExecutionsService {
     return this.buildRunView(row.run, row.workflowName);
   }
 
-  async getRunMeta(runId: string): Promise<{
+  async getRunMeta(
+    runId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<{
     run: typeof workflowRuns.$inferSelect;
     workflowName: string | null;
   }> {
-    return this.requireRunRow(runId);
+    return this.requireRunRow(runId, currentUser);
   }
 
   async buildRunViewFromMeta(meta: {
@@ -825,14 +830,20 @@ export class ExecutionsService {
     return this.buildRunView(meta.run, meta.workflowName);
   }
 
-  async getRun(runId: string): Promise<RunView> {
-    const row = await this.requireRunRow(runId);
+  async getRun(
+    runId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<RunView> {
+    const row = await this.requireRunRow(runId, currentUser);
     return this.buildRunView(row.run, row.workflowName);
   }
 
   /** 工作流运行记录列表（按创建时间倒序，状态与任务详情实时读取 Conductor） */
-  async listRuns(workflowId: string): Promise<RunView[]> {
-    const workflow = await this.workflows.requireRow(workflowId);
+  async listRuns(
+    workflowId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<RunView[]> {
+    const workflow = await this.workflows.requireRow(workflowId, currentUser);
     const rows = await this.db
       .select()
       .from(workflowRuns)
@@ -848,10 +859,16 @@ export class ExecutionsService {
    * 全局运行列表：支持工作流/状态/类型/来源/时间筛选与分页。
    * 无状态筛选时直接在数据库分页并仅对当前页请求 Conductor；有状态筛选时以有界并发拉取候选后过滤。
    */
-  async listRunsGlobal(query: RunListQuery = {}): Promise<RunListResult> {
+  async listRunsGlobal(
+    query: RunListQuery = {},
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<RunListResult> {
     const limit = Math.min(Math.max(query.limit ?? 20, 1), 100);
     const offset = Math.max(query.offset ?? 0, 0);
     const conditions = [];
+    if (currentUser) {
+      conditions.push(eq(workflows.ownerUserId, currentUser.userId));
+    }
     if (query.workflowId) {
       if (!runIdSchema.safeParse(query.workflowId).success) {
         throw new BadRequestException('workflowId 不合法');
@@ -877,6 +894,7 @@ export class ExecutionsService {
         this.db
           .select({ total: sql<number>`count(*)::int` })
           .from(workflowRuns)
+          .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
           .where(whereClause),
         this.db
           .select({ run: workflowRuns, workflowName: workflows.name })
@@ -918,12 +936,19 @@ export class ExecutionsService {
   }
 
   /** 供 Dashboard / 人工任务中心复用的最近运行投影（限制上限且有界并发避免雪崩） */
-  async listRecentRunViews(limit = 80): Promise<RunView[]> {
+  async listRecentRunViews(
+    limit = 80,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<RunView[]> {
     const safeLimit = Math.min(Math.max(limit, 1), 200);
-    const rows = await this.db
+    const baseQuery = this.db
       .select({ run: workflowRuns, workflowName: workflows.name })
       .from(workflowRuns)
-      .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
+      .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id));
+    const rows = await (currentUser
+      ? baseQuery.where(eq(workflows.ownerUserId, currentUser.userId))
+      : baseQuery
+    )
       .orderBy(desc(workflowRuns.createdAt))
       .limit(safeLimit);
     return mapWithConcurrency(rows, 12, (row) =>
@@ -932,49 +957,82 @@ export class ExecutionsService {
   }
 
   /** 取消运行：调用 Conductor 原生 terminate 接口，当前运行与当前状态实时回读 */
-  async cancelRun(runId: string, reason?: string): Promise<RunView> {
-    return this.runControlAction(runId, '取消运行', (workflowId) =>
-      this.conductor.terminateWorkflow(workflowId, reason ?? '用户取消运行'),
+  async cancelRun(
+    runId: string,
+    reason?: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<RunView> {
+    return this.runControlAction(
+      runId,
+      '取消运行',
+      (workflowId) =>
+        this.conductor.terminateWorkflow(workflowId, reason ?? '用户取消运行'),
+      currentUser,
     );
   }
 
-  async pauseRun(runId: string): Promise<RunView> {
-    return this.runControlAction(runId, '暂停运行', (workflowId) =>
-      this.conductor.pauseWorkflow(workflowId),
+  async pauseRun(
+    runId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<RunView> {
+    return this.runControlAction(
+      runId,
+      '暂停运行',
+      (workflowId) => this.conductor.pauseWorkflow(workflowId),
+      currentUser,
     );
   }
 
-  async resumeRun(runId: string): Promise<RunView> {
-    return this.runControlAction(runId, '恢复运行', (workflowId) =>
-      this.conductor.resumeWorkflow(workflowId),
+  async resumeRun(
+    runId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<RunView> {
+    return this.runControlAction(
+      runId,
+      '恢复运行',
+      (workflowId) => this.conductor.resumeWorkflow(workflowId),
+      currentUser,
     );
   }
 
-  async retryFailedRun(runId: string): Promise<RunView> {
-    return this.runControlAction(runId, '重试失败任务', (workflowId) =>
-      this.conductor.retryWorkflow(workflowId),
+  async retryFailedRun(
+    runId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<RunView> {
+    return this.runControlAction(
+      runId,
+      '重试失败任务',
+      (workflowId) => this.conductor.retryWorkflow(workflowId),
+      currentUser,
     );
   }
 
   /** 重新执行：复用原运行输入创建一个新的真实 Run（固定当前发布版本） */
-  async rerunRun(runId: string): Promise<{
+  async rerunRun(
+    runId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<{
     runId: string;
     workflowId: string;
     workflowVersion: number;
     conductorWorkflowId: string;
     source: WorkflowRunSource;
   }> {
-    const row = await this.requireRunRow(runId);
+    const row = await this.requireRunRow(runId, currentUser);
     return this.startRun(
       row.run.workflowId,
       { input: row.run.input },
       { source: 'rerun' },
+      currentUser,
     );
   }
 
   /** 运行事件流：由 Conductor 真实任务起止时间与最终状态派生，不伪造事件 */
-  async getRunEvents(runId: string): Promise<RunEventView[]> {
-    const run = await this.getRun(runId);
+  async getRunEvents(
+    runId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<RunEventView[]> {
+    const run = await this.getRun(runId, currentUser);
     const events: RunEventView[] = [];
     const workflowStart = run.startTime ?? new Date(run.createdAt).getTime();
     events.push({
@@ -1031,13 +1089,16 @@ export class ExecutionsService {
    * 人工任务中心：从最近运行的真实 Conductor 任务中提取 HUMAN 任务，
    * 并关联工作流节点配置给出标题、处理角色与输出约定。
    */
-  async listHumanTasks(params: {
-    status?: 'pending' | 'all';
-    limit?: number;
-  } = {}): Promise<HumanTaskView[]> {
+  async listHumanTasks(
+    params: {
+      status?: 'pending' | 'all';
+      limit?: number;
+    } = {},
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<HumanTaskView[]> {
     const statusFilter = params.status ?? 'pending';
     const limit = Math.min(Math.max(params.limit ?? 50, 1), 100);
-    const runs = await this.listRecentRunViews(80);
+    const runs = await this.listRecentRunViews(80, currentUser);
     const matchingPairs: Array<{ run: RunView; task: RunTaskView }> = [];
     for (const run of runs) {
       for (const task of run.tasks) {
@@ -1108,7 +1169,10 @@ export class ExecutionsService {
     return items.slice(0, limit);
   }
 
-  private async requireRunRow(runId: string): Promise<{
+  private async requireRunRow(
+    runId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<{
     run: typeof workflowRuns.$inferSelect;
     workflowName: string | null;
   }> {
@@ -1117,7 +1181,11 @@ export class ExecutionsService {
       throw new BadRequestException('无效的运行 ID');
     }
     const [row] = await this.db
-      .select({ run: workflowRuns, workflowName: workflows.name })
+      .select({
+        run: workflowRuns,
+        workflowName: workflows.name,
+        ownerUserId: workflows.ownerUserId,
+      })
       .from(workflowRuns)
       .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
       .where(eq(workflowRuns.id, parsedId.data))
@@ -1125,15 +1193,22 @@ export class ExecutionsService {
     if (!row) {
       throw new NotFoundException(`运行记录不存在: ${runId}`);
     }
-    return row;
+    if (currentUser && row.ownerUserId !== currentUser.userId) {
+      throw new ForbiddenException({
+        code: 'WORKFLOW_FORBIDDEN',
+        message: '无权访问其他用户的运行记录',
+      });
+    }
+    return { run: row.run, workflowName: row.workflowName };
   }
 
   private async runControlAction(
     runId: string,
     actionLabel: string,
     action: (conductorWorkflowId: string) => Promise<void>,
+    currentUser?: WorkbenchUserIdentity,
   ): Promise<RunView> {
-    const row = await this.requireRunRow(runId);
+    const row = await this.requireRunRow(runId, currentUser);
     try {
       await action(row.run.conductorWorkflowId);
     } catch (error) {

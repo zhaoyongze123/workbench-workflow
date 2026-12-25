@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { gte, sql } from 'drizzle-orm';
+import { and, eq, gte, sql } from 'drizzle-orm';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
   workflowCapabilities,
@@ -7,6 +7,7 @@ import {
   workflowTriggers,
   workflows,
 } from '../common/database/schema.js';
+import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.port.js';
 import { ExecutionsService } from '../executions/executions.service.js';
 
 export interface DashboardSummary {
@@ -67,11 +68,14 @@ export class DashboardService {
     private readonly executions: ExecutionsService,
   ) {}
 
-  async getSummary(): Promise<DashboardSummary> {
+  async getSummary(currentUser?: WorkbenchUserIdentity): Promise<DashboardSummary> {
     const since24h = new Date(Date.now() - 24 * 3600 * 1000);
     const sevenDaysAgo = new Date();
     sevenDaysAgo.setUTCHours(0, 0, 0, 0);
     sevenDaysAgo.setUTCDate(sevenDaysAgo.getUTCDate() - 6);
+    const ownerFilter = currentUser
+      ? eq(workflows.ownerUserId, currentUser.userId)
+      : undefined;
 
     // 所有独立统计查询与最近运行投影并行执行，消除串行等待与全表内存加载
     const [
@@ -88,19 +92,24 @@ export class DashboardService {
           published: sql<number>`count(*) filter (where ${workflows.publishedVersion} is not null)::int`,
           enabled: sql<number>`count(*) filter (where ${workflows.enabled} = true)::int`,
         })
-        .from(workflows),
+        .from(workflows)
+        .where(ownerFilter),
       this.db
         .select({
           total: sql<number>`count(*)::int`,
           enabled: sql<number>`count(*) filter (where ${workflowTriggers.enabled} = true)::int`,
         })
-        .from(workflowTriggers),
+        .from(workflowTriggers)
+        .innerJoin(workflows, eq(workflowTriggers.workflowId, workflows.id))
+        .where(ownerFilter),
       this.db
         .select({
           total: sql<number>`count(*)::int`,
           enabled: sql<number>`count(*) filter (where ${workflowCapabilities.enabled} = true)::int`,
         })
-        .from(workflowCapabilities),
+        .from(workflowCapabilities)
+        .innerJoin(workflows, eq(workflowCapabilities.workflowId, workflows.id))
+        .where(ownerFilter),
       this.db
         .select({
           total: sql<number>`count(*)::int`,
@@ -108,18 +117,25 @@ export class DashboardService {
           production: sql<number>`count(*) filter (where ${workflowRuns.kind} = 'production')::int`,
           test: sql<number>`count(*) filter (where ${workflowRuns.kind} = 'test')::int`,
         })
-        .from(workflowRuns),
+        .from(workflowRuns)
+        .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
+        .where(ownerFilter),
       this.db
         .select({
           day: sql<string>`to_char(${workflowRuns.createdAt} at time zone 'UTC', 'YYYY-MM-DD')`,
           count: sql<number>`count(*)::int`,
         })
         .from(workflowRuns)
-        .where(gte(workflowRuns.createdAt, sevenDaysAgo))
+        .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
+        .where(
+          ownerFilter
+            ? and(gte(workflowRuns.createdAt, sevenDaysAgo), ownerFilter)
+            : gte(workflowRuns.createdAt, sevenDaysAgo),
+        )
         .groupBy(
           sql`to_char(${workflowRuns.createdAt} at time zone 'UTC', 'YYYY-MM-DD')`,
         ),
-      this.executions.listRecentRunViews(100),
+      this.executions.listRecentRunViews(100, currentUser),
     ]);
 
     let running = 0;

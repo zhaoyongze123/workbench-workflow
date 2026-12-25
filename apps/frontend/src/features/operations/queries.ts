@@ -77,6 +77,7 @@ export function useAgentsQuery() {
     queryKey: queryKeys.agents,
     queryFn: listAgents,
     staleTime: 5 * 60_000,
+    retry: false,
   })
 }
 

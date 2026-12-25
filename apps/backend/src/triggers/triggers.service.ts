@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
@@ -24,6 +25,7 @@ import {
   type WorkflowRunSource,
 } from '../common/database/schema.js';
 import { ExecutionsService } from '../executions/executions.service.js';
+import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.port.js';
 import { WorkflowsService } from '../workflows/workflows.service.js';
 
 const triggerIdSchema = z.string().uuid();
@@ -140,10 +142,19 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     if (this.timer) clearInterval(this.timer);
   }
 
-  async listGlobal(workflowId?: string): Promise<TriggerView[]> {
-    const conditions = workflowId
-      ? [eq(workflowTriggers.workflowId, this.parseWorkflowId(workflowId))]
-      : [];
+  async listGlobal(
+    workflowId?: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<TriggerView[]> {
+    const conditions = [];
+    if (workflowId) {
+      conditions.push(
+        eq(workflowTriggers.workflowId, this.parseWorkflowId(workflowId)),
+      );
+    }
+    if (currentUser) {
+      conditions.push(eq(workflows.ownerUserId, currentUser.userId));
+    }
     const rows = await this.db
       .select({ trigger: workflowTriggers, workflowName: workflows.name })
       .from(workflowTriggers)
@@ -156,8 +167,11 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     }));
   }
 
-  async listForWorkflow(workflowId: string): Promise<TriggerView[]> {
-    const workflow = await this.workflows.requireRow(workflowId);
+  async listForWorkflow(
+    workflowId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<TriggerView[]> {
+    const workflow = await this.workflows.requireRow(workflowId, currentUser);
     const rows = await this.db
       .select()
       .from(workflowTriggers)
@@ -166,8 +180,12 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     return rows.map((row) => ({ ...row, workflowName: workflow.name }));
   }
 
-  async create(workflowId: string, body: unknown): Promise<TriggerView> {
-    const workflow = await this.workflows.requireRow(workflowId);
+  async create(
+    workflowId: string,
+    body: unknown,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<TriggerView> {
+    const workflow = await this.workflows.requireRow(workflowId, currentUser);
     const parsed = createTriggerSchema.safeParse(body ?? {});
     if (!parsed.success) {
       throw new BadRequestException({
@@ -196,8 +214,12 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     return { ...row, workflowName: workflow.name };
   }
 
-  async update(triggerId: string, body: unknown): Promise<TriggerView> {
-    const existing = await this.requireTrigger(triggerId);
+  async update(
+    triggerId: string,
+    body: unknown,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<TriggerView> {
+    const existing = await this.requireTrigger(triggerId, currentUser);
     const parsed = updateTriggerSchema.safeParse(body ?? {});
     if (!parsed.success) {
       throw new BadRequestException({
@@ -208,7 +230,10 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
         ),
       });
     }
-    const workflow = await this.workflows.requireRow(existing.trigger.workflowId);
+    const workflow = await this.workflows.requireRow(
+      existing.trigger.workflowId,
+      currentUser,
+    );
     const config =
       parsed.data.config !== undefined
         ? this.validateConfig(existing.trigger.type, parsed.data.config, workflow)
@@ -230,8 +255,12 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     return { ...row, workflowName: workflow.name };
   }
 
-  async setEnabled(triggerId: string, enabled: boolean): Promise<TriggerView> {
-    const existing = await this.requireTrigger(triggerId);
+  async setEnabled(
+    triggerId: string,
+    enabled: boolean,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<TriggerView> {
+    const existing = await this.requireTrigger(triggerId, currentUser);
     const [row] = await this.db
       .update(workflowTriggers)
       .set({ enabled, updatedAt: new Date() })
@@ -240,15 +269,23 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     return { ...row, workflowName: existing.workflowName };
   }
 
-  async remove(triggerId: string): Promise<void> {
-    const existing = await this.requireTrigger(triggerId);
+  async remove(
+    triggerId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<void> {
+    const existing = await this.requireTrigger(triggerId, currentUser);
     await this.db
       .delete(workflowTriggers)
       .where(eq(workflowTriggers.id, existing.trigger.id));
   }
 
   /** 手动触发入口：请求体要求 { input: {...} }，按触发器输入映射后启动真实运行 */
-  async fireFromApi(triggerId: string, body: unknown) {
+  async fireFromApi(
+    triggerId: string,
+    body: unknown,
+    currentUser?: WorkbenchUserIdentity,
+  ) {
+    await this.requireTrigger(triggerId, currentUser);
     const parsed = fireTriggerSchema.safeParse(body ?? {});
     if (!parsed.success) {
       throw new BadRequestException({
@@ -296,11 +333,14 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  async listRecords(params: {
-    workflowId?: string;
-    triggerId?: string;
-    limit?: number;
-  } = {}): Promise<TriggerRecordView[]> {
+  async listRecords(
+    params: {
+      workflowId?: string;
+      triggerId?: string;
+      limit?: number;
+    } = {},
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<TriggerRecordView[]> {
     const limit = Math.min(Math.max(params.limit ?? 50, 1), 200);
     const conditions = [];
     if (params.workflowId) {
@@ -312,6 +352,9 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
       conditions.push(
         eq(triggerRecords.triggerId, this.parseTriggerId(params.triggerId)),
       );
+    }
+    if (currentUser) {
+      conditions.push(eq(workflows.ownerUserId, currentUser.userId));
     }
     const rows = await this.db
       .select({
@@ -568,13 +611,20 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async requireTrigger(triggerId: string): Promise<{
+  private async requireTrigger(
+    triggerId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<{
     trigger: typeof workflowTriggers.$inferSelect;
     workflowName: string | null;
   }> {
     const id = this.parseTriggerId(triggerId);
     const [row] = await this.db
-      .select({ trigger: workflowTriggers, workflowName: workflows.name })
+      .select({
+        trigger: workflowTriggers,
+        workflowName: workflows.name,
+        ownerUserId: workflows.ownerUserId,
+      })
       .from(workflowTriggers)
       .innerJoin(workflows, eq(workflowTriggers.workflowId, workflows.id))
       .where(eq(workflowTriggers.id, id))
@@ -582,7 +632,13 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     if (!row) {
       throw new NotFoundException(`触发器不存在: ${triggerId}`);
     }
-    return row;
+    if (currentUser && row.ownerUserId !== currentUser.userId) {
+      throw new ForbiddenException({
+        code: 'WORKFLOW_FORBIDDEN',
+        message: '无权访问其他用户的触发器资源',
+      });
+    }
+    return { trigger: row.trigger, workflowName: row.workflowName };
   }
 
   private parseWorkflowId(id: string): string {

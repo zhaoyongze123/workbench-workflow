@@ -36,6 +36,7 @@ export const workflows = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     name: varchar('name', { length: 200 }).notNull(),
+    ownerUserId: varchar('owner_user_id', { length: 120 }),
     canvas: jsonb('canvas').$type<EditorCanvasDocument>().notNull(),
     businessConfig: jsonb('business_config').$type<WorkbenchBusinessConfig>().notNull(),
     draftRevision: integer('draft_revision').notNull().default(1),
@@ -50,7 +51,10 @@ export const workflows = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('workflows_updated_at_idx').on(table.updatedAt)],
+  (table) => [
+    index('workflows_updated_at_idx').on(table.updatedAt),
+    index('workflows_owner_user_id_idx').on(table.ownerUserId),
+  ],
 );
 
 /**

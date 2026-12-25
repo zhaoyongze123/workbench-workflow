@@ -16,7 +16,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:cov": "vitest run --coverage",
-    "test:e2e": "vitest run --config ./vitest.config.e2e.ts"
+    "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
+    "db:migrate": "node scripts/migrate.mjs",
+    "sdk:publish-contract": "node dist/scripts/publish-contract.js"
   },
   "dependencies": {
     "@basilos-ai/workbench-sdk": "0.1.0-beta.7",

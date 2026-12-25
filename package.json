@@ -13,7 +13,9 @@
     "dev:backend": "npm run start:dev --workspace=apps/backend",
     "build": "npm run build --workspace=packages/contracts && npm run build --workspace=apps/backend && npm run build --workspace=apps/frontend",
     "lint": "npm run lint --workspace=apps/frontend",
-    "test": "npm run test --workspace=packages/contracts && npm run test --workspace=apps/backend"
+    "test": "npm run test --workspace=packages/contracts && npm run test --workspace=apps/backend",
+    "db:migrate": "npm run db:migrate --workspace=apps/backend",
+    "sdk:publish-contract": "npm run sdk:publish-contract --workspace=apps/backend"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.5",

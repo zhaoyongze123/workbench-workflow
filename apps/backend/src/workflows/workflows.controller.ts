@@ -1,81 +1,127 @@
-import { Body, Controller, Delete, Get, Param, Post, Put } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Post,
+  Put,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  WorkbenchAuthGuard,
+  type WorkbenchAuthenticatedRequest,
+} from '../integrations/workbench/workbench-auth.guard.js';
 import { WorkflowsService } from './workflows.service.js';
 
 @ApiTags('workflows')
+@UseGuards(WorkbenchAuthGuard)
 @Controller('workflows')
 export class WorkflowsController {
   constructor(private readonly workflows: WorkflowsService) {}
 
   @Get()
   @ApiOperation({ summary: '列出工作流草稿与发布版本' })
-  list() {
-    return this.workflows.list();
+  list(@Req() req: WorkbenchAuthenticatedRequest) {
+    return this.workflows.list(req.workbenchUser);
   }
 
   @Post()
   @ApiOperation({ summary: '创建工作流草稿' })
-  create(@Body() body: unknown) {
-    return this.workflows.create(body);
+  create(@Body() body: unknown, @Req() req: WorkbenchAuthenticatedRequest) {
+    return this.workflows.create(body, req.workbenchUser);
   }
 
   @Post('import')
   @ApiOperation({ summary: '导入工作流定义 JSON 为独立新工作流（触发器默认停用）' })
-  importDefinition(@Body() body: unknown) {
-    return this.workflows.importDefinition(body);
+  importDefinition(
+    @Body() body: unknown,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.workflows.importDefinition(body, req.workbenchUser);
   }
 
   @Get(':id')
   @ApiOperation({ summary: '读取工作流草稿（画布 + 业务配置）' })
-  get(@Param('id') id: string) {
-    return this.workflows.get(id);
+  get(@Param('id') id: string, @Req() req: WorkbenchAuthenticatedRequest) {
+    return this.workflows.get(id, req.workbenchUser);
   }
 
   @Get(':id/export')
   @ApiOperation({ summary: '导出工作流定义 JSON（草稿亦可导出，自动脱敏）' })
-  exportDefinition(@Param('id') id: string) {
-    return this.workflows.exportDefinition(id);
+  exportDefinition(
+    @Param('id') id: string,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.workflows.exportDefinition(id, req.workbenchUser);
   }
 
   @Put(':id')
   @ApiOperation({ summary: '保存工作流草稿' })
-  saveDraft(@Param('id') id: string, @Body() body: unknown) {
-    return this.workflows.saveDraft(id, body);
+  saveDraft(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.workflows.saveDraft(id, body, req.workbenchUser);
   }
 
   @Put(':id/settings')
   @ApiOperation({ summary: '更新工作流启停状态与并发策略' })
-  updateSettings(@Param('id') id: string, @Body() body: unknown) {
-    return this.workflows.updateSettings(id, body);
+  updateSettings(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.workflows.updateSettings(id, body, req.workbenchUser);
   }
 
   @Post(':id/validate')
   @ApiOperation({ summary: '发布前校验草稿（可传当前编辑态画布与业务配置）' })
-  validate(@Param('id') id: string, @Body() body: unknown) {
-    return this.workflows.validateDraft(id, body);
+  validate(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.workflows.validateDraft(id, body, req.workbenchUser);
   }
 
   @Post(':id/publish')
   @ApiOperation({ summary: '编译并发布到 Conductor（版本自增）' })
-  publish(@Param('id') id: string) {
-    return this.workflows.publish(id);
+  publish(
+    @Param('id') id: string,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.workflows.publish(id, req.workbenchUser);
   }
 
   @Get(':id/versions')
   @ApiOperation({ summary: '列出历史发布版本' })
-  listVersions(@Param('id') id: string) {
-    return this.workflows.listVersions(id);
+  listVersions(
+    @Param('id') id: string,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.workflows.listVersions(id, req.workbenchUser);
   }
 
   @Post(':id/versions/:version/rollback')
   @ApiOperation({ summary: '重新校验并切换到历史发布版本' })
-  rollback(@Param('id') id: string, @Param('version') version: string) {
-    return this.workflows.rollback(id, version);
+  rollback(
+    @Param('id') id: string,
+    @Param('version') version: string,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.workflows.rollback(id, version, req.workbenchUser);
   }
 
   @Delete(':id')
   @ApiOperation({ summary: '删除工作流（含 Conductor 已发布定义与运行投影）' })
-  async remove(@Param('id') id: string) {
-    await this.workflows.remove(id);
+  async remove(
+    @Param('id') id: string,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    await this.workflows.remove(id, req.workbenchUser);
   }
 }

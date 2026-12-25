@@ -177,12 +177,8 @@ export function importWorkflowDefinition(
   })
 }
 
-export async function listAgents(): Promise<WorkbenchAgentSummary[]> {
-  try {
-    return await request<WorkbenchAgentSummary[]>('/api/agents')
-  } catch {
-    return []
-  }
+export function listAgents(): Promise<WorkbenchAgentSummary[]> {
+  return request<WorkbenchAgentSummary[]>('/api/agents')
 }
 
 export function saveWorkflowDraft(

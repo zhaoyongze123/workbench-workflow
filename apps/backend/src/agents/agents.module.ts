@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
+import { AgentsController } from './agents.controller.js';
 
-// Agent 资源查询与引用关系后续在此实现，统一通过 WORKBENCH_PORT 访问平台能力
-@Module({})
+@Module({
+  controllers: [AgentsController],
+})
 export class AgentsModule {}

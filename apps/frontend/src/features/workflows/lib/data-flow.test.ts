@@ -1,5 +1,9 @@
-import test from 'node:test'
-import assert from 'node:assert/strict'
+import { expect, test } from 'vitest'
+
+const assert = {
+  equal: (a: unknown, b: unknown, msg?: string) => expect(a, msg).toBe(b),
+  deepEqual: (a: unknown, b: unknown, msg?: string) => expect(a, msg).toEqual(b),
+}
 import {
   computeVariableVisibility,
   type EditorCanvasDocument,

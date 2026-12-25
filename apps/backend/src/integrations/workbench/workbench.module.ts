@@ -1,5 +1,6 @@
-import { Module } from '@nestjs/common';
+import { Global, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { DiscoveryModule } from '@nestjs/core';
 import { DeepSeekAgentAdapter } from './deepseek.adapter.js';
 import { WorkbenchAuthGuard } from './workbench-auth.guard.js';
 import { WorkbenchController } from './workbench.controller.js';
@@ -16,7 +17,9 @@ import {
  * - WORKBENCH_PLATFORM_PORT：统一提供 SSO 身份识别、网关鉴权、用户同步、应用 Token、Open API 声明与能力调用；
  * - WORKBENCH_PORT：默认使用 Workbench 平台入口 A；仅在显式配置 AGENT_PROVIDER=deepseek 时启用本地 LLM 闭环验证。
  */
+@Global()
 @Module({
+  imports: [DiscoveryModule],
   controllers: [WorkbenchController],
   providers: [
     WorkbenchSdkBridge,

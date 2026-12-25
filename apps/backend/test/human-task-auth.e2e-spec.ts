@@ -142,18 +142,27 @@ describe('人工任务身份鉴权与角色权限校验 (e2e)', () => {
           },
         };
 
+        const reviewerHeaders = buildGatewayHeaders({
+          userId: 'u-reviewer-1',
+          username: 'alice.reviewer',
+          roles: ['reviewer'],
+        });
+
         const createRes = await request(app.getHttpServer())
           .post('/api/workflows')
+          .set(reviewerHeaders)
           .send({ name: `e2e-human-auth-${Date.now()}`, canvas, business })
           .expect(201);
         workflowId = (createRes.body as { id: string }).id;
 
         await request(app.getHttpServer())
           .post(`/api/workflows/${workflowId}/publish`)
+          .set(reviewerHeaders)
           .expect(201);
 
         const runRes = await request(app.getHttpServer())
           .post(`/api/workflows/${workflowId}/runs`)
+          .set(reviewerHeaders)
           .send({ input: { topic: 'auth-check' } })
           .expect(201);
         const runId = (runRes.body as { runId: string }).runId;
@@ -162,6 +171,7 @@ describe('人工任务身份鉴权与角色权限校验 (e2e)', () => {
         for (let i = 0; i < 40; i += 1) {
           const detail = await request(app.getHttpServer())
             .get(`/api/runs/${runId}`)
+            .set(reviewerHeaders)
             .expect(200);
           const tasks = (
             detail.body as {
@@ -226,11 +236,6 @@ describe('人工任务身份鉴权与角色权限校验 (e2e)', () => {
         );
 
         // 4. 合法 HMAC 签名且具备授权角色 ['reviewer'] -> 201，真实恢复并记录审计
-        const reviewerHeaders = buildGatewayHeaders({
-          userId: 'u-reviewer-1',
-          username: 'alice.reviewer',
-          roles: ['reviewer'],
-        });
         await request(app.getHttpServer())
           .get('/api/human-tasks')
           .set(reviewerHeaders)
@@ -257,9 +262,14 @@ describe('人工任务身份鉴权与角色权限校验 (e2e)', () => {
         });
       } finally {
         if (workflowId) {
-          await request(app.getHttpServer()).delete(
-            `/api/workflows/${workflowId}`,
-          );
+          const cleanupHeaders = buildGatewayHeaders({
+            userId: 'u-reviewer-1',
+            username: 'alice.reviewer',
+            roles: ['reviewer'],
+          });
+          await request(app.getHttpServer())
+            .delete(`/api/workflows/${workflowId}`)
+            .set(cleanupHeaders);
         }
       }
     },

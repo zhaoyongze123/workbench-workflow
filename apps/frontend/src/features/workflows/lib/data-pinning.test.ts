@@ -1,5 +1,10 @@
-import test from 'node:test'
-import assert from 'node:assert/strict'
+import { expect, test } from 'vitest'
+
+const assert = {
+  ok: (v: unknown, msg?: string) => expect(Boolean(v), msg).toBe(true),
+  equal: (a: unknown, b: unknown, msg?: string) => expect(a, msg).toBe(b),
+  deepEqual: (a: unknown, b: unknown, msg?: string) => expect(a, msg).toEqual(b),
+}
 import {
   WORKFLOW_INPUT_PIN_KEY,
   extractSampleFields,

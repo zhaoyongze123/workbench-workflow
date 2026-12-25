@@ -1,6 +1,7 @@
 import {
   BadGatewayException,
   BadRequestException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
@@ -47,6 +48,7 @@ import {
   UnsupportedCapabilityError,
   WORKBENCH_PORT,
   type WorkbenchPort,
+  type WorkbenchUserIdentity,
 } from '../integrations/workbench/workbench.port.js';
 import {
   validateWorkflowDraft,
@@ -138,7 +140,7 @@ export class WorkflowsService {
     private readonly workbench?: WorkbenchPort,
   ) {}
 
-  async list(): Promise<
+  async list(currentUser?: WorkbenchUserIdentity): Promise<
     Array<{
       id: string;
       name: string;
@@ -149,7 +151,7 @@ export class WorkflowsService {
       updatedAt: Date;
     }>
   > {
-    return this.db
+    const baseQuery = this.db
       .select({
         id: workflows.id,
         name: workflows.name,
@@ -159,11 +161,19 @@ export class WorkflowsService {
         concurrencyPolicy: workflows.concurrencyPolicy,
         updatedAt: workflows.updatedAt,
       })
-      .from(workflows)
-      .orderBy(desc(workflows.updatedAt));
+      .from(workflows);
+    if (currentUser) {
+      return baseQuery
+        .where(eq(workflows.ownerUserId, currentUser.userId))
+        .orderBy(desc(workflows.updatedAt));
+    }
+    return baseQuery.orderBy(desc(workflows.updatedAt));
   }
 
-  async create(body: unknown): Promise<WorkflowDraftView> {
+  async create(
+    body: unknown,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<WorkflowDraftView> {
     const parsed = createWorkflowSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException({
@@ -176,6 +186,7 @@ export class WorkflowsService {
       .insert(workflows)
       .values({
         name: parsed.data.name,
+        ownerUserId: currentUser?.userId ?? null,
         canvas: parsed.data.canvas,
         businessConfig: parsed.data.business,
       })
@@ -183,8 +194,11 @@ export class WorkflowsService {
     return this.toView(row);
   }
 
-  async get(workflowId: string): Promise<WorkflowDraftView> {
-    const row = await this.requireRow(workflowId);
+  async get(
+    workflowId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<WorkflowDraftView> {
+    const row = await this.requireRow(workflowId, currentUser);
     return this.toView(row);
   }
 
@@ -193,8 +207,11 @@ export class WorkflowsService {
    * - 草稿与已发布工作流均可直接导出当前流程定义；
    * - 自动剥离凭证、密钥、授权信息、运行记录与历史产物。
    */
-  async exportDefinition(workflowId: string): Promise<WorkflowExportDocument> {
-    const row = await this.requireRow(workflowId);
+  async exportDefinition(
+    workflowId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<WorkflowExportDocument> {
+    const row = await this.requireRow(workflowId, currentUser);
     const triggers = await this.db
       .select()
       .from(workflowTriggers)
@@ -217,7 +234,10 @@ export class WorkflowsService {
    * - 校验结构与 Agent 资源引用，并返回非阻断告警；
    * - 触发器配置自动脱敏并默认停用。
    */
-  async importDefinition(body: unknown): Promise<WorkflowImportResult> {
+  async importDefinition(
+    body: unknown,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<WorkflowImportResult> {
     const parsed = parseWorkflowImportPayload(body);
     if (!parsed.success) {
       throw new BadRequestException({
@@ -278,11 +298,14 @@ export class WorkflowsService {
       }
     }
 
-    const created = await this.create({
-      name: finalName,
-      canvas: definition.workflow.canvas,
-      business: definition.workflow.business,
-    });
+    const created = await this.create(
+      {
+        name: finalName,
+        canvas: definition.workflow.canvas,
+        business: definition.workflow.business,
+      },
+      currentUser,
+    );
 
     const sanitizedTriggers = definition.triggers.map((trigger) => ({
       workflowId: created.id,
@@ -332,8 +355,12 @@ export class WorkflowsService {
     };
   }
 
-  async saveDraft(workflowId: string, body: unknown): Promise<WorkflowDraftView> {
-    const id = this.parseId(workflowId);
+  async saveDraft(
+    workflowId: string,
+    body: unknown,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<WorkflowDraftView> {
+    const existing = await this.requireRow(workflowId, currentUser);
     const parsed = saveDraftSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException({
@@ -351,7 +378,7 @@ export class WorkflowsService {
         draftRevision: sql`${workflows.draftRevision} + 1`,
         updatedAt: new Date(),
       })
-      .where(eq(workflows.id, id))
+      .where(eq(workflows.id, existing.id))
       .returning();
     if (!row) {
       throw new NotFoundException(`工作流不存在: ${workflowId}`);
@@ -362,8 +389,9 @@ export class WorkflowsService {
   async validateDraft(
     workflowId: string,
     body: unknown,
+    currentUser?: WorkbenchUserIdentity,
   ): Promise<WorkflowValidationResult> {
-    const row = await this.requireRow(workflowId);
+    const row = await this.requireRow(workflowId, currentUser);
     let canvas = row.canvas;
     let business = row.businessConfig;
     const hasDraftPayload =
@@ -392,8 +420,11 @@ export class WorkflowsService {
     });
   }
 
-  async publish(workflowId: string): Promise<PublishResult> {
-    const row = await this.requireRow(workflowId);
+  async publish(
+    workflowId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<PublishResult> {
+    const row = await this.requireRow(workflowId, currentUser);
     // 回滚后 publishedVersion 可能低于历史最大版本，发布版本号必须取历史最大值 +1，避免覆盖 Conductor 已有版本
     const [maxRow] = await this.db
       .select({ version: max(workflowVersions.version) })
@@ -484,8 +515,11 @@ export class WorkflowsService {
   }
 
   /** 发布版本历史列表（含当前生效版本的标记） */
-  async listVersions(workflowId: string): Promise<WorkflowVersionView[]> {
-    const row = await this.requireRow(workflowId);
+  async listVersions(
+    workflowId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<WorkflowVersionView[]> {
+    const row = await this.requireRow(workflowId, currentUser);
     const rows = await this.db
       .select({
         version: workflowVersions.version,
@@ -524,8 +558,9 @@ export class WorkflowsService {
   async rollback(
     workflowId: string,
     versionParam: string,
+    currentUser?: WorkbenchUserIdentity,
   ): Promise<{ version: number; workflowDef: ConductorWorkflowDef }> {
-    const row = await this.requireRow(workflowId);
+    const row = await this.requireRow(workflowId, currentUser);
     const versionResult = z.coerce.number().int().positive().safeParse(versionParam);
     if (!versionResult.success) {
       throw new BadRequestException('无效的发布版本号');
@@ -590,8 +625,11 @@ export class WorkflowsService {
    * 删除工作流：先清理 Conductor 上已发布定义，再在事务中删除运行投影与草稿行。
    * Conductor 删除失败时保留本地数据并返回 502，避免"本地已删、引擎残留"的不一致。
    */
-  async remove(workflowId: string): Promise<void> {
-    const row = await this.requireRow(workflowId);
+  async remove(
+    workflowId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<void> {
+    const row = await this.requireRow(workflowId, currentUser);
     const versionRows = await this.db
       .select({ version: workflowVersions.version })
       .from(workflowVersions)
@@ -685,8 +723,10 @@ export class WorkflowsService {
   async updateSettings(
     workflowId: string,
     body: unknown,
+    currentUser?: WorkbenchUserIdentity,
   ): Promise<WorkflowDraftView> {
-    const id = this.parseId(workflowId);
+    const existing = await this.requireRow(workflowId, currentUser);
+    const id = existing.id;
     const parsed = updateSettingsSchema.safeParse(body ?? {});
     if (!parsed.success) {
       throw new BadRequestException({
@@ -716,11 +756,17 @@ export class WorkflowsService {
     return this.toView(row);
   }
 
-  async requireRow(workflowId: string) {
+  async requireRow(workflowId: string, currentUser?: WorkbenchUserIdentity) {
     const id = this.parseId(workflowId);
     const [row] = await this.db.select().from(workflows).where(eq(workflows.id, id)).limit(1);
     if (!row) {
       throw new NotFoundException(`工作流不存在: ${workflowId}`);
+    }
+    if (currentUser && row.ownerUserId !== currentUser.userId) {
+      throw new ForbiddenException({
+        code: 'WORKFLOW_FORBIDDEN',
+        message: '无权访问其他用户的工作流资源',
+      });
     }
     return row;
   }
