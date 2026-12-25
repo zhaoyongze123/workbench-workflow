@@ -15,7 +15,7 @@
 | 编号 | 能力名称 | 优先级 | Workflow | OA | 平台现有接口参考（`Workbench-OpenAPI.md`） | 平台后端 & SDK 核心工作 |
 | --- | --- | --- | --- | --- | --- | --- |
 | **CAP-01** | **Agent 目录查询** | **P0** | 需要 | — | 已有 `GET /basilcraw/api/client/managed-agents`、`/agents`、`/{id}`（`oauthBearer`） | 开放面向应用的 Agent 列表与详情查询，声明 `x-workbench-identity` 与 `agents.read` Scope，按用户权限过滤；SDK 提供 `listAgents` / `getAgent` |
-| **CAP-02** | **Agent 执行与结果恢复** | **P0** | 需要 | — | 已有 `public/v1/agents/{agentId}/chat`、`client/chat/runs/{runId}` 及入口 A `/application/v1/agents/{agentCode}/chat` | 固化入口 A `x-workbench-identity` 与 `agents.invoke`、保障 `Idempotency-Key` 强幂等、支持用户委托执行及 `context`/`outputSchema`/`artifactRefs`/`attachments`；SDK 封装 `invokeAgent` / `getAgentRun` |
+| **CAP-02** | **Agent 执行、结果恢复与运行可观测性** | **P0**（事件流 **P1**） | 需要 | — | 已有 `public/v1/agents/{agentId}/chat`、`client/chat/runs/{runId}/stream` 及 `runtime-event-projector`/`replay` | 固化入口 A `agents.invoke`、强幂等、用户委托、结构化入参/产物返回；开放 `runs/{runId}/events` 与 `/stream`；SDK 封装 `invokeAgent` / `getAgentRun` / `listAgentRunEvents` / `streamAgentRunEvents` |
 | **CAP-03** | **Agent 上下文与产物传递** | **P0** | 需要 | — | 已有用户读取侧 `GET /basilcraw/api/client/task-outputs/...` 与 `POST /client/chat/attachments/upload` | 开放应用/委托态按 `runId` 查产物及单产物详情/下载接口，支持上游 `outputId` 跨会话只读授权挂载至下游独立 Agent；SDK 提供 `listAgentRunOutputs` / `getOutput` / `downloadOutput` |
 | **CAP-04** | **离线用户委托** | **P0** | 需要 | — | 已有 `POST /basilcraw/api/client/application-authorizations`（短时一次性委托码）与 `/application/token` | 扩展长期可撤销离线委托记录及 `/application/token` 换票协议；SDK 提供 `createOfflineDelegation` / `revokeOfflineDelegation` / `asDelegatedUser` |
 | **CAP-05** | **Agent 执行取消** | **P1** | 需要 | — | 已有 `POST /client/chat/runs/{runId}/cancel` 与 `POST /public/v1/.../runs/{runId}/cancel` | 为入口 A 补齐 `POST /basilcraw/api/application/v1/agents/runs/{runId}/cancel` 及幂等终态返回；SDK 提供 `cancelAgentRun` |
@@ -123,11 +123,13 @@ getAgent(agentCode: string): Promise<WorkbenchAgentSummary | null>;
 
 ---
 
-### CAP-02 `[P0]` Agent 执行与结果恢复（Workflow 需要）
+### CAP-02 `[P0]` Agent 执行、结果恢复与运行可观测性（Workflow 需要）
 
-#### 1. 业务场景与平台现状参考
-- **调用方**：Conductor Worker 执行 `workbench_agent` 与 `workbench_supervisor` 节点。
-- **平台现状**：`Workbench-OpenAPI.md` 已有 `Public agent chat`、`clientChat` 及入口 A（`POST /basilcraw/api/application/v1/agents/{agentCode}/chat` + `GET resultUrl`），但入口 A 未进 Swagger/SDK，缺少服务端强幂等、用户委托执行与结构化入参/产物返回。
+> **分期说明**：执行发起与结果恢复为 **P0 核心**；Agent 运行实时/历史事件可观测性为 **P1 增强项**（直接复用平台已有 Redis Stream / `runtime-event-projector` / `runtime-sse-broker` 投影，不新增独立平台模块）。
+
+#### 1. 业务场景、两层观测边界与平台现状参考
+- **两层观测职责**：Conductor 负责工作流级状态（节点输入输出、耗时、重试次数）；Workbench Agent Runtime 负责 Agent 内部观测（当前阶段、工具调用、中间产物、内部异常），**仅在执行中心点开对应 Agent 节点时按需展开，绝不将每次工具调用拆成 Conductor Task，也不展示逐 Token 思考流**。
+- **平台现状**：`Workbench-OpenAPI.md` 已有 `Public agent chat`、`clientChat`（含 `GET .../runs/{runId}/stream` SSE 及 `runtime-event-replay` 断线补拉）以及入口 A（`POST /basilcraw/api/application/v1/agents/{agentCode}/chat` + `GET resultUrl`），但入口 A 尚未进 Swagger/SDK。
 
 #### 2. 建议 HTTP API 契约
 
@@ -209,6 +211,50 @@ getAgent(agentCode: string): Promise<WorkbenchAgentSummary | null>;
 }
 ```
 
+##### (3) 查询历史执行事件（P1 增强项，支持断线游标补偿）
+- **Method & Path**：`GET /basilcraw/api/application/v1/agents/runs/{runId}/events`
+- **Metadata**：`x-workbench-identity: ["application", "user_delegated", "offline_user_delegated"]`，`x-workbench-required-scopes: ["agents.invoke"]`
+- **Query**：`cursor?: string`（传入上次已消费的 `cursor`，仅返回之后的新事件）、`limit?: number`（默认 `50`，最大 `200`）
+- **Response `200 OK`**：
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "items": [
+      {
+        "eventId": "evt_01J...",
+        "runId": "run_01J...",
+        "type": "tool.started",
+        "timestamp": "2026-12-25T06:05:12.300Z",
+        "cursor": "1735106712300-0",
+        "summary": "正在执行数据计算",
+        "tool": { "name": "python_sandbox", "displayName": "Python 执行工具" }
+      }
+    ],
+    "nextCursor": "1735106712300-0",
+    "hasMore": false
+  }
+}
+```
+
+##### (4) 订阅实时执行事件（P1 增强项，SSE）
+- **Method & Path**：`GET /basilcraw/api/application/v1/agents/runs/{runId}/stream`
+- **Query**：`cursor?: string`（断线重连游标；省略时先发 `run.snapshot`）
+- **Response**：`Content-Type: text/event-stream`，复刻平台现有 `runtime-sse-broker` / `runtime-event-replay` 语义，推送以下 **9 类最小必要事件**：
+
+| 事件 `type` | 含义 | 附带关键字段 |
+| --- | --- | --- |
+| `run.started` | Agent 开始执行 | `summary` |
+| `run.progress` | 当前任务进度或阶段摘要 | `summary` |
+| `tool.started` | 开始调用工具 | `tool: { name, displayName }` |
+| `tool.completed` | 工具调用完成 | `tool: { name, displayName, durationMs }` |
+| `tool.failed` | 工具调用失败 | `tool: { name, displayName }`, `error: { code, message }` |
+| `artifact.created` | 中间或最终产物生成 | `artifact: { outputId, name, type, mimeType?, size? }` |
+| `run.completed` | Agent 执行完成 | `summary`, `usage?` |
+| `run.failed` | Agent 执行失败 | `error: { code, message }` |
+| `run.cancelled` | Agent 执行取消 | `summary` |
+
 #### 3. 建议 `@basilos-ai/workbench-sdk` 接口签名
 
 ```ts
@@ -263,6 +309,30 @@ export interface AgentRunResult {
   errorMessage?: string | null;
 }
 
+export type AgentRunEventType =
+  | 'run.started'
+  | 'run.progress'
+  | 'tool.started'
+  | 'tool.completed'
+  | 'tool.failed'
+  | 'artifact.created'
+  | 'run.completed'
+  | 'run.failed'
+  | 'run.cancelled';
+
+export interface AgentRunEvent {
+  eventId: string;
+  runId: string;
+  type: AgentRunEventType;
+  timestamp: string;
+  cursor: string;
+  summary?: string;
+  tool?: { name: string; displayName?: string; durationMs?: number };
+  artifact?: AgentOutputSummary;
+  error?: { code: string; message: string };
+  usage?: { inputTokens?: number; outputTokens?: number };
+}
+
 invokeAgent(request: InvokeAgentRequest): Promise<{
   conversationId: string;
   runId: string;
@@ -270,11 +340,20 @@ invokeAgent(request: InvokeAgentRequest): Promise<{
   resultUrl: string;
 }>;
 getAgentRun(runIdOrResultUrl: string): Promise<AgentRunResult>;
+listAgentRunEvents(
+  runId: string,
+  options?: { cursor?: string; limit?: number },
+): Promise<{ items: AgentRunEvent[]; nextCursor: string | null; hasMore: boolean }>;
+streamAgentRunEvents(
+  runId: string,
+  options?: { cursor?: string; signal?: AbortSignal },
+): AsyncIterable<AgentRunEvent>;
 ```
 
 #### 4. 验收用例
 1. 同 `Idempotency-Key` 重复调用 `chat`，仅触发一次 Agent 执行，返回相同 `runId`；同键不同 `message` 返回 `409`。
 2. 传入 `outputSchema` 时，终态返回的 `structuredOutput` 严格满足 JSON Schema 约定。
+3. **运行可观测性（P1）**：订阅 `streamAgentRunEvents` 可实时收到阶段、工具与产物事件；断线后携带 `cursor` 调用 `listAgentRunEvents` 或重连 SSE 可无遗漏补拉；无权查看该 `runId` 的用户返回 `403`。
 
 ---
 
@@ -745,5 +824,5 @@ receivePlatformEvent(
 ## 4. 分期交付与联调验收顺序
 
 1. **第一阶段（P0 核心闭环）**：交付 **CAP-01（Agent 目录）**、**CAP-02（Agent 执行与结果恢复）**、**CAP-03（Agent 上下文与产物传递）**、**CAP-04（离线用户委托）**，打通 Workflow 自动编排与多独立 Agent 产物协同。
-2. **第二阶段（P1 统一交互待办与运行取消）**：交付 **CAP-05（Agent 取消）** 与 **CAP-06（统一站内消息与交互式待办能力）**，同时满足 OA 审批待办卡片与 Workflow 异常干预卡片。
+2. **第二阶段（P1 统一交互待办、运行取消与可观测性增强）**：交付 **CAP-05（Agent 取消）**、**CAP-06（统一站内消息与交互式待办能力）** 及 **CAP-02 可观测性增强（`listAgentRunEvents` / `streamAgentRunEvents`）**，满足 OA 审批待办卡片、Workflow 异常干预卡片与执行中心 Agent 节点过程追踪。
 3. **第三阶段（P2 事件生态）**：交付 **CAP-07（统一事件中心）**，打通主平台与 OA / ERP / CRM / Workflow 的跨 APP 事件联动。
