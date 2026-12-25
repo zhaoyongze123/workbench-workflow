@@ -643,6 +643,25 @@ export function WorkflowRuns({
     }
   }
 
+  const filteredExecutions = useMemo(() => {
+    const indexed = executions.map((item, idx) => ({
+      execution: item,
+      runNumber: executions.length - idx,
+    }))
+    if (kindFilter === 'all') return indexed
+    return indexed.filter((item) => item.execution.kind === kindFilter)
+  }, [executions, kindFilter])
+
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredExecutions.length / RUNS_PER_PAGE)
+  )
+  const safePage = Math.min(page, totalPages)
+  const pagedExecutions = filteredExecutions.slice(
+    (safePage - 1) * RUNS_PER_PAGE,
+    safePage * RUNS_PER_PAGE
+  )
+
   if (loading) {
     return (
       <div className='flex items-center justify-center py-12'>
@@ -675,25 +694,6 @@ export function WorkflowRuns({
       </div>
     )
   }
-
-  const filteredExecutions = useMemo(() => {
-    const indexed = executions.map((item, idx) => ({
-      execution: item,
-      runNumber: executions.length - idx,
-    }))
-    if (kindFilter === 'all') return indexed
-    return indexed.filter((item) => item.execution.kind === kindFilter)
-  }, [executions, kindFilter])
-
-  const totalPages = Math.max(
-    1,
-    Math.ceil(filteredExecutions.length / RUNS_PER_PAGE)
-  )
-  const safePage = Math.min(page, totalPages)
-  const pagedExecutions = filteredExecutions.slice(
-    (safePage - 1) * RUNS_PER_PAGE,
-    safePage * RUNS_PER_PAGE
-  )
 
   return (
     <>
