@@ -25,16 +25,20 @@ import {
   type OnNodesChange,
 } from '@xyflow/react'
 import {
-  Copy,
   Crosshair,
   LayoutGrid,
   PlayCircle,
   Plus,
   Redo2,
   Square,
-  Trash2,
   Undo2,
 } from 'lucide-react'
+import {
+  AnimatedCopyIcon,
+  AnimatedIconTrigger,
+  AnimatedPlusIcon,
+  AnimatedTrashIcon,
+} from '@/components/animate-icons'
 import { toast } from 'sonner'
 import type {
   WorkflowNodeKind,
@@ -892,8 +896,12 @@ export function WorkflowCanvas() {
               type='button'
               variant='outline'
             >
-              <Plus data-icon='inline-start' />
-              添加节点
+              <AnimatedIconTrigger asChild>
+                <span className='inline-flex items-center gap-1.5'>
+                  <AnimatedPlusIcon className='size-3.5' />
+                  添加节点
+                </span>
+              </AnimatedIconTrigger>
             </Button>
           </PopoverTrigger>
           {addPopoverOpen && (
@@ -1026,16 +1034,18 @@ export function WorkflowCanvas() {
 
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button
-                  aria-label='复制节点'
-                  disabled={!canDuplicate}
-                  onClick={duplicateSelected}
-                  size='icon-sm'
-                  type='button'
-                  variant='outline'
-                >
-                  <Copy />
-                </Button>
+                <AnimatedIconTrigger asChild>
+                  <Button
+                    aria-label='复制节点'
+                    disabled={!canDuplicate}
+                    onClick={duplicateSelected}
+                    size='icon-sm'
+                    type='button'
+                    variant='outline'
+                  >
+                    <AnimatedCopyIcon className='size-4' />
+                  </Button>
+                </AnimatedIconTrigger>
               </TooltipTrigger>
               <TooltipContent className='flex items-center gap-2'>
                 <span>复制</span>
@@ -1045,35 +1055,39 @@ export function WorkflowCanvas() {
 
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button
-                  aria-label='删除选中'
-                  disabled={selectionCount === 0}
-                  onClick={() => {
-                    const removableNodes = selectedNodeIds.filter((id) => {
-                      const node = canvas.nodes.find((item) => item.id === id)
-                      return node && node.kind !== 'start' && node.kind !== 'end'
-                    })
-                    if (
-                      removableNodes.length === 0 &&
-                      selectedEdgeIds.length === 0
-                    ) {
-                      toast('开始和结束节点不可删除')
-                      return
-                    }
-                    deleteSelected()
-                    toast('已删除选中项', {
-                      action: {
-                        label: '撤销',
-                        onClick: () => undo(),
-                      },
-                    })
-                  }}
-                  size='icon-sm'
-                  type='button'
-                  variant='outline'
-                >
-                  <Trash2 />
-                </Button>
+                <AnimatedIconTrigger asChild>
+                  <Button
+                    aria-label='删除选中'
+                    disabled={selectionCount === 0}
+                    onClick={() => {
+                      const removableNodes = selectedNodeIds.filter((id) => {
+                        const node = canvas.nodes.find((item) => item.id === id)
+                        return (
+                          node && node.kind !== 'start' && node.kind !== 'end'
+                        )
+                      })
+                      if (
+                        removableNodes.length === 0 &&
+                        selectedEdgeIds.length === 0
+                      ) {
+                        toast('开始和结束节点不可删除')
+                        return
+                      }
+                      deleteSelected()
+                      toast('已删除选中项', {
+                        action: {
+                          label: '撤销',
+                          onClick: () => undo(),
+                        },
+                      })
+                    }}
+                    size='icon-sm'
+                    type='button'
+                    variant='outline'
+                  >
+                    <AnimatedTrashIcon className='size-4' />
+                  </Button>
+                </AnimatedIconTrigger>
               </TooltipTrigger>
               <TooltipContent className='flex items-center gap-2'>
                 <span>删除</span>

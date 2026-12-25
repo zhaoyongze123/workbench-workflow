@@ -18,10 +18,8 @@ import {
   LayoutGrid,
   List,
   MoreHorizontal,
-  Pencil,
   Play,
   Plus,
-  RefreshCw,
   Search,
   Settings2,
   Trash2,
@@ -105,9 +103,16 @@ import {
   DataTablePagination,
 } from '@/components/data-table'
 import {
+  AnimatedIconTrigger,
+  AnimatedPencilIcon,
+  AnimatedPlayIcon,
+  AnimatedPlusIcon,
+  AnimatedRefreshIcon,
+  AnimatedUploadIcon,
+} from '@/components/animate-icons'
+import {
   AnimatedSegmentedControl,
   EASE_SMOOTH,
-  MorphActionButton,
   MotionSpotlightCard,
 } from '@/components/motion'
 import { Main } from '@/components/layout/main'
@@ -352,15 +357,17 @@ function WorkflowsListPage() {
               className='flex items-center justify-end gap-1'
               onClick={(event) => event.stopPropagation()}
             >
-              <Button
-                disabled={!canRun}
-                onClick={() => void openQuickRun(wf)}
-                size='sm'
-                variant='outline'
-              >
-                <Play className='size-3.5' />
-                运行
-              </Button>
+              <AnimatedIconTrigger asChild>
+                <Button
+                  disabled={!canRun}
+                  onClick={() => void openQuickRun(wf)}
+                  size='sm'
+                  variant='outline'
+                >
+                  <AnimatedPlayIcon className='size-3.5' />
+                  运行
+                </Button>
+              </AnimatedIconTrigger>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
@@ -573,37 +580,47 @@ function WorkflowsListPage() {
       <div className='mb-6 flex flex-wrap items-center justify-between gap-3'>
         <h1 className='text-xl font-semibold tracking-tight'>流程中心</h1>
         <div className='flex items-center gap-2'>
-          <MorphActionButton
-            idleIcon={<RefreshCw className='size-3.5' />}
-            idleLabel='刷新'
-            loadingLabel='刷新中'
-            onClick={() =>
-              void workflowsQuery.refetch().then((res) => {
-                if (!res.isError) setRefreshSuccess(true)
-              })
-            }
+          <AnimatedIconTrigger
+            asChild
             state={
               workflowsQuery.isFetching
                 ? 'loading'
                 : refreshSuccess
-                  ? 'success'
+                  ? 'done'
                   : 'idle'
             }
-            successLabel='已刷新'
-          />
-          <Button
-            data-testid='import-workflow-button'
-            onClick={() => setImportOpen(true)}
-            size='sm'
-            variant='outline'
           >
-            <Upload data-icon='inline-start' />
-            导入
-          </Button>
-          <Button onClick={openCreate} size='sm'>
-            <Plus data-icon='inline-start' />
-            新建工作流
-          </Button>
+            <Button
+              disabled={workflowsQuery.isFetching}
+              onClick={() =>
+                void workflowsQuery.refetch().then((res) => {
+                  if (!res.isError) setRefreshSuccess(true)
+                })
+              }
+              size='sm'
+              variant='outline'
+            >
+              <AnimatedRefreshIcon className='size-3.5' />
+              刷新
+            </Button>
+          </AnimatedIconTrigger>
+          <AnimatedIconTrigger asChild>
+            <Button
+              data-testid='import-workflow-button'
+              onClick={() => setImportOpen(true)}
+              size='sm'
+              variant='outline'
+            >
+              <AnimatedUploadIcon className='size-3.5' />
+              导入
+            </Button>
+          </AnimatedIconTrigger>
+          <AnimatedIconTrigger asChild>
+            <Button onClick={openCreate} size='sm'>
+              <AnimatedPlusIcon className='size-3.5' />
+              新建工作流
+            </Button>
+          </AnimatedIconTrigger>
         </div>
       </div>
 
@@ -996,31 +1013,35 @@ function WorkflowsListPage() {
                     </CardContent>
 
                     <CardFooter className='flex items-center justify-between gap-2 border-t pt-3'>
-                      <Button className='flex-1' size='sm' asChild>
-                        <Link
-                          params={{ workflowId: workflow.id }}
-                          to='/workflows/$workflowId'
+                      <AnimatedIconTrigger asChild>
+                        <Button className='flex-1' size='sm' asChild>
+                          <Link
+                            params={{ workflowId: workflow.id }}
+                            to='/workflows/$workflowId'
+                          >
+                            <AnimatedPencilIcon className='size-3.5' />
+                            {published ? '编辑流程' : '继续编排'}
+                          </Link>
+                        </Button>
+                      </AnimatedIconTrigger>
+                      <AnimatedIconTrigger asChild>
+                        <Button
+                          disabled={!canRun}
+                          onClick={() => void openQuickRun(workflow)}
+                          size='sm'
+                          title={
+                            !published
+                              ? '请先在编辑器中发布工作流'
+                              : !workflow.enabled
+                                ? '工作流当前已停用'
+                                : '以已发布版本启动一次运行'
+                          }
+                          variant='outline'
                         >
-                          <Pencil className='size-3.5' data-icon='inline-start' />
-                          {published ? '编辑流程' : '继续编排'}
-                        </Link>
-                      </Button>
-                      <Button
-                        disabled={!canRun}
-                        onClick={() => void openQuickRun(workflow)}
-                        size='sm'
-                        title={
-                          !published
-                            ? '请先在编辑器中发布工作流'
-                            : !workflow.enabled
-                              ? '工作流当前已停用'
-                              : '以已发布版本启动一次运行'
-                        }
-                        variant='outline'
-                      >
-                        <Play className='size-3.5' data-icon='inline-start' />
-                        运行
-                      </Button>
+                          <AnimatedPlayIcon className='size-3.5' />
+                          运行
+                        </Button>
+                      </AnimatedIconTrigger>
                       </CardFooter>
                     </Card>
                   </MotionSpotlightCard>

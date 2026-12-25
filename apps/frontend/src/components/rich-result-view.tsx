@@ -1,7 +1,11 @@
 import { useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Check, Code2, Copy, ExternalLink, Eye, FileText, Link2 } from 'lucide-react'
+import { Code2, ExternalLink, Eye, FileText, Link2 } from 'lucide-react'
+import {
+  AnimatedCopyIcon,
+  AnimatedIconTrigger,
+} from '@/components/animate-icons'
 import { Button } from '@/components/ui/button'
 import {
   Table,
@@ -106,21 +110,19 @@ function MarkdownBlock({ content }: { content: string }) {
       className='bg-background group relative space-y-2.5 rounded-md border p-3.5 text-sm leading-relaxed'
       data-testid='rich-markdown-block'
     >
-      <Button
-        aria-label='复制正文'
-        className='absolute top-2 right-2 size-7 opacity-70 transition-opacity group-hover:opacity-100'
-        onClick={handleCopy}
-        size='icon'
-        title={copied ? '已复制' : '复制正文'}
-        type='button'
-        variant='ghost'
-      >
-        {copied ? (
-          <Check className='size-3.5 text-emerald-600' />
-        ) : (
-          <Copy className='size-3.5' />
-        )}
-      </Button>
+      <AnimatedIconTrigger asChild state={copied ? 'done' : 'idle'}>
+        <Button
+          aria-label='复制正文'
+          className='absolute top-2 right-2 size-7 opacity-70 transition-opacity group-hover:opacity-100'
+          onClick={handleCopy}
+          size='icon'
+          title={copied ? '已复制' : '复制正文'}
+          type='button'
+          variant='ghost'
+        >
+          <AnimatedCopyIcon className='size-3.5' />
+        </Button>
+      </AnimatedIconTrigger>
       <ReactMarkdown
         components={{
           h1: ({ children }) => (

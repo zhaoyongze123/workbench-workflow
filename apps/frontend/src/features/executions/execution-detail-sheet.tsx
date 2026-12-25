@@ -5,10 +5,13 @@ import {
   ChevronDown,
   ExternalLink,
   Pause,
-  RotateCcw,
   UserCheck,
   XCircle,
 } from 'lucide-react'
+import {
+  AnimatedIconTrigger,
+  AnimatedRotateCcwIcon,
+} from '@/components/animate-icons'
 import { AnimatedCopyButton, SPRING_SNAPPY } from '@/components/motion'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -26,7 +29,6 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { RichResultView } from '@/components/rich-result-view'
 import { StatusIndicator } from '@/components/status-indicator'
@@ -198,19 +200,20 @@ export function ExecutionDetailSheet({
                     重试失败步骤
                   </Button>
                 )}
-                <Button
-                  disabled={acting !== null}
-                  onClick={() => onAction('rerun')}
-                  size='sm'
-                  variant='outline'
+                <AnimatedIconTrigger
+                  asChild
+                  state={acting === 'rerun' ? 'loading' : 'idle'}
                 >
-                  {acting === 'rerun' ? (
-                    <Spinner data-icon='inline-start' />
-                  ) : (
-                    <RotateCcw data-icon='inline-start' />
-                  )}
-                  重新执行
-                </Button>
+                  <Button
+                    disabled={acting !== null}
+                    onClick={() => onAction('rerun')}
+                    size='sm'
+                    variant='outline'
+                  >
+                    <AnimatedRotateCcwIcon className='size-3.5' />
+                    重新执行
+                  </Button>
+                </AnimatedIconTrigger>
                 {isActiveRunStatus(detail.status) && (
                   <Button
                     disabled={acting !== null}

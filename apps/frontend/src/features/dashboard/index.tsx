@@ -5,9 +5,6 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
-  Plus,
-  RefreshCw,
-  RotateCcw,
   Workflow as WorkflowIcon,
 } from 'lucide-react'
 import { Area, AreaChart, CartesianGrid, XAxis } from 'recharts'
@@ -46,13 +43,18 @@ import {
   HoverCardTrigger,
 } from '@/components/ui/hover-card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Spinner } from '@/components/ui/spinner'
+import {
+  AnimatedArrowRightIcon,
+  AnimatedIconTrigger,
+  AnimatedPlusIcon,
+  AnimatedRefreshIcon,
+  AnimatedRotateCcwIcon,
+  type AnimatedIconState,
+} from '@/components/animate-icons'
 import {
   AnimatedNumber,
   AnimatedSegmentedControl,
-  MorphActionButton,
   MotionSpotlightCard,
-  type MorphActionState,
 } from '@/components/motion'
 import { Main } from '@/components/layout/main'
 import { StatusIndicator } from '@/components/status-indicator'
@@ -138,10 +140,10 @@ export function Dashboard() {
     if (!d.isError && !w.isError) setRefreshSuccess(true)
   }
 
-  const refreshButtonState: MorphActionState = isRefreshing
+  const refreshButtonState: AnimatedIconState = isRefreshing
     ? 'loading'
     : refreshSuccess
-      ? 'success'
+      ? 'done'
       : 'idle'
 
   const handleQuickRerun = async (runId: string) => {
@@ -165,18 +167,23 @@ export function Dashboard() {
       <div className='mb-6 flex flex-wrap items-center justify-between gap-3'>
         <h1 className='text-xl font-semibold tracking-tight'>概览</h1>
         <div className='flex items-center gap-2'>
-          <MorphActionButton
-            idleIcon={<RefreshCw className='size-3.5' />}
-            idleLabel='刷新'
-            loadingLabel='刷新中'
-            onClick={() => void handleRefresh()}
-            state={refreshButtonState}
-            successLabel='已刷新'
-          />
-          <Button onClick={() => setCreateOpen(true)} size='sm'>
-            <Plus data-icon='inline-start' />
-            新建工作流
-          </Button>
+          <AnimatedIconTrigger asChild state={refreshButtonState}>
+            <Button
+              disabled={isRefreshing}
+              onClick={() => void handleRefresh()}
+              size='sm'
+              variant='outline'
+            >
+              <AnimatedRefreshIcon className='size-3.5' />
+              刷新
+            </Button>
+          </AnimatedIconTrigger>
+          <AnimatedIconTrigger asChild>
+            <Button onClick={() => setCreateOpen(true)} size='sm'>
+              <AnimatedPlusIcon className='size-3.5' />
+              新建工作流
+            </Button>
+          </AnimatedIconTrigger>
         </div>
       </div>
 
@@ -218,10 +225,12 @@ export function Dashboard() {
             <EmptyTitle>暂无工作流</EmptyTitle>
           </EmptyHeader>
           <EmptyContent>
-            <Button onClick={() => setCreateOpen(true)} size='sm'>
-              <Plus data-icon='inline-start' />
-              新建工作流
-            </Button>
+            <AnimatedIconTrigger asChild>
+              <Button onClick={() => setCreateOpen(true)} size='sm'>
+                <AnimatedPlusIcon className='size-3.5' />
+                新建工作流
+              </Button>
+            </AnimatedIconTrigger>
           </EmptyContent>
         </Empty>
       ) : summary ? (
@@ -506,19 +515,26 @@ export function Dashboard() {
                                   排查
                                 </Link>
                               </Button>
-                              <Button
-                                disabled={rerunningId === item.runId}
-                                onClick={() => void handleQuickRerun(item.runId)}
-                                size='sm'
-                                variant='secondary'
+                              <AnimatedIconTrigger
+                                asChild
+                                state={
+                                  rerunningId === item.runId
+                                    ? 'loading'
+                                    : 'idle'
+                                }
                               >
-                                {rerunningId === item.runId ? (
-                                  <Spinner data-icon='inline-start' />
-                                ) : (
-                                  <RotateCcw data-icon='inline-start' />
-                                )}
-                                重跑
-                              </Button>
+                                <Button
+                                  disabled={rerunningId === item.runId}
+                                  onClick={() =>
+                                    void handleQuickRerun(item.runId)
+                                  }
+                                  size='sm'
+                                  variant='secondary'
+                                >
+                                  <AnimatedRotateCcwIcon className='size-3.5' />
+                                  重跑
+                                </Button>
+                              </AnimatedIconTrigger>
                             </div>
                           </motion.div>
                         ))}
@@ -533,12 +549,14 @@ export function Dashboard() {
                   <CardTitle className='text-sm font-medium'>
                     最近运行
                   </CardTitle>
-                  <Button size='sm' variant='ghost' asChild>
-                    <Link to='/executions'>
-                      全部
-                      <ArrowRight data-icon='inline-end' />
-                    </Link>
-                  </Button>
+                  <AnimatedIconTrigger asChild>
+                    <Button size='sm' variant='ghost' asChild>
+                      <Link to='/executions'>
+                        全部
+                        <AnimatedArrowRightIcon className='size-3.5' />
+                      </Link>
+                    </Button>
+                  </AnimatedIconTrigger>
                 </CardHeader>
                 <CardContent className='pt-0'>
                   {summary.recentRuns.length === 0 ? (

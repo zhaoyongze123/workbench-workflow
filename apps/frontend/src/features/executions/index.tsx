@@ -20,7 +20,6 @@ import {
   Eye,
   MoreHorizontal,
   Play,
-  RefreshCw,
   RotateCcw,
   Square,
   UserCheck,
@@ -104,10 +103,12 @@ import {
   DataTableViewOptions,
 } from '@/components/data-table'
 import {
-  EASE_SMOOTH,
-  MorphActionButton,
-  type MorphActionState,
-} from '@/components/motion'
+  AnimatedIconTrigger,
+  AnimatedRefreshIcon,
+  AnimatedRotateCcwIcon,
+  type AnimatedIconState,
+} from '@/components/animate-icons'
+import { EASE_SMOOTH } from '@/components/motion'
 import { Main } from '@/components/layout/main'
 import { RichResultView } from '@/components/rich-result-view'
 import { StatusIndicator } from '@/components/status-indicator'
@@ -784,10 +785,10 @@ export function ExecutionsPage({
     ? detail.tasks.filter((task) => isPendingHumanTask(task))
     : []
 
-  const refreshButtonState: MorphActionState = runsQuery.isFetching
+  const refreshButtonState: AnimatedIconState = runsQuery.isFetching
     ? 'loading'
     : refreshSuccess
-      ? 'success'
+      ? 'done'
       : 'idle'
 
   const handleRefresh = async () => {
@@ -799,14 +800,17 @@ export function ExecutionsPage({
     <Main>
       <div className='mb-6 flex flex-wrap items-center justify-between gap-3'>
         <h1 className='text-xl font-semibold tracking-tight'>执行中心</h1>
-        <MorphActionButton
-          idleIcon={<RefreshCw className='size-3.5' />}
-          idleLabel='刷新'
-          loadingLabel='刷新中'
-          onClick={() => void handleRefresh()}
-          state={refreshButtonState}
-          successLabel='已刷新'
-        />
+        <AnimatedIconTrigger asChild state={refreshButtonState}>
+          <Button
+            disabled={runsQuery.isFetching}
+            onClick={() => void handleRefresh()}
+            size='sm'
+            variant='outline'
+          >
+            <AnimatedRefreshIcon className='size-3.5' />
+            刷新
+          </Button>
+        </AnimatedIconTrigger>
       </div>
 
       {/* 单行高密度 DataTable Toolbar */}
@@ -1036,15 +1040,17 @@ export function ExecutionsPage({
       )}
 
       <DataTableBulkActions entityName='运行' table={table}>
-        <Button
-          disabled={bulkActing}
-          onClick={() => void handleBulkRerun()}
-          size='sm'
-          variant='outline'
-        >
-          <RotateCcw className='size-3.5' />
-          重新执行
-        </Button>
+        <AnimatedIconTrigger asChild state={bulkActing ? 'loading' : 'idle'}>
+          <Button
+            disabled={bulkActing}
+            onClick={() => void handleBulkRerun()}
+            size='sm'
+            variant='outline'
+          >
+            <AnimatedRotateCcwIcon className='size-3.5' />
+            重新执行
+          </Button>
+        </AnimatedIconTrigger>
         {selectedActiveRuns.length > 0 && (
           <Button
             disabled={bulkActing}
