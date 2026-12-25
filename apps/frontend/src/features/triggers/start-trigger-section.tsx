@@ -14,6 +14,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { InfoTooltip } from '@/components/info-tooltip'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -32,7 +33,6 @@ import {
 } from '@/components/ui/dropdown-menu'
 import {
   Empty,
-  EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
@@ -155,7 +155,10 @@ export function StartTriggerSection({
       data-testid='workflow-trigger-section'
     >
       <div className='flex items-center justify-between gap-2'>
-        <h3 className='text-xs font-medium'>触发方式</h3>
+        <div className='flex items-center gap-1.5'>
+          <h3 className='text-xs font-medium'>触发方式</h3>
+          <InfoTooltip content='支持配置定时调度、Webhook 外部调用或手动触发，自动启动正式运行。' />
+        </div>
         <div className='flex shrink-0 items-center gap-1'>
           <Button
             aria-label='刷新触发方式'
@@ -216,12 +219,6 @@ export function StartTriggerSection({
               <Zap />
             </EmptyMedia>
             <EmptyTitle>尚未配置触发方式</EmptyTitle>
-            <EmptyDescription>
-              目前只能通过编辑器顶部的“运行”手动启动。
-              {canCreate
-                ? '点击右上角“添加”配置定时、Webhook 或手动触发。'
-                : ''}
-            </EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (

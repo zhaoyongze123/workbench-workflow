@@ -3,11 +3,11 @@ import { useNavigate } from '@tanstack/react-router'
 import type { JsonValue, SchemaField } from '@workbench-workflow/contracts'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -136,11 +136,10 @@ export function TriggerFireDialog({
     >
       <DialogContent className='max-h-[85vh] overflow-y-auto sm:max-w-lg'>
         <DialogHeader>
-          <DialogTitle>触发一次：{trigger.name}</DialogTitle>
-          <DialogDescription>
-            {triggerTypeLabel(trigger.type)} ·
-            按触发器输入设置生成工作流输入并启动正式运行
-          </DialogDescription>
+          <DialogTitle className='flex items-center gap-2'>
+            <span>触发一次：{trigger.name}</span>
+            <Badge variant='outline'>{triggerTypeLabel(trigger.type)}</Badge>
+          </DialogTitle>
         </DialogHeader>
         {loading ? (
           <div className='flex flex-col gap-2'>

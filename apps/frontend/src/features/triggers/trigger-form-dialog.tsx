@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { JsonValue, SchemaField } from '@workbench-workflow/contracts'
 import { ChevronDown } from 'lucide-react'
 import { toast } from 'sonner'
+import { InfoTooltip } from '@/components/info-tooltip'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
   Collapsible,
@@ -12,14 +13,12 @@ import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
 import {
   Field,
-  FieldDescription,
   FieldError,
   FieldGroup,
   FieldLabel,
@@ -72,7 +71,7 @@ interface TriggerFormDialogProps {
  */
 export function TriggerFormDialog({
   workflowId,
-  workflowName,
+  workflowName: _workflowName,
   startSchema,
   editing,
   onOpenChange,
@@ -300,9 +299,6 @@ export function TriggerFormDialog({
       <DialogContent className='max-h-[88vh] overflow-y-auto sm:max-w-xl'>
         <DialogHeader>
           <DialogTitle>{editing ? '编辑触发器' : '添加触发方式'}</DialogTitle>
-          <DialogDescription>
-            {workflowName} · 设置触发方式与开始输入取值；启动时会按这里生成正式运行输入。
-          </DialogDescription>
         </DialogHeader>
         <FieldGroup className='gap-4'>
           <Field data-invalid={nameError !== null || undefined}>
@@ -327,7 +323,10 @@ export function TriggerFormDialog({
           </Field>
 
           <Field>
-            <FieldLabel>触发方式</FieldLabel>
+            <FieldLabel className='flex items-center gap-1.5'>
+              触发方式
+              <InfoTooltip content={triggerTypeDescription(formType)} />
+            </FieldLabel>
             <ToggleGroup
               disabled={editing !== null || saving}
               onValueChange={(value) => {
@@ -347,9 +346,6 @@ export function TriggerFormDialog({
               <ToggleGroupItem value='schedule'>定时调度</ToggleGroupItem>
               <ToggleGroupItem value='webhook'>Webhook</ToggleGroupItem>
             </ToggleGroup>
-            <FieldDescription>
-              {triggerTypeDescription(formType)}
-            </FieldDescription>
           </Field>
 
           {formType === 'schedule' && (
@@ -455,8 +451,12 @@ export function TriggerFormDialog({
                 )}
                 {schedule.mode === 'custom' && (
                   <Field className='sm:col-span-2'>
-                    <FieldLabel htmlFor='trigger-schedule-cron'>
+                    <FieldLabel
+                      className='flex items-center gap-1.5'
+                      htmlFor='trigger-schedule-cron'
+                    >
                       Cron 表达式
+                      <InfoTooltip content='5 段：分 时 日 月 周；例如 0 9 * * 1-5 表示工作日 09:00' />
                     </FieldLabel>
                     <Input
                       className='font-mono'
@@ -470,9 +470,6 @@ export function TriggerFormDialog({
                       placeholder='0 9 * * 1-5'
                       value={schedule.cron}
                     />
-                    <FieldDescription>
-                      5 段：分 时 日 月 周；例如 0 9 * * 1-5 表示工作日 09:00
-                    </FieldDescription>
                   </Field>
                 )}
                 <Field>
@@ -526,8 +523,12 @@ export function TriggerFormDialog({
 
           {formType === 'webhook' && (
             <Field data-invalid={secretError !== null || undefined}>
-              <FieldLabel htmlFor='trigger-webhook-secret'>
+              <FieldLabel
+                className='flex items-center gap-1.5'
+                htmlFor='trigger-webhook-secret'
+              >
                 调用密钥（可选）
+                <InfoTooltip content='设置后，调用方需在请求头 x-webhook-secret 中提供相同密钥；创建后可在开始节点复制调用地址。' />
               </FieldLabel>
               <Input
                 aria-invalid={secretError !== null || undefined}
@@ -539,24 +540,22 @@ export function TriggerFormDialog({
                 placeholder='至少 8 位，不填则无需密钥'
                 value={webhookSecret}
               />
-              <FieldDescription>
-                设置后，调用方需在请求头 x-webhook-secret
-                中提供相同密钥；创建后可在开始节点复制调用地址。
-              </FieldDescription>
               {secretError && <FieldError>{secretError}</FieldError>}
             </Field>
           )}
 
           <div className='flex flex-col gap-3'>
-            <div className='flex flex-col gap-1'>
+            <div className='flex items-center gap-1.5'>
               <span className='text-sm font-medium'>开始输入取值</span>
-              <p className='text-xs text-muted-foreground'>
-                {formType === 'schedule'
-                  ? '定时触发没有请求内容，必填字段需要填写固定值。'
-                  : formType === 'webhook'
-                    ? '每个字段可以填写固定值，或从 Webhook 请求内容中读取。'
-                    : '每个字段可以填写固定值，或从触发请求内容中读取；触发一次时按这里填写请求内容。'}
-              </p>
+              <InfoTooltip
+                content={
+                  formType === 'schedule'
+                    ? '定时触发没有请求内容，必填字段需要填写固定值。'
+                    : formType === 'webhook'
+                      ? '每个字段可以填写固定值，或从 Webhook 请求内容中读取。'
+                      : '每个字段可以填写固定值，或从触发请求内容中读取；触发一次时按这里填写请求内容。'
+                }
+              />
             </div>
             {startSchema.length === 0 ? (
               <p className='text-sm text-muted-foreground'>
@@ -570,21 +569,33 @@ export function TriggerFormDialog({
                     value: '',
                   }
                   const fieldId = `trigger-field-${field.name}`
+                  const displayLabel =
+                    field.label || field.description || field.name
                   const error = fieldErrors[field.name]
                   const showError = Boolean(error) && showErrors
                   return (
                     <Field data-invalid={showError || undefined} key={field.name}>
-                      <FieldLabel htmlFor={`${fieldId}-source`}>
-                        {field.description || field.name}
-                        {field.required && (
-                          <span className='text-destructive' aria-hidden='true'>
-                            *
-                          </span>
-                        )}
-                        {field.description && (
-                          <span className='text-muted-foreground font-normal'>
-                            （{field.name}）
-                          </span>
+                      <FieldLabel
+                        className='flex items-center gap-1.5'
+                        htmlFor={`${fieldId}-source`}
+                      >
+                        <span>
+                          {displayLabel}
+                          {field.required && (
+                            <span className='text-destructive' aria-hidden='true'>
+                              *
+                            </span>
+                          )}
+                          {displayLabel !== field.name && (
+                            <span className='text-muted-foreground font-normal'>
+                              （{field.name}）
+                            </span>
+                          )}
+                        </span>
+                        {state.source === 'payload' && (
+                          <InfoTooltip
+                            content={`填写请求内容中的字段路径，例如 topic 或 form.topic；留空时读取同名字段 ${field.name}。`}
+                          />
                         )}
                       </FieldLabel>
                       <Select
@@ -647,12 +658,6 @@ export function TriggerFormDialog({
                           value={state.value}
                         />
                       )}
-                      {state.source === 'payload' && (
-                        <FieldDescription>
-                          填写请求内容中的字段路径，例如 topic 或
-                          form.topic；留空时读取同名字段 {field.name}。
-                        </FieldDescription>
-                      )}
                       {state.source === 'literal' &&
                         (field.type === 'object' ||
                         field.type === 'array' ? (
@@ -707,11 +712,6 @@ export function TriggerFormDialog({
                             value={state.value}
                           />
                         ))}
-                      {state.source === 'unmapped' && (
-                        <FieldDescription>
-                          该字段不会在触发时传入，工作流使用默认值或缺省处理。
-                        </FieldDescription>
-                      )}
                       {showError && <FieldError>{error}</FieldError>}
                     </Field>
                   )
@@ -734,8 +734,12 @@ export function TriggerFormDialog({
             </CollapsibleTrigger>
             <CollapsibleContent>
               <Field className='mt-3'>
-                <FieldLabel htmlFor='trigger-config'>
+                <FieldLabel
+                  className='flex items-center gap-1.5'
+                  htmlFor='trigger-config'
+                >
                   生成的配置（只读）
+                  <InfoTooltip content='以上内容由表单自动生成，用于核对或排查问题；日常使用无需手动编辑。' />
                 </FieldLabel>
                 <Textarea
                   className='min-h-36 font-mono text-xs'
@@ -743,9 +747,6 @@ export function TriggerFormDialog({
                   readOnly
                   value={configPreview}
                 />
-                <FieldDescription>
-                  以上内容由表单自动生成，用于核对或排查问题；日常使用无需手动编辑。
-                </FieldDescription>
               </Field>
             </CollapsibleContent>
           </Collapsible>
