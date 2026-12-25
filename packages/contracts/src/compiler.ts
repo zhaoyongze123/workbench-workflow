@@ -203,13 +203,13 @@ export function compileWorkflowDraft(input: CompileWorkflowInput): CompiledWorkf
   const agentTaskDef = conductorTaskDefSchema.parse({
     name: WORKBENCH_AGENT_TASK_NAME,
     description: 'Workbench Agent 执行任务：Worker 通过 WORKBENCH_PORT 调用真实 Agent',
-    retryCount: 0,
+    retryCount: 2,
     timeoutSeconds: 360,
     responseTimeoutSeconds: 300,
     pollTimeoutSeconds: 60,
     timeoutPolicy: 'TIME_OUT_WF',
-    retryLogic: 'FIXED',
-    retryDelaySeconds: 1,
+    retryLogic: 'EXPONENTIAL_BACKOFF',
+    retryDelaySeconds: 2,
   });
   const supervisorTaskDef = conductorTaskDefSchema.parse({
     name: WORKBENCH_SUPERVISOR_TASK_NAME,

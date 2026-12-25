@@ -1,7 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { SDK_VERSION, WorkbenchClient } from '@basilos-ai/workbench-sdk';
+import { SDK_VERSION, WorkbenchClient, WorkbenchError } from '@basilos-ai/workbench-sdk';
+import {
+  PlatformIntegrationError,
+  classifyHttpStatus,
+} from './platform-error.js';
 import {
   UnsupportedCapabilityError,
   type SyncedWorkbenchUser,
@@ -451,8 +455,9 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
       return this.staticAccessToken;
     }
 
-    throw new Error(
-      '未配置 Workbench 应用凭据（WORKBENCH_APP_ID / WORKBENCH_APP_SECRET 或 WORKBENCH_ACCESS_TOKEN）',
+    throw new PlatformIntegrationError(
+      'APP_UNAUTHORIZED',
+      '未配置 Workbench 应用凭据，请联系管理员配置应用授权',
     );
   }
 
@@ -462,7 +467,10 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     this.requireOrigin();
     const sdkClient = this.getSdkClient();
     if (!sdkClient) {
-      throw new Error('未配置 WORKBENCH_ORIGIN，无法发现 Workbench 应用能力');
+      throw new PlatformIntegrationError(
+        'APP_UNAUTHORIZED',
+        '尚未配置 Workbench 平台地址，无法发现应用能力',
+      );
     }
     const entries = await sdkClient.catalog('application');
     const capabilities: WorkbenchAppCapability[] = [];
@@ -489,7 +497,10 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     this.requireOrigin();
     const sdkClient = this.getSdkClient();
     if (!sdkClient) {
-      throw new Error('未配置 WORKBENCH_ORIGIN，无法调用 Workbench 应用能力');
+      throw new PlatformIntegrationError(
+        'APP_UNAUTHORIZED',
+        '尚未配置 Workbench 平台地址，无法调用应用能力',
+      );
     }
     const response = await sdkClient
       .asService()
@@ -497,11 +508,13 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
         body: params.input,
       });
     if (!response.ok) {
-      throw new Error(
-        `调用 Workbench 应用能力 ${params.appKey}/${params.capabilityKey} 失败 (HTTP ${response.status})`,
-      );
+      throw new PlatformIntegrationError(classifyHttpStatus(response.status));
     }
-    return response.json();
+    try {
+      return await response.json();
+    } catch {
+      throw new WorkbenchError('invalid_response', 'Invalid Workbench response');
+    }
   }
 
   // -------------------------------------------------------------------------

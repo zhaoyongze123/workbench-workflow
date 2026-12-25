@@ -1,10 +1,15 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
+import { WorkbenchError } from '@basilos-ai/workbench-sdk';
 import {
   buildAgentUserMessage,
   parseAgentOutputText,
 } from './agent-message.js';
+import {
+  PlatformIntegrationError,
+  classifyHttpStatus,
+} from './platform-error.js';
 import { WorkbenchSdkBridge } from './workbench-sdk.bridge.js';
 import {
   UnsupportedCapabilityError,
@@ -68,7 +73,10 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
   private get origin(): string {
     const raw = (this.config.get<string>('WORKBENCH_ORIGIN') ?? '').trim();
     if (!raw) {
-      throw new Error('未配置 WORKBENCH_ORIGIN，无法调用 Workbench 平台 Agent');
+      throw new PlatformIntegrationError(
+        'APP_UNAUTHORIZED',
+        '尚未配置 Workbench 平台地址，无法调用平台 Agent',
+      );
     }
     return new URL(raw).origin;
   }
@@ -129,7 +137,7 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     const accepted = await this.parseEnvelope<WorkbenchAcceptedVO>(response);
     const resultUrl = new URL(accepted.resultUrl, origin);
     if (resultUrl.origin !== origin) {
-      throw new Error(`Workbench resultUrl 与源站不同源: ${resultUrl.origin}`);
+      throw new PlatformIntegrationError('CONTRACT_MISMATCH');
     }
     const now = Date.now();
     this.pruneExecutions(now);
@@ -202,16 +210,17 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
   }
 
   private async parseEnvelope<T>(response: Response): Promise<T> {
+    if (!response.ok) {
+      throw new PlatformIntegrationError(classifyHttpStatus(response.status));
+    }
     let payload: { code?: number; message?: string; data?: T };
     try {
       payload = (await response.json()) as { code?: number; message?: string; data?: T };
     } catch {
-      throw new Error(`Workbench 返回非 JSON 响应 (HTTP ${response.status})`);
+      throw new WorkbenchError('invalid_response', 'Invalid Workbench response');
     }
-    if (!response.ok || payload.code !== 0 || payload.data === undefined) {
-      throw new Error(
-        payload.message || `Workbench API 请求失败 (HTTP ${response.status}, code=${payload.code})`,
-      );
+    if (payload.code !== 0 || payload.data === undefined) {
+      throw new PlatformIntegrationError('CONTRACT_MISMATCH');
     }
     return payload.data;
   }

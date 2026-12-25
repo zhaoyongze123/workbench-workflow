@@ -49,36 +49,38 @@ describe('AgentSelector', () => {
       <AgentSelector onChange={onChange} value='existing-agent' />
     )
     await expect
-      .element(screen.getByText('Agent 目录能力暂未在 Workbench 平台开放'))
+      .element(
+        screen.getByText(
+          '该平台能力暂未在 Workbench 平台开放，请联系管理员确认排期'
+        )
+      )
       .toBeVisible()
     await expect.element(screen.getByText('existing-agent')).toBeVisible()
     expect(onChange).not.toHaveBeenCalled()
     expect(screen.container.querySelector('input')).toBeNull()
   })
 
-  it('无权限（401/403）时展示无权限提示并保留已有配置', async () => {
+  it('无权限（403）或登录过期（401）时展示业务引导并保留已有配置', async () => {
     vi.mocked(listAgents).mockRejectedValue(new ApiError('无权限', 403))
     const screen = await renderWithQuery(
       <AgentSelector onChange={vi.fn()} value='reviewer-agent' />
     )
     await expect
-      .element(
-        screen.getByText('无权限访问 Agent 目录，请确认 Workbench 登录状态或权限')
-      )
+      .element(screen.getByText('当前账号无权访问该资源，请联系管理员开通权限'))
       .toBeVisible()
     await expect.element(screen.getByText('reviewer-agent')).toBeVisible()
   })
 
-  it('连接失败时展示失败提示并支持点击重试加载', async () => {
+  it('限流/网络异常时展示可重试提示并支持点击重试加载', async () => {
     vi.mocked(listAgents)
-      .mockRejectedValueOnce(new Error('network down'))
+      .mockRejectedValueOnce(new ApiError('too many', 429, [], 'RATE_LIMITED', true, 'retry'))
       .mockResolvedValueOnce([
         { code: 'calc-agent', name: '计算 Agent', role: '定价', description: '' },
       ])
     const screen = await renderWithQuery(
       <AgentSelector onChange={vi.fn()} value='' />
     )
-    await expect.element(screen.getByText('Agent 目录加载失败')).toBeVisible()
+    await expect.element(screen.getByText('请求过于频繁，请稍后再试')).toBeVisible()
     await screen.getByRole('button', { name: '重试' }).click()
     await expect.element(screen.getByText('选择 Agent…')).toBeVisible()
     expect(listAgents).toHaveBeenCalledTimes(2)

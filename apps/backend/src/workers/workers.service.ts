@@ -28,6 +28,7 @@ import {
   type AgentExecutionResult,
   type WorkbenchPort,
 } from '../integrations/workbench/workbench.port.js';
+import { classifyPlatformError } from '../integrations/workbench/platform-error.js';
 
 /**
  * Conductor Worker：
@@ -185,10 +186,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
       });
       this.logger.log(`任务完成 ref=${task.referenceTaskName ?? '-'} taskId=${task.taskId}`);
     } catch (error) {
-      await this.failTask(
-        task,
-        error instanceof Error ? error.message : String(error),
-      );
+      await this.failTaskFromError(task, error);
     }
   }
 
@@ -306,10 +304,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         `Supervisor 任务完成 ref=${task.referenceTaskName ?? '-'} taskId=${task.taskId} steps=${history.length}`,
       );
     } catch (error) {
-      await this.failTask(
-        task,
-        error instanceof Error ? error.message : String(error),
-      );
+      await this.failTaskFromError(task, error);
     }
   }
 
@@ -433,16 +428,37 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
     return Number.isFinite(raw) && raw > 0 ? raw : 300000;
   }
 
-  private async failTask(task: ConductorPendingTask, reason: string): Promise<void> {
+  private async failTaskFromError(
+    task: ConductorPendingTask,
+    error: unknown,
+  ): Promise<void> {
+    const classified = classifyPlatformError(error);
+    if (classified) {
+      await this.failTask(
+        task,
+        `[${classified.code}] ${classified.message}`,
+        classified.retryable ? 'FAILED' : 'FAILED_WITH_TERMINAL_ERROR',
+      );
+      return;
+    }
+    const rawReason = error instanceof Error ? error.message : String(error);
+    await this.failTask(task, rawReason, 'FAILED_WITH_TERMINAL_ERROR');
+  }
+
+  private async failTask(
+    task: ConductorPendingTask,
+    reason: string,
+    status: 'FAILED' | 'FAILED_WITH_TERMINAL_ERROR' = 'FAILED',
+  ): Promise<void> {
     const truncated = reason.slice(0, 1000);
     this.logger.warn(
-      `任务失败 ref=${task.referenceTaskName ?? '-'} taskId=${task.taskId} reason=${truncated}`,
+      `任务失败 ref=${task.referenceTaskName ?? '-'} taskId=${task.taskId} status=${status} reason=${truncated}`,
     );
     try {
       await this.conductor.updateTask({
         workflowInstanceId: task.workflowInstanceId,
         taskId: task.taskId,
-        status: 'FAILED',
+        status,
         reasonForIncompletion: truncated,
         workerId: this.workerId,
       });

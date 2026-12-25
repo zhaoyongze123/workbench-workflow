@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Settings } from 'lucide-react'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
@@ -6,6 +7,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from '@/components/ui/sidebar'
+import { apiRequest } from '@/lib/api-client'
 
 type NavUserProps = {
   user: {
@@ -15,20 +17,45 @@ type NavUserProps = {
   }
 }
 
-/** 本地工作台身份入口：真实用户体系接入前不伪造账号菜单与登录态 */
+interface WorkbenchMeResponse {
+  identity?: {
+    userId: string
+    username: string
+    displayName?: string
+    email?: string
+  }
+}
+
+/** 工作台身份入口：优先读取真实 Workbench SSO 身份，未登录时不伪造账号与登录态 */
 export function NavUser({ user }: NavUserProps) {
+  const meQuery = useQuery({
+    queryKey: ['workbench-me'],
+    queryFn: () => apiRequest<WorkbenchMeResponse>('/api/workbench/me'),
+    retry: false,
+    staleTime: 60_000,
+  })
+
+  const identity = meQuery.data?.identity
+  const displayName = identity
+    ? identity.displayName || identity.username
+    : 'Workbench SSO'
+  const subtitle = identity
+    ? identity.email || `@${identity.username}`
+    : user.email || '未登录状态'
+  const initials = (displayName.slice(0, 2) || 'WW').toUpperCase()
+
   return (
     <SidebarMenu>
       <SidebarMenuItem>
         <SidebarMenuButton size='lg' asChild>
           <Link to='/settings/appearance'>
             <Avatar className='h-8 w-8 rounded-lg'>
-              <AvatarFallback className='rounded-lg'>WW</AvatarFallback>
+              <AvatarFallback className='rounded-lg'>{initials}</AvatarFallback>
             </Avatar>
             <div className='grid flex-1 text-start text-sm leading-tight'>
-              <span className='truncate font-semibold'>{user.name}</span>
+              <span className='truncate font-semibold'>{displayName}</span>
               <span className='text-muted-foreground truncate text-xs'>
-                {user.email}
+                {subtitle}
               </span>
             </div>
             <Settings className='ms-auto size-4' />

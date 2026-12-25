@@ -1,5 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { WorkbenchError } from '@basilos-ai/workbench-sdk';
 import { eq } from 'drizzle-orm';
 import type { AddressInfo } from 'node:net';
 import request from 'supertest';
@@ -1154,6 +1155,87 @@ describe('Conductor 控制流真实端到端回归测试', () => {
           'pricing-calc': 'stub-session-pricing-calc',
           'compliance-reviewer': 'stub-session-compliance-reviewer',
         });
+      } finally {
+        await deleteWorkflowQuietly(app, workflowId);
+      }
+    },
+    35_000,
+  );
+
+  it(
+    '用例 8：外部平台异常可重试自动恢复（network_error -> 重试成功）与不可重试立即终止（403 -> 仅调用 1 次）',
+    async () => {
+      let workflowId: string | null = null;
+      try {
+        const canvas: EditorCanvasDocument = {
+          nodes: [
+            { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 0 } },
+            { id: 'agent_1', kind: 'agent', label: '平台调用', position: { x: 140, y: 0 } },
+            { id: 'end', kind: 'end', label: '结束', position: { x: 280, y: 0 } },
+          ],
+          edges: [
+            { id: 'e1', source: 'start', target: 'agent_1' },
+            { id: 'e2', source: 'agent_1', target: 'end' },
+          ],
+        };
+        const business: WorkbenchBusinessConfig = {
+          nodes: {
+            start: {
+              kind: 'start',
+              inputSchema: [{ name: 'topic', type: 'string', required: true }],
+            },
+            agent_1: {
+              kind: 'agent',
+              agentCode: 'pricing-calc',
+              instruction: '处理 ${workflow.input.topic}',
+              outputSchema: [{ name: 'ok', type: 'boolean', required: true }],
+            },
+            end: {
+              kind: 'end',
+              outputs: [{ name: 'ok', value: '${agent_1.output.ok}' }],
+            },
+          },
+        };
+
+        workflowId = await createAndPublishWorkflow(app, {
+          name: `e2e-retry-policy-${Date.now()}`,
+          canvas,
+          business,
+        });
+
+        // 8a：可重试异常（network_error）第 1 次失败，Conductor 原生自动重试第 2 次成功，且幂等键一致
+        stubWorkbench.reset((_req, callIdx) => {
+          if (callIdx === 0) {
+            throw new WorkbenchError('network_error', 'connect ECONNREFUSED');
+          }
+          return { ok: true };
+        });
+        const retryRunId = await startWorkflowRun(app, workflowId, {
+          topic: 'retry-ok',
+        });
+        const retryRun = await waitForRun(app, retryRunId, (r) =>
+          TERMINAL_STATUSES.has(r.status),
+        );
+        expect(retryRun.status).toBe('COMPLETED');
+        expect(retryRun.output).toEqual({ ok: true });
+        expect(stubWorkbench.calls).toHaveLength(2);
+        expect(stubWorkbench.calls[0].idempotencyKey).toBe(
+          stubWorkbench.calls[1].idempotencyKey,
+        );
+
+        // 8b：不可重试异常（insufficient_scope 403）直接 FAILED_WITH_TERMINAL_ERROR，仅调用 1 次
+        stubWorkbench.reset(() => {
+          throw new WorkbenchError('insufficient_scope', 'missing scope', 403);
+        });
+        const termRunId = await startWorkflowRun(app, workflowId, {
+          topic: 'terminal-403',
+        });
+        const termRun = await waitForRun(app, termRunId, (r) =>
+          TERMINAL_STATUSES.has(r.status),
+        );
+        expect(termRun.status).toBe('FAILED');
+        expect(stubWorkbench.calls).toHaveLength(1);
+        expect(termRun.reasonForIncompletion).toContain('APP_UNAUTHORIZED');
       } finally {
         await deleteWorkflowQuietly(app, workflowId);
       }

@@ -23,7 +23,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
-import { ApiError } from '@/lib/api-client'
+import { presentApiError } from '@/lib/error-presenter'
 import { cn } from '@/lib/utils'
 import { useAgentsQuery } from '@/features/operations/queries'
 
@@ -35,7 +35,7 @@ interface AgentSelectorProps {
 
 /**
  * Workbench Agent 选择器：使用官方 shadcn Combobox（Popover + Command）模式。
- * 当平台 Agent 目录未开放、无权限、连接失败或为空时，展示清晰状态并只读保留已有配置。
+ * 当平台 Agent 目录未开放、无权限、限流、超时或连接失败时，展示业务可读状态并只读保留已有配置。
  */
 export function AgentSelector({
   value,
@@ -50,12 +50,15 @@ export function AgentSelector({
   const selectedAgent = agents.find((agent) => agent.code === value)
   const preservedValue = value.trim()
 
-  const apiError =
-    agentsQuery.error instanceof ApiError ? agentsQuery.error : null
-  const isUnsupported =
-    apiError?.status === 501 || apiError?.code === 'CAPABILITY_UNSUPPORTED'
-  const isUnauthorized = apiError?.status === 401 || apiError?.status === 403
-  const isError = agentsQuery.isError && !isUnsupported && !isUnauthorized
+  const presentedError = agentsQuery.isError
+    ? presentApiError(agentsQuery.error)
+    : null
+  const isUnsupported = presentedError?.code === 'CAPABILITY_UNSUPPORTED'
+  const isAuthIssue =
+    presentedError?.code === 'AUTH_EXPIRED' ||
+    presentedError?.code === 'WORKBENCH_AUTH_REQUIRED' ||
+    presentedError?.code === 'APP_UNAUTHORIZED' ||
+    presentedError?.code === 'USER_FORBIDDEN'
 
   const renderPreservedBadge = () =>
     preservedValue ? (
@@ -95,48 +98,37 @@ export function AgentSelector({
           </Button>
           {renderPreservedBadge()}
         </div>
-      ) : isUnsupported ? (
+      ) : presentedError ? (
         <div className='space-y-1.5'>
           <div
-            className='bg-muted/40 text-muted-foreground flex items-start gap-2 rounded-md border px-3 py-2 text-xs'
-            role='status'
+            className={cn(
+              'flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs',
+              isUnsupported
+                ? 'bg-muted/40 text-muted-foreground'
+                : 'border-destructive/30 bg-destructive/5 text-destructive'
+            )}
+            role={isUnsupported ? 'status' : 'alert'}
           >
-            <AlertCircle className='mt-0.5 size-3.5 shrink-0' />
-            <span>Agent 目录能力暂未在 Workbench 平台开放</span>
-          </div>
-          {renderPreservedBadge()}
-        </div>
-      ) : isUnauthorized ? (
-        <div className='space-y-1.5'>
-          <div
-            className='border-destructive/30 bg-destructive/5 text-destructive flex items-start gap-2 rounded-md border px-3 py-2 text-xs'
-            role='alert'
-          >
-            <ShieldAlert className='mt-0.5 size-3.5 shrink-0' />
-            <span>无权限访问 Agent 目录，请确认 Workbench 登录状态或权限</span>
-          </div>
-          {renderPreservedBadge()}
-        </div>
-      ) : isError ? (
-        <div className='space-y-1.5'>
-          <div
-            className='border-destructive/30 bg-destructive/5 text-destructive flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs'
-            role='alert'
-          >
-            <span className='flex items-center gap-1.5'>
-              <AlertCircle className='size-3.5 shrink-0' />
-              <span>Agent 目录加载失败</span>
+            <span className='flex items-start gap-1.5'>
+              {isAuthIssue ? (
+                <ShieldAlert className='mt-0.5 size-3.5 shrink-0' />
+              ) : (
+                <AlertCircle className='mt-0.5 size-3.5 shrink-0' />
+              )}
+              <span>{presentedError.message}</span>
             </span>
-            <Button
-              className='h-6 px-2 text-xs'
-              onClick={() => void agentsQuery.refetch()}
-              size='sm'
-              type='button'
-              variant='outline'
-            >
-              <RefreshCw className='mr-1 size-3' />
-              重试
-            </Button>
+            {presentedError.retryable && (
+              <Button
+                className='h-6 shrink-0 px-2 text-xs'
+                onClick={() => void agentsQuery.refetch()}
+                size='sm'
+                type='button'
+                variant='outline'
+              >
+                <RefreshCw className='mr-1 size-3' />
+                重试
+              </Button>
+            )}
           </div>
           {renderPreservedBadge()}
         </div>

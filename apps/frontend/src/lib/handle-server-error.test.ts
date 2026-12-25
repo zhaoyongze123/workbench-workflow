@@ -1,5 +1,6 @@
 import { AxiosError } from 'axios'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from './api-client'
 import { handleServerError } from './handle-server-error'
 
 const toastError = vi.hoisted(() => vi.fn())
@@ -86,5 +87,13 @@ describe('handleServerError', () => {
     expect(log).not.toHaveBeenCalled()
 
     log.mockRestore()
+  })
+
+  it('formats standard ApiError platform codes into business-readable messages', () => {
+    handleServerError(new ApiError('raw http://internal.local/x', 429, [], 'RATE_LIMITED', true, 'retry'))
+    expect(toastError).toHaveBeenCalledWith('请求过于频繁，请稍后再试')
+
+    handleServerError(new ApiError('expired', 401, [], 'AUTH_EXPIRED', false, 'relogin'))
+    expect(toastError).toHaveBeenCalledWith('Workbench 登录状态已过期，请重新登录后再试')
   })
 })
