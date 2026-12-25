@@ -2,10 +2,21 @@ import { lazy, Suspense, useMemo, useState } from 'react'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
+  flexRender,
+  getCoreRowModel,
+  getPaginationRowModel,
+  getSortedRowModel,
+  useReactTable,
+  type ColumnDef,
+  type SortingState,
+} from '@tanstack/react-table'
+import {
   ArrowRight,
   Copy,
   Download,
   History,
+  LayoutGrid,
+  List,
   MoreHorizontal,
   Pencil,
   Play,
@@ -19,6 +30,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -58,6 +70,11 @@ import {
   FieldLabel,
 } from '@/components/ui/field'
 import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+} from '@/components/ui/hover-card'
+import {
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
@@ -73,8 +90,20 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import {
+  DataTableColumnHeader,
+  DataTablePagination,
+} from '@/components/data-table'
 import { Main } from '@/components/layout/main'
 import { StatusIndicator } from '@/components/status-indicator'
 import {
@@ -110,8 +139,13 @@ export const Route = createFileRoute('/_authenticated/workflows/')({
 })
 
 type StatusFilter = 'all' | 'published' | 'unpublished' | 'disabled'
+type ViewMode = 'card' | 'table'
+type SortMode = 'updatedAt' | 'name' | 'published'
 
-/** 流程中心：列表检索、节点拓扑预览、直接运行、运行设置与删除管理 */
+const VIEW_STORAGE_KEY = 'workbench-workflow:workflows-view'
+const CARD_PAGE_SIZE = 12
+
+/** 流程中心：双视图切换（卡片/表格）、排序分页、HoverCard 速览与快捷操作 */
 function WorkflowsListPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -120,6 +154,18 @@ function WorkflowsListPage() {
 
   const [keyword, setKeyword] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [sortMode, setSortMode] = useState<SortMode>('updatedAt')
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    try {
+      return localStorage.getItem(VIEW_STORAGE_KEY) === 'table'
+        ? 'table'
+        : 'card'
+    } catch {
+      return 'card'
+    }
+  })
+  const [cardPage, setCardPage] = useState(1)
+  const [sorting, setSorting] = useState<SortingState>([])
 
   const [createOpen, setCreateOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
@@ -146,7 +192,7 @@ function WorkflowsListPage() {
 
   const filteredWorkflows = useMemo(() => {
     const query = keyword.trim().toLowerCase()
-    return workflows.filter((workflow) => {
+    const list = workflows.filter((workflow) => {
       if (query && !workflow.name.toLowerCase().includes(query)) return false
       if (statusFilter === 'published' && workflow.publishedVersion === null) {
         return false
@@ -160,7 +206,206 @@ function WorkflowsListPage() {
       if (statusFilter === 'disabled' && workflow.enabled) return false
       return true
     })
-  }, [keyword, statusFilter, workflows])
+    return [...list].sort((a, b) => {
+      if (sortMode === 'name') {
+        return a.name.localeCompare(b.name, 'zh-CN')
+      }
+      if (sortMode === 'published') {
+        const aPub = a.publishedVersion !== null ? 1 : 0
+        const bPub = b.publishedVersion !== null ? 1 : 0
+        if (aPub !== bPub) return bPub - aPub
+      }
+      return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    })
+  }, [keyword, sortMode, statusFilter, workflows])
+
+  const cardTotalPages = Math.max(
+    1,
+    Math.ceil(filteredWorkflows.length / CARD_PAGE_SIZE)
+  )
+  const safeCardPage = Math.min(cardPage, cardTotalPages)
+  const pagedCardWorkflows = filteredWorkflows.slice(
+    (safeCardPage - 1) * CARD_PAGE_SIZE,
+    safeCardPage * CARD_PAGE_SIZE
+  )
+
+  const columns = useMemo<ColumnDef<api.WorkflowSummary>[]>(
+    () => [
+      {
+        accessorKey: 'name',
+        header: ({ column }) => (
+          <DataTableColumnHeader column={column} title='工作流' />
+        ),
+        cell: ({ row }) => {
+          const wf = row.original
+          const published = wf.publishedVersion !== null
+          return (
+            <HoverCard openDelay={300}>
+              <HoverCardTrigger asChild>
+                <div className='flex min-w-0 items-center gap-2'>
+                  <span className='max-w-64 truncate font-medium hover:underline'>
+                    {wf.name}
+                  </span>
+                  {wf.hasUnpublishedChanges && (
+                    <Badge className='h-4 px-1 text-[10px]' variant='secondary'>
+                      待发布
+                    </Badge>
+                  )}
+                </div>
+              </HoverCardTrigger>
+              <HoverCardContent align='start' className='w-64 space-y-2 text-xs'>
+                <div className='flex items-center justify-between gap-2'>
+                  <span className='font-medium'>{wf.name}</span>
+                  <Badge variant={wf.enabled ? 'default' : 'secondary'}>
+                    {wf.enabled ? '已启用' : '已停用'}
+                  </Badge>
+                </div>
+                <div className='text-muted-foreground tabular-nums'>
+                  版本：
+                  {published
+                    ? api.formatWorkflowVersion(
+                        wf.publishedVersion,
+                        wf.publishedVersionLabel
+                      )
+                    : '草稿未发布'}
+                  {wf.triggerCount ? ` · ${wf.triggerCount} 个触发器` : ''}
+                </div>
+                <div className='text-muted-foreground'>
+                  最近更新：{formatRelativeTime(wf.updatedAt)}
+                </div>
+              </HoverCardContent>
+            </HoverCard>
+          )
+        },
+      },
+      {
+        id: 'version',
+        accessorFn: (row) => row.publishedVersion ?? -1,
+        header: ({ column }) => (
+          <DataTableColumnHeader column={column} title='版本状态' />
+        ),
+        cell: ({ row }) => {
+          const wf = row.original
+          return wf.publishedVersion !== null ? (
+            <span className='font-mono text-xs font-medium text-emerald-700 dark:text-emerald-400'>
+              {api.formatWorkflowVersion(
+                wf.publishedVersion,
+                wf.publishedVersionLabel
+              )}
+            </span>
+          ) : (
+            <span className='text-xs text-muted-foreground'>草稿</span>
+          )
+        },
+      },
+      {
+        accessorKey: 'enabled',
+        header: '启用状态',
+        cell: ({ row }) => (
+          <Badge variant={row.original.enabled ? 'outline' : 'secondary'}>
+            {row.original.enabled ? '已启用' : '已停用'}
+          </Badge>
+        ),
+      },
+      {
+        accessorKey: 'lastRunStatus',
+        header: '最近运行',
+        cell: ({ row }) =>
+          row.original.lastRunStatus ? (
+            <StatusIndicator status={row.original.lastRunStatus} />
+          ) : (
+            <span className='text-xs text-muted-foreground'>尚未运行</span>
+          ),
+      },
+      {
+        id: 'updatedAt',
+        accessorFn: (row) => new Date(row.updatedAt).getTime(),
+        header: ({ column }) => (
+          <DataTableColumnHeader column={column} title='更新时间' />
+        ),
+        cell: ({ row }) => (
+          <span className='text-xs text-muted-foreground tabular-nums'>
+            {formatRelativeTime(row.original.updatedAt)}
+          </span>
+        ),
+      },
+      {
+        id: 'actions',
+        cell: ({ row }) => {
+          const wf = row.original
+          const canRun = wf.publishedVersion !== null && wf.enabled
+          return (
+            <div
+              className='flex items-center justify-end gap-1'
+              onClick={(event) => event.stopPropagation()}
+            >
+              <Button
+                disabled={!canRun}
+                onClick={() => void openQuickRun(wf)}
+                size='sm'
+                variant='outline'
+              >
+                <Play className='size-3.5' />
+                运行
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    aria-label={`${wf.name} 更多操作`}
+                    className='size-8'
+                    size='icon'
+                    variant='ghost'
+                  >
+                    <MoreHorizontal className='size-4' />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align='end'>
+                  <DropdownMenuItem onClick={() => openSettings(wf)}>
+                    <Settings2 className='size-4' />
+                    运行设置
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void handleDuplicate(wf)}>
+                    <Copy className='size-4' />
+                    复制工作流
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void handleExport(wf)}>
+                    <Download className='size-4' />
+                    导出工作流
+                  </DropdownMenuItem>
+                  <DropdownMenuItem asChild>
+                    <Link search={{ workflowId: wf.id }} to='/executions'>
+                      <History className='size-4' />
+                      查看运行记录
+                    </Link>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    className='text-destructive focus:text-destructive'
+                    onClick={() => setDeleteTarget(wf)}
+                  >
+                    <Trash2 className='size-4' />
+                    删除工作流
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          )
+        },
+      },
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  )
+
+  const table = useReactTable({
+    data: filteredWorkflows,
+    columns,
+    state: { sorting },
+    onSortingChange: setSorting,
+    getCoreRowModel: getCoreRowModel(),
+    getSortedRowModel: getSortedRowModel(),
+    getPaginationRowModel: getPaginationRowModel(),
+  })
 
   const counts = useMemo(() => {
     let published = 0
@@ -438,15 +683,49 @@ function WorkflowsListPage() {
               </ToggleGroupItem>
             </ToggleGroup>
             {hasFilter && (
-              <Button
-                className='ml-auto'
-                onClick={clearFilters}
-                size='sm'
-                variant='ghost'
-              >
+              <Button onClick={clearFilters} size='sm' variant='ghost'>
                 清除筛选
               </Button>
             )}
+            <div className='ml-auto flex items-center gap-2'>
+              <Select
+                onValueChange={(value) => setSortMode(value as SortMode)}
+                value={sortMode}
+              >
+                <SelectTrigger className='h-8 w-32 text-xs'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value='updatedAt'>最近更新</SelectItem>
+                    <SelectItem value='name'>名称排序</SelectItem>
+                    <SelectItem value='published'>已发布优先</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              <ToggleGroup
+                onValueChange={(value) => {
+                  if (value === 'card' || value === 'table') {
+                    setViewMode(value)
+                    try {
+                      localStorage.setItem(VIEW_STORAGE_KEY, value)
+                    } catch {
+                      // ignore storage error
+                    }
+                  }
+                }}
+                type='single'
+                value={viewMode}
+                variant='outline'
+              >
+                <ToggleGroupItem aria-label='卡片视图' value='card'>
+                  <LayoutGrid className='size-4' />
+                </ToggleGroupItem>
+                <ToggleGroupItem aria-label='表格视图' value='table'>
+                  <List className='size-4' />
+                </ToggleGroupItem>
+              </ToggleGroup>
+            </div>
           </div>
 
           {filteredWorkflows.length === 0 ? (
@@ -466,9 +745,60 @@ function WorkflowsListPage() {
                 </Button>
               </EmptyContent>
             </Empty>
+          ) : viewMode === 'table' ? (
+            <div className='flex flex-col gap-4'>
+              <div className='overflow-hidden rounded-lg border bg-card'>
+                <Table>
+                  <TableHeader>
+                    {table.getHeaderGroups().map((headerGroup) => (
+                      <TableRow key={headerGroup.id}>
+                        {headerGroup.headers.map((header) => (
+                          <TableHead key={header.id}>
+                            {header.isPlaceholder
+                              ? null
+                              : flexRender(
+                                  header.column.columnDef.header,
+                                  header.getContext()
+                                )}
+                          </TableHead>
+                        ))}
+                      </TableRow>
+                    ))}
+                  </TableHeader>
+                  <TableBody>
+                    {table.getRowModel().rows.map((row) => (
+                      <TableRow
+                        className='cursor-pointer'
+                        key={row.id}
+                        onClick={() =>
+                          void navigate({
+                            to: '/workflows/$workflowId',
+                            params: { workflowId: row.original.id },
+                          })
+                        }
+                      >
+                        {row.getVisibleCells().map((cell) => (
+                          <TableCell key={cell.id}>
+                            {flexRender(
+                              cell.column.columnDef.cell,
+                              cell.getContext()
+                            )}
+                          </TableCell>
+                        ))}
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+              <DataTablePagination
+                table={table}
+                totalCount={filteredWorkflows.length}
+              />
+            </div>
           ) : (
-            <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-3'>
-              {filteredWorkflows.map((workflow) => {
+            <div className='flex flex-col gap-4'>
+              <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-3'>
+                {pagedCardWorkflows.map((workflow) => {
                 const published = workflow.publishedVersion !== null
                 const canRun = published && workflow.enabled
                 const preview = workflow.nodePreview ?? []
@@ -671,6 +1001,37 @@ function WorkflowsListPage() {
                   </Card>
                 )
               })}
+              </div>
+              {cardTotalPages > 1 && (
+                <div className='flex items-center justify-between gap-2'>
+                  <span className='text-xs text-muted-foreground tabular-nums'>
+                    共 {filteredWorkflows.length} 条 · 第 {safeCardPage} /{' '}
+                    {cardTotalPages} 页
+                  </span>
+                  <div className='flex items-center gap-2'>
+                    <Button
+                      disabled={safeCardPage <= 1}
+                      onClick={() => setCardPage((prev) => Math.max(1, prev - 1))}
+                      size='sm'
+                      variant='outline'
+                    >
+                      上一页
+                    </Button>
+                    <Button
+                      disabled={safeCardPage >= cardTotalPages}
+                      onClick={() =>
+                        setCardPage((prev) =>
+                          Math.min(cardTotalPages, prev + 1)
+                        )
+                      }
+                      size='sm'
+                      variant='outline'
+                    >
+                      下一页
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </>

@@ -163,15 +163,15 @@ export function DataTableBulkActions<TData>({
                 size='icon'
                 onClick={handleClearSelection}
                 className='size-6 rounded-full'
-                aria-label='Clear selection'
-                title='Clear selection (Escape)'
+                aria-label='取消选择'
+                title='取消选择 (Esc)'
               >
                 <X />
-                <span className='sr-only'>Clear selection</span>
+                <span className='sr-only'>取消选择</span>
               </Button>
             </TooltipTrigger>
             <TooltipContent>
-              <p>Clear selection (Escape)</p>
+              <p>取消选择 (Esc)</p>
             </TooltipContent>
           </Tooltip>
 
@@ -182,21 +182,18 @@ export function DataTableBulkActions<TData>({
           />
 
           <div
-            className='flex items-center gap-x-1 text-sm'
+            className='flex items-center gap-x-1.5 text-sm whitespace-nowrap'
             id='bulk-actions-description'
           >
+            已选择
             <Badge
               variant='default'
-              className='min-w-8 rounded-lg'
-              aria-label={`${selectedCount} selected`}
+              className='min-w-7 rounded-lg tabular-nums'
+              aria-label={`已选择 ${selectedCount} 项`}
             >
               {selectedCount}
-            </Badge>{' '}
-            <span className='hidden sm:inline'>
-              {entityName}
-              {selectedCount > 1 ? 's' : ''}
-            </span>{' '}
-            selected
+            </Badge>
+            <span className='hidden sm:inline'>项{entityName}</span>
           </div>
 
           <Separator

@@ -53,6 +53,15 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuTrigger,
+} from '@/components/ui/context-menu'
 import { Kbd } from '@/components/ui/kbd'
 import {
   Popover,
@@ -829,12 +838,14 @@ export function WorkflowCanvas() {
     })
 
   return (
-    <div
-      className='relative h-full w-full'
-      onDragOver={handleDragOver}
-      onDrop={handleDrop}
-      ref={wrapperRef}
-    >
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <div
+          className='relative h-full w-full'
+          onDragOver={handleDragOver}
+          onDrop={handleDrop}
+          ref={wrapperRef}
+        >
       <ReactFlow
         deleteKeyCode={null}
         edgeTypes={edgeTypes}
@@ -1206,6 +1217,51 @@ export function WorkflowCanvas() {
           </Command>
         </div>
       )}
-    </div>
+        </div>
+      </ContextMenuTrigger>
+      <ContextMenuContent className='w-52'>
+        <ContextMenuLabel>画布快捷操作</ContextMenuLabel>
+        <ContextMenuItem onClick={() => handleAddNodeAtCenter('agent')}>
+          <Plus className='size-4' />
+          添加智能体节点
+        </ContextMenuItem>
+        <ContextMenuItem onClick={() => handleAddNodeAtCenter('condition')}>
+          <Plus className='size-4' />
+          添加条件分支
+        </ContextMenuItem>
+        <ContextMenuItem onClick={() => handleAddNodeAtCenter('loop')}>
+          <Plus className='size-4' />
+          添加循环节点
+        </ContextMenuItem>
+        <ContextMenuItem onClick={() => handleAddNodeAtCenter('parallel')}>
+          <Plus className='size-4' />
+          添加并行节点
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem onClick={autoLayout}>
+          <LayoutGrid className='size-4' />
+          自动整理布局
+        </ContextMenuItem>
+        <ContextMenuItem
+          onClick={() =>
+            void fitView({ padding: 0.25, duration: 250, maxZoom: 1 })
+          }
+        >
+          <Crosshair className='size-4' />
+          适应画布
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem disabled={!canUndo} onClick={undo}>
+          <Undo2 className='size-4' />
+          撤销
+          <ContextMenuShortcut>⌘Z</ContextMenuShortcut>
+        </ContextMenuItem>
+        <ContextMenuItem disabled={!canRedo} onClick={redo}>
+          <Redo2 className='size-4' />
+          重做
+          <ContextMenuShortcut>⇧⌘Z</ContextMenuShortcut>
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
   )
 }

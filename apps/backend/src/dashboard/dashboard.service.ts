@@ -26,7 +26,21 @@ export interface DashboardSummary {
   humanTasks: { pending: number };
   triggers: { total: number; enabled: number };
   capabilities: { total: number; enabled: number };
-  dailyRuns: Array<{ date: string; count: number }>;
+  dailyRuns: Array<{
+    date: string;
+    count: number;
+    production: number;
+    test: number;
+  }>;
+  recentFailedRuns: Array<{
+    runId: string;
+    workflowId: string;
+    workflowName: string | null;
+    workflowVersion: number;
+    status: string;
+    createdAt: Date;
+    errorMessage: string | null;
+  }>;
   recentRuns: Array<{
     runId: string;
     workflowId: string;
@@ -70,9 +84,9 @@ export class DashboardService {
 
   async getSummary(currentUser?: WorkbenchUserIdentity): Promise<DashboardSummary> {
     const since24h = new Date(Date.now() - 24 * 3600 * 1000);
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setUTCHours(0, 0, 0, 0);
-    sevenDaysAgo.setUTCDate(sevenDaysAgo.getUTCDate() - 6);
+    const thirtyDaysAgo = new Date();
+    thirtyDaysAgo.setUTCHours(0, 0, 0, 0);
+    thirtyDaysAgo.setUTCDate(thirtyDaysAgo.getUTCDate() - 29);
     const ownerFilter = currentUser
       ? eq(workflows.ownerUserId, currentUser.userId)
       : undefined;
@@ -124,13 +138,15 @@ export class DashboardService {
         .select({
           day: sql<string>`to_char(${workflowRuns.createdAt} at time zone 'UTC', 'YYYY-MM-DD')`,
           count: sql<number>`count(*)::int`,
+          production: sql<number>`count(*) filter (where ${workflowRuns.kind} = 'production')::int`,
+          test: sql<number>`count(*) filter (where ${workflowRuns.kind} = 'test')::int`,
         })
         .from(workflowRuns)
         .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
         .where(
           ownerFilter
-            ? and(gte(workflowRuns.createdAt, sevenDaysAgo), ownerFilter)
-            : gte(workflowRuns.createdAt, sevenDaysAgo),
+            ? and(gte(workflowRuns.createdAt, thirtyDaysAgo), ownerFilter)
+            : gte(workflowRuns.createdAt, thirtyDaysAgo),
         )
         .groupBy(
           sql`to_char(${workflowRuns.createdAt} at time zone 'UTC', 'YYYY-MM-DD')`,
@@ -161,15 +177,49 @@ export class DashboardService {
       }
     }
 
-    const countByDate = new Map<string, number>(
-      dailyRows.map((row) => [row.day, Number(row.count ?? 0)]),
+    const statsByDate = new Map(
+      dailyRows.map((row) => [
+        row.day,
+        {
+          count: Number(row.count ?? 0),
+          production: Number(row.production ?? 0),
+          test: Number(row.test ?? 0),
+        },
+      ]),
     );
-    const dailyRuns: Array<{ date: string; count: number }> = [];
-    for (let offset = 6; offset >= 0; offset -= 1) {
-      const day = new Date(sevenDaysAgo.getTime() + offset * 24 * 3600 * 1000);
+    const dailyRuns: Array<{
+      date: string;
+      count: number;
+      production: number;
+      test: number;
+    }> = [];
+    for (let offset = 0; offset < 30; offset += 1) {
+      const day = new Date(thirtyDaysAgo.getTime() + offset * 24 * 3600 * 1000);
       const key = day.toISOString().slice(0, 10);
-      dailyRuns.push({ date: key, count: countByDate.get(key) ?? 0 });
+      const bucket = statsByDate.get(key);
+      dailyRuns.push({
+        date: key,
+        count: bucket?.count ?? 0,
+        production: bucket?.production ?? 0,
+        test: bucket?.test ?? 0,
+      });
     }
+
+    const recentFailedRuns = recentViews
+      .filter((view) => FAILED_RUN_STATUSES.has(view.status))
+      .slice(0, 5)
+      .map((view) => {
+        const failedTask = view.tasks.find((task) => task.reasonForIncompletion);
+        return {
+          runId: view.runId,
+          workflowId: view.workflowId,
+          workflowName: view.workflowName,
+          workflowVersion: view.workflowVersion,
+          status: view.status,
+          createdAt: view.createdAt,
+          errorMessage: failedTask?.reasonForIncompletion ?? null,
+        };
+      });
 
     return {
       workflows: {
@@ -198,6 +248,7 @@ export class DashboardService {
         enabled: Number(capabilityStats?.enabled ?? 0),
       },
       dailyRuns,
+      recentFailedRuns,
       recentRuns: recentViews.slice(0, 8).map((view) => {
         let viewPendingHumans = 0;
         for (const task of view.tasks) {

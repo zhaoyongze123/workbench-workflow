@@ -18,7 +18,21 @@ export interface DashboardSummary {
   humanTasks: { pending: number }
   triggers: { total: number; enabled: number }
   capabilities: { total: number; enabled: number }
-  dailyRuns: Array<{ date: string; count: number }>
+  dailyRuns: Array<{
+    date: string
+    count: number
+    production?: number
+    test?: number
+  }>
+  recentFailedRuns?: Array<{
+    runId: string
+    workflowId: string
+    workflowName: string | null
+    workflowVersion: number
+    status: string
+    createdAt: string
+    errorMessage: string | null
+  }>
   recentRuns: Array<{
     runId: string
     workflowId: string

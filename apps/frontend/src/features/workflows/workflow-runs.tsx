@@ -14,12 +14,14 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  ExternalLink,
   Loader2,
   Play,
   UserCheck,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react'
+import { Link } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -33,6 +35,7 @@ import {
 } from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
 import { AgentSessionInspector } from '@/features/agent-session/agent-session-inspector'
 import { ExecutionStepsView } from '@/features/executions/execution-steps-view'
@@ -405,6 +408,11 @@ export function WorkflowRuns({
   )
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [kindFilter, setKindFilter] = useState<'all' | 'production' | 'test'>(
+    'all'
+  )
+  const [page, setPage] = useState(1)
+  const RUNS_PER_PAGE = 8
   const [humanDialog, setHumanDialog] = useState<{
     runId: string
     taskId: string
@@ -668,18 +676,66 @@ export function WorkflowRuns({
     )
   }
 
+  const filteredExecutions = useMemo(() => {
+    const indexed = executions.map((item, idx) => ({
+      execution: item,
+      runNumber: executions.length - idx,
+    }))
+    if (kindFilter === 'all') return indexed
+    return indexed.filter((item) => item.execution.kind === kindFilter)
+  }, [executions, kindFilter])
+
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredExecutions.length / RUNS_PER_PAGE)
+  )
+  const safePage = Math.min(page, totalPages)
+  const pagedExecutions = filteredExecutions.slice(
+    (safePage - 1) * RUNS_PER_PAGE,
+    safePage * RUNS_PER_PAGE
+  )
+
   return (
     <>
     <div className='space-y-3'>
+      <div className='flex flex-wrap items-center justify-between gap-2'>
+        <ToggleGroup
+          onValueChange={(value) => {
+            if (value === 'all' || value === 'production' || value === 'test') {
+              setKindFilter(value)
+              setPage(1)
+            }
+          }}
+          size='sm'
+          type='single'
+          value={kindFilter}
+          variant='outline'
+        >
+          <ToggleGroupItem value='all'>
+            全部 ({executions.length})
+          </ToggleGroupItem>
+          <ToggleGroupItem value='production'>正式</ToggleGroupItem>
+          <ToggleGroupItem value='test'>测试</ToggleGroupItem>
+        </ToggleGroup>
+        <span className='text-xs text-muted-foreground tabular-nums'>
+          共 {filteredExecutions.length} 条
+        </span>
+      </div>
+
       {error && <p className='text-destructive text-xs'>刷新失败：{error}</p>}
-      {executions.map((execution, index) => {
-        const isExpanded = expandedRuns.has(execution.id)
-        const isSelected = selectedExecutionId === execution.id
-        const duration = formatDuration(execution.durationMs)
-        return (
+      {pagedExecutions.length === 0 ? (
+        <div className='rounded-lg border border-dashed py-8 text-center text-xs text-muted-foreground'>
+          当前筛选下暂无运行记录
+        </div>
+      ) : (
+        pagedExecutions.map(({ execution, runNumber }) => {
+          const isExpanded = expandedRuns.has(execution.id)
+          const isSelected = selectedExecutionId === execution.id
+          const duration = formatDuration(execution.durationMs)
+          return (
           <div
             className={cn(
-              'bg-card overflow-hidden rounded-lg border transition-all',
+              'group/run bg-card overflow-hidden rounded-lg border transition-all',
               isSelected &&
                 'ring-primary ring-2 ring-offset-2 ring-offset-background'
             )}
@@ -708,7 +764,7 @@ export function WorkflowRuns({
               >
                 <div className='mb-1 flex flex-wrap items-center gap-2'>
                   <span className='text-sm font-semibold'>
-                    Run #{executions.length - index}
+                    Run #{runNumber}
                   </span>
                   <Badge variant='outline'>
                     {execution.kind === 'test'
@@ -738,6 +794,16 @@ export function WorkflowRuns({
                   <span>{execution.tasks.length} 个步骤</span>
                 </div>
               </button>
+
+              <Link
+                aria-label='在执行中心查看'
+                className='hover:bg-muted text-muted-foreground hover:text-foreground flex size-6 shrink-0 items-center justify-center rounded opacity-0 transition-opacity group-hover/run:opacity-100'
+                search={{ runId: execution.id }}
+                title='在执行中心查看'
+                to='/executions'
+              >
+                <ExternalLink className='size-3.5' />
+              </Link>
 
               <button
                 className='hover:bg-muted flex shrink-0 items-center justify-center rounded p-1 transition-colors'
@@ -835,8 +901,34 @@ export function WorkflowRuns({
               </div>
             )}
           </div>
-        )
-      })}
+          )
+        })
+      )}
+      {totalPages > 1 && (
+        <div className='flex items-center justify-between gap-2 pt-1'>
+          <span className='text-xs text-muted-foreground tabular-nums'>
+            第 {safePage} / {totalPages} 页
+          </span>
+          <div className='flex items-center gap-1.5'>
+            <Button
+              disabled={safePage <= 1}
+              onClick={() => setPage((prev) => Math.max(1, prev - 1))}
+              size='sm'
+              variant='outline'
+            >
+              上一页
+            </Button>
+            <Button
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((prev) => Math.min(totalPages, prev + 1))}
+              size='sm'
+              variant='outline'
+            >
+              下一页
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
     <Dialog
       onOpenChange={(open) => {

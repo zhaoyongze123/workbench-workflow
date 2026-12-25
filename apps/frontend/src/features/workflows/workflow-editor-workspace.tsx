@@ -5,6 +5,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { JsonValue } from '@workbench-workflow/contracts'
 import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from '@/components/ui/resizable'
+import {
   Sheet,
   SheetContent,
   SheetDescription,
@@ -528,31 +533,44 @@ export function WorkflowEditorWorkspace({
         />
 
         <div className='flex min-h-0 flex-1 overflow-hidden'>
-          <div className='relative min-w-0 flex-1'>
-            <div className='absolute inset-0'>
-              <WorkflowCanvas />
-            </div>
-          </div>
-
           {isDesktopPanel ? (
-            <aside className='flex w-[360px] shrink-0 flex-col border-l bg-background xl:w-[388px]'>
-              {configPanel}
-            </aside>
+            <ResizablePanelGroup orientation='horizontal'>
+              <ResizablePanel defaultSize={70} minSize={45}>
+                <div className='relative h-full w-full'>
+                  <div className='absolute inset-0'>
+                    <WorkflowCanvas />
+                  </div>
+                </div>
+              </ResizablePanel>
+              <ResizableHandle withHandle />
+              <ResizablePanel defaultSize={30} maxSize={55} minSize={22}>
+                <aside className='flex h-full w-full flex-col bg-background'>
+                  {configPanel}
+                </aside>
+              </ResizablePanel>
+            </ResizablePanelGroup>
           ) : (
-            <Sheet onOpenChange={setMobilePanelOpen} open={mobilePanelOpen}>
-              <SheetContent
-                className='w-full gap-0 p-0 sm:max-w-md'
-                side='right'
-              >
-                <SheetHeader className='sr-only'>
-                  <SheetTitle>流程配置</SheetTitle>
-                  <SheetDescription>
-                    查看并编辑节点属性、运行记录与版本
-                  </SheetDescription>
-                </SheetHeader>
-                <div className='min-h-0 flex-1'>{configPanel}</div>
-              </SheetContent>
-            </Sheet>
+            <>
+              <div className='relative min-w-0 flex-1'>
+                <div className='absolute inset-0'>
+                  <WorkflowCanvas />
+                </div>
+              </div>
+              <Sheet onOpenChange={setMobilePanelOpen} open={mobilePanelOpen}>
+                <SheetContent
+                  className='w-full gap-0 p-0 sm:max-w-md'
+                  side='right'
+                >
+                  <SheetHeader className='sr-only'>
+                    <SheetTitle>流程配置</SheetTitle>
+                    <SheetDescription>
+                      查看并编辑节点属性、运行记录与版本
+                    </SheetDescription>
+                  </SheetHeader>
+                  <div className='min-h-0 flex-1'>{configPanel}</div>
+                </SheetContent>
+              </Sheet>
+            </>
           )}
         </div>
       </ReactFlowProvider>

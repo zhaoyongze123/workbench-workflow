@@ -1,10 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
+import {
+  flexRender,
+  getCoreRowModel,
+  getSortedRowModel,
+  useReactTable,
+  type ColumnDef,
+  type SortingState,
+  type VisibilityState,
+} from '@tanstack/react-table'
+import { Cross2Icon, PlusCircledIcon } from '@radix-ui/react-icons'
 import type { SchemaField } from '@workbench-workflow/contracts'
-import { ChevronDown, Play, RefreshCw, UserCheck } from 'lucide-react'
+import {
+  CheckIcon,
+  ChevronDown,
+  Copy,
+  Eye,
+  MoreHorizontal,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Square,
+  UserCheck,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -13,11 +35,21 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandSeparator,
+} from '@/components/ui/command'
 import {
   Dialog,
   DialogContent,
@@ -27,6 +59,13 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import {
   Empty,
   EmptyContent,
   EmptyDescription,
@@ -34,15 +73,13 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty'
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
+import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
@@ -54,6 +91,17 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
+import {
+  DataTableBulkActions,
+  DataTableColumnHeader,
+  DataTablePagination,
+  DataTableViewOptions,
+} from '@/components/data-table'
 import { Main } from '@/components/layout/main'
 import { RichResultView } from '@/components/rich-result-view'
 import { StatusIndicator } from '@/components/status-indicator'
@@ -79,6 +127,7 @@ import {
 import { getStartSchema } from '@/features/operations/start-input-form'
 import { useRunStream } from '@/features/operations/use-run-stream'
 import * as workflowsApi from '@/features/workflows/api/workflows-api'
+import { cn } from '@/lib/utils'
 import {
   ExecutionDetailSheet,
   type ExecutionDetailTab,
@@ -90,6 +139,8 @@ export interface ExecutionsSearch {
   kind?: string
   source?: string
   runId?: string
+  page?: number
+  pageSize?: number
 }
 
 type DetailTab = ExecutionDetailTab
@@ -99,7 +150,24 @@ interface ExecutionsPageProps {
   onSearchChange: (next: ExecutionsSearch) => void
 }
 
-const PAGE_SIZE = 10
+const DEFAULT_PAGE_SIZE = 10
+
+const STATUS_OPTIONS = [
+  { value: 'RUNNING', label: '运行中' },
+  { value: 'PAUSED', label: '已暂停' },
+  { value: 'COMPLETED', label: '已完成' },
+  { value: 'FAILED', label: '失败' },
+  { value: 'TERMINATED', label: '已终止' },
+]
+
+const SOURCE_OPTIONS = [
+  { value: 'manual', label: '手动运行' },
+  { value: 'trigger', label: '触发器' },
+  { value: 'webhook', label: 'Webhook' },
+  { value: 'schedule', label: '定时调度' },
+  { value: 'rerun', label: '重新执行' },
+  { value: 'capability', label: '能力调用' },
+]
 
 function isPendingHumanTask(task: workflowsApi.RunTaskView): boolean {
   return (
@@ -109,17 +177,105 @@ function isPendingHumanTask(task: workflowsApi.RunTaskView): boolean {
   )
 }
 
-/** 执行中心：TanStack Query 驱动的运行筛选、分页、实时只读拓扑视图与人工任务处理 */
+function SingleFacetFilter({
+  title,
+  value,
+  options,
+  onChange,
+}: {
+  title: string
+  value?: string
+  options: Array<{ value: string; label: string }>
+  onChange: (next?: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const selected = options.find((item) => item.value === value)
+  return (
+    <Popover onOpenChange={setOpen} open={open}>
+      <PopoverTrigger asChild>
+        <Button className='h-8 border-dashed' size='sm' variant='outline'>
+          <PlusCircledIcon className='size-4' />
+          {title}
+          {selected && (
+            <>
+              <Separator className='mx-1.5 h-4' orientation='vertical' />
+              <Badge className='rounded-sm px-1.5 font-normal' variant='secondary'>
+                {selected.label}
+              </Badge>
+            </>
+          )}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align='start' className='w-52 p-0'>
+        <Command>
+          <CommandInput placeholder={title} />
+          <CommandList>
+            <CommandEmpty>无匹配项</CommandEmpty>
+            <CommandGroup>
+              {options.map((option) => {
+                const active = option.value === value
+                return (
+                  <CommandItem
+                    key={option.value}
+                    onSelect={() => {
+                      onChange(active ? undefined : option.value)
+                      setOpen(false)
+                    }}
+                  >
+                    <div
+                      className={cn(
+                        'flex size-4 items-center justify-center rounded-sm border border-primary',
+                        active
+                          ? 'bg-primary text-primary-foreground'
+                          : 'opacity-50 [&_svg]:invisible'
+                      )}
+                    >
+                      <CheckIcon className='size-3.5 text-background' />
+                    </div>
+                    <span className='truncate'>{option.label}</span>
+                  </CommandItem>
+                )
+              })}
+            </CommandGroup>
+            {value && (
+              <>
+                <CommandSeparator />
+                <CommandGroup>
+                  <CommandItem
+                    className='justify-center text-center'
+                    onSelect={() => {
+                      onChange(undefined)
+                      setOpen(false)
+                    }}
+                  >
+                    清除筛选
+                  </CommandItem>
+                </CommandGroup>
+              </>
+            )}
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/** 执行中心：shadcn DataTable 控制台 + 分面筛选 + 批量操作 + 完整分页 + 实时详情抽屉 */
 export function ExecutionsPage({
   search,
   onSearchChange,
 }: ExecutionsPageProps) {
   const queryClient = useQueryClient()
-  const filterKey = `${search.status ?? ''}|${search.workflowId ?? ''}|${search.kind ?? ''}|${search.source ?? ''}`
-  const [pagination, setPagination] = useState({ key: filterKey, offset: 0 })
-  const offset = pagination.key === filterKey ? pagination.offset : 0
-  const setOffset = (nextOffset: number) =>
-    setPagination({ key: filterKey, offset: nextOffset })
+  const pageSize = search.pageSize ?? DEFAULT_PAGE_SIZE
+  const currentPage = Math.max(1, search.page ?? 1)
+  const offset = (currentPage - 1) * pageSize
+
+  const [keyword, setKeyword] = useState('')
+  const [sorting, setSorting] = useState<SortingState>([])
+  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
+  const [rowSelection, setRowSelection] = useState<Record<string, boolean>>({})
+  const [bulkCancelOpen, setBulkCancelOpen] = useState(false)
+  const [bulkActing, setBulkActing] = useState(false)
 
   const [detailTab, setDetailTab] = useState<DetailTab>('overview')
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null)
@@ -145,15 +301,27 @@ export function ExecutionsPage({
       workflowId: search.workflowId,
       kind: search.kind,
       source: search.source,
-      limit: PAGE_SIZE,
+      limit: pageSize,
       offset,
     }),
-    [search.status, search.workflowId, search.kind, search.source, offset]
+    [search.status, search.workflowId, search.kind, search.source, pageSize, offset]
   )
 
   const runsQuery = useGlobalRunsQuery(filters)
   const items = runsQuery.data?.items ?? []
   const total = runsQuery.data?.total ?? 0
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+
+  const visibleItems = useMemo(() => {
+    const q = keyword.trim().toLowerCase()
+    if (!q) return items
+    return items.filter(
+      (run) =>
+        (run.workflowName ?? '').toLowerCase().includes(q) ||
+        run.workflowId.toLowerCase().includes(q) ||
+        run.runId.toLowerCase().includes(q)
+    )
+  }, [items, keyword])
 
   const activeRunId = search.runId ?? null
   const detailOpen = Boolean(activeRunId)
@@ -178,13 +346,14 @@ export function ExecutionsPage({
   const workflowDetail = workflowDetailQuery.data ?? null
 
   const updateFilter = (patch: Partial<ExecutionsSearch>) => {
-    setOffset(0)
-    onSearchChange({ ...search, ...patch })
+    setRowSelection({})
+    onSearchChange({ ...search, ...patch, page: 1 })
   }
 
   const clearFilters = () => {
-    setOffset(0)
-    onSearchChange({})
+    setKeyword('')
+    setRowSelection({})
+    onSearchChange({ pageSize: search.pageSize })
   }
 
   const openDetail = (runId: string, tab: DetailTab = 'overview') => {
@@ -196,13 +365,15 @@ export function ExecutionsPage({
   }
 
   const handleAction = async (
-    action: 'cancel' | 'pause' | 'resume' | 'retry' | 'rerun'
+    action: 'cancel' | 'pause' | 'resume' | 'retry' | 'rerun',
+    targetRunId?: string
   ) => {
-    if (!detail) return
+    const runId = targetRunId ?? detail?.runId
+    if (!runId) return
     setActing(action)
     try {
       if (action === 'rerun') {
-        const result = await opsApi.rerunRun(detail.runId)
+        const result = await opsApi.rerunRun(runId)
         await invalidateRunData(queryClient, result.runId)
         toast.success('已启动新的运行', {
           action: {
@@ -211,8 +382,8 @@ export function ExecutionsPage({
           },
         })
       } else {
-        await opsApi.controlRun(detail.runId, action)
-        await invalidateRunData(queryClient, detail.runId)
+        await opsApi.controlRun(runId, action)
+        await invalidateRunData(queryClient, runId)
         toast.success(
           action === 'cancel'
             ? '已请求取消运行'
@@ -286,12 +457,288 @@ export function ExecutionsPage({
     }
   }
 
-  const hasFilters = Boolean(
-    search.status || search.workflowId || search.kind || search.source
+  const columns = useMemo<ColumnDef<workflowsApi.RunView>[]>(
+    () => [
+      {
+        id: 'select',
+        header: ({ table }) => (
+          <Checkbox
+            aria-label='全选当前页'
+            checked={
+              table.getIsAllPageRowsSelected() ||
+              (table.getIsSomePageRowsSelected() && 'indeterminate')
+            }
+            onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
+          />
+        ),
+        cell: ({ row }) => (
+          <Checkbox
+            aria-label={`选择运行 ${row.original.runId}`}
+            checked={row.getIsSelected()}
+            onCheckedChange={(value) => row.toggleSelected(!!value)}
+            onClick={(event) => event.stopPropagation()}
+          />
+        ),
+        enableSorting: false,
+        enableHiding: false,
+      },
+      {
+        accessorKey: 'workflowName',
+        meta: { label: '工作流' },
+        header: ({ column }) => (
+          <DataTableColumnHeader column={column} title='工作流' />
+        ),
+        cell: ({ row }) => {
+          const run = row.original
+          return (
+            <div className='flex min-w-0 flex-col gap-0.5'>
+              <div className='flex items-center gap-2'>
+                <span className='max-w-60 truncate font-medium'>
+                  {run.workflowName ?? run.workflowId}
+                </span>
+                <Badge className='h-4 px-1 text-[10px] tabular-nums' variant='outline'>
+                  v{run.workflowVersion}
+                </Badge>
+              </div>
+              <span className='font-mono text-xs text-muted-foreground'>
+                {run.runId.slice(0, 12)}
+              </span>
+            </div>
+          )
+        },
+      },
+      {
+        accessorKey: 'status',
+        meta: { label: '状态' },
+        header: ({ column }) => (
+          <DataTableColumnHeader column={column} title='状态' />
+        ),
+        cell: ({ row }) => {
+          const run = row.original
+          const pendingHumans = run.tasks.filter((task) =>
+            isPendingHumanTask(task)
+          ).length
+          return (
+            <div className='flex flex-col items-start gap-1'>
+              <StatusIndicator status={run.status} />
+              {pendingHumans > 0 && (
+                <button
+                  className='inline-flex items-center gap-1 text-xs font-medium text-amber-600 hover:underline dark:text-amber-400'
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    openDetail(run.runId, 'tasks')
+                  }}
+                  type='button'
+                >
+                  <UserCheck className='size-3' />
+                  {pendingHumans} 项待处理
+                </button>
+              )}
+            </div>
+          )
+        },
+      },
+      {
+        accessorKey: 'source',
+        meta: { label: '类型与来源' },
+        header: '类型与来源',
+        cell: ({ row }) => {
+          const run = row.original
+          return (
+            <div className='flex items-center gap-1.5 text-xs'>
+              <Badge variant={run.kind === 'test' ? 'secondary' : 'outline'}>
+                {run.kind === 'test' ? '草稿测试' : '正式运行'}
+              </Badge>
+              <span className='text-muted-foreground'>
+                {sourceLabel(run.source)}
+              </span>
+            </div>
+          )
+        },
+      },
+      {
+        id: 'createdAt',
+        accessorFn: (row) => new Date(row.createdAt).getTime(),
+        meta: { label: '开始时间' },
+        header: ({ column }) => (
+          <DataTableColumnHeader column={column} title='开始时间' />
+        ),
+        cell: ({ row }) => (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className='text-xs text-muted-foreground tabular-nums'>
+                {formatRelativeTime(row.original.createdAt)}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>
+              {formatDateTime(row.original.createdAt)}
+            </TooltipContent>
+          </Tooltip>
+        ),
+      },
+      {
+        id: 'duration',
+        accessorFn: (row) => durationBetween(row.startTime, row.endTime) ?? -1,
+        meta: { label: '耗时 / 步骤' },
+        header: ({ column }) => (
+          <DataTableColumnHeader column={column} title='耗时 / 步骤' />
+        ),
+        cell: ({ row }) => {
+          const run = row.original
+          const duration = durationBetween(run.startTime, run.endTime)
+          return (
+            <span className='text-xs text-muted-foreground tabular-nums'>
+              {duration !== null ? formatDuration(duration) : '—'} ·{' '}
+              {run.tasks.length} 步
+            </span>
+          )
+        },
+      },
+      {
+        id: 'actions',
+        enableHiding: false,
+        cell: ({ row }) => {
+          const run = row.original
+          const active = isActiveRunStatus(run.status)
+          return (
+            <div
+              className='flex justify-end'
+              onClick={(event) => event.stopPropagation()}
+            >
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    aria-label='运行操作'
+                    className='size-8 p-0'
+                    size='icon'
+                    variant='ghost'
+                  >
+                    <MoreHorizontal className='size-4' />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align='end'>
+                  <DropdownMenuItem onClick={() => openDetail(run.runId)}>
+                    <Eye className='size-4' />
+                    查看详情
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => void handleAction('rerun', run.runId)}
+                  >
+                    <RotateCcw className='size-4' />
+                    重新执行
+                  </DropdownMenuItem>
+                  {active && (
+                    <DropdownMenuItem
+                      className='text-destructive focus:text-destructive'
+                      onClick={() => void handleAction('cancel', run.runId)}
+                    >
+                      <Square className='size-4' />
+                      取消运行
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onClick={() => {
+                      void navigator.clipboard.writeText(run.runId)
+                      toast.success('已复制 Run ID')
+                    }}
+                  >
+                    <Copy className='size-4' />
+                    复制 Run ID
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          )
+        },
+      },
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
   )
-  const advancedFilterCount = (search.kind ? 1 : 0) + (search.source ? 1 : 0)
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
-  const currentPage = Math.floor(offset / PAGE_SIZE) + 1
+
+  const table = useReactTable({
+    data: visibleItems,
+    columns,
+    getRowId: (row) => row.runId,
+    state: {
+      sorting,
+      columnVisibility,
+      rowSelection,
+      pagination: {
+        pageIndex: currentPage - 1,
+        pageSize,
+      },
+    },
+    manualPagination: true,
+    pageCount: totalPages,
+    onSortingChange: setSorting,
+    onColumnVisibilityChange: setColumnVisibility,
+    onRowSelectionChange: setRowSelection,
+    onPaginationChange: (updater) => {
+      const next =
+        typeof updater === 'function'
+          ? updater({ pageIndex: currentPage - 1, pageSize })
+          : updater
+      setRowSelection({})
+      onSearchChange({
+        ...search,
+        page: next.pageIndex + 1,
+        pageSize: next.pageSize,
+      })
+    },
+    getCoreRowModel: getCoreRowModel(),
+    getSortedRowModel: getSortedRowModel(),
+  })
+
+  const selectedRuns = table
+    .getFilteredSelectedRowModel()
+    .rows.map((row) => row.original)
+  const selectedActiveRuns = selectedRuns.filter((run) =>
+    isActiveRunStatus(run.status)
+  )
+
+  const handleBulkRerun = async () => {
+    if (selectedRuns.length === 0) return
+    setBulkActing(true)
+    try {
+      await Promise.all(selectedRuns.map((run) => opsApi.rerunRun(run.runId)))
+      await invalidateRunData(queryClient)
+      table.resetRowSelection()
+      toast.success(`已重新发起 ${selectedRuns.length} 条运行`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '批量重跑失败')
+    } finally {
+      setBulkActing(false)
+    }
+  }
+
+  const handleBulkCancel = async () => {
+    if (selectedActiveRuns.length === 0) return
+    setBulkActing(true)
+    try {
+      await Promise.all(
+        selectedActiveRuns.map((run) => opsApi.controlRun(run.runId, 'cancel'))
+      )
+      await invalidateRunData(queryClient)
+      table.resetRowSelection()
+      toast.success(`已请求取消 ${selectedActiveRuns.length} 条运行`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '批量取消失败')
+    } finally {
+      setBulkActing(false)
+      setBulkCancelOpen(false)
+    }
+  }
+
+  const hasFilters = Boolean(
+    keyword.trim() ||
+      search.status ||
+      search.workflowId ||
+      search.kind ||
+      search.source
+  )
+
   const startSchema = getStartSchema(workflowDetail?.business)
   const inputLabels = Object.fromEntries(
     startSchema.map((field) => [
@@ -343,63 +790,34 @@ export function ExecutionsPage({
         </Button>
       </div>
 
-      <Collapsible className='mb-5'>
-        <div className='flex flex-wrap items-end gap-3'>
-          <Field className='w-full sm:w-56'>
-            <FieldLabel htmlFor='run-filter-workflow'>工作流</FieldLabel>
-            <Select
-              onValueChange={(value) =>
-                updateFilter({
-                  workflowId: value === 'all' ? undefined : value,
-                })
-              }
-              value={search.workflowId ?? 'all'}
-            >
-              <SelectTrigger className='w-full' id='run-filter-workflow'>
-                <SelectValue placeholder='全部工作流' />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectItem value='all'>全部工作流</SelectItem>
-                  {workflows.map((workflow) => (
-                    <SelectItem key={workflow.id} value={workflow.id}>
-                      {workflow.name}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </Field>
-          <Field className='w-full sm:w-40'>
-            <FieldLabel htmlFor='run-filter-status'>状态</FieldLabel>
-            <Select
-              onValueChange={(value) =>
-                updateFilter({ status: value === 'all' ? undefined : value })
-              }
-              value={search.status ?? 'all'}
-            >
-              <SelectTrigger className='w-full' id='run-filter-status'>
-                <SelectValue placeholder='全部状态' />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectItem value='all'>全部状态</SelectItem>
-                  <SelectItem value='RUNNING'>运行中</SelectItem>
-                  <SelectItem value='PAUSED'>已暂停</SelectItem>
-                  <SelectItem value='COMPLETED'>已完成</SelectItem>
-                  <SelectItem value='FAILED'>失败</SelectItem>
-                  <SelectItem value='TERMINATED'>已终止</SelectItem>
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </Field>
-          <CollapsibleTrigger asChild>
-            <Button size='sm' variant='outline'>
-              <ChevronDown data-icon='inline-start' />
-              更多筛选
-              {advancedFilterCount > 0 ? ` (${advancedFilterCount})` : ''}
-            </Button>
-          </CollapsibleTrigger>
+      {/* 单行高密度 DataTable Toolbar */}
+      <div className='mb-4 flex flex-wrap items-center justify-between gap-2'>
+        <div className='flex flex-1 flex-wrap items-center gap-2'>
+          <Input
+            aria-label='搜索运行记录'
+            className='h-8 w-full sm:w-56'
+            onChange={(event) => setKeyword(event.target.value)}
+            placeholder='搜索工作流或 Run ID...'
+            value={keyword}
+          />
+          <SingleFacetFilter
+            onChange={(status) => updateFilter({ status })}
+            options={STATUS_OPTIONS}
+            title='状态'
+            value={search.status}
+          />
+          <SingleFacetFilter
+            onChange={(workflowId) => updateFilter({ workflowId })}
+            options={workflows.map((wf) => ({ value: wf.id, label: wf.name }))}
+            title='工作流'
+            value={search.workflowId}
+          />
+          <SingleFacetFilter
+            onChange={(source) => updateFilter({ source })}
+            options={SOURCE_OPTIONS}
+            title='来源'
+            value={search.source}
+          />
           <label
             className='flex h-8 cursor-pointer items-center gap-2 rounded-md border px-2.5 text-xs'
             htmlFor='run-hide-test'
@@ -415,64 +833,18 @@ export function ExecutionsPage({
           </label>
           {hasFilters && (
             <Button
-              className='ml-auto'
+              className='h-8 px-2.5'
               onClick={clearFilters}
               size='sm'
               variant='ghost'
             >
-              清除筛选
+              重置
+              <Cross2Icon className='ms-1.5 size-3.5' />
             </Button>
           )}
         </div>
-        <CollapsibleContent>
-          <FieldGroup className='mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
-            <Field>
-              <FieldLabel htmlFor='run-filter-kind'>运行类型</FieldLabel>
-              <Select
-                onValueChange={(value) =>
-                  updateFilter({ kind: value === 'all' ? undefined : value })
-                }
-                value={search.kind ?? 'all'}
-              >
-                <SelectTrigger className='w-full' id='run-filter-kind'>
-                  <SelectValue placeholder='全部类型' />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value='all'>全部类型</SelectItem>
-                    <SelectItem value='production'>正式运行</SelectItem>
-                    <SelectItem value='test'>草稿测试</SelectItem>
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor='run-filter-source'>触发来源</FieldLabel>
-              <Select
-                onValueChange={(value) =>
-                  updateFilter({ source: value === 'all' ? undefined : value })
-                }
-                value={search.source ?? 'all'}
-              >
-                <SelectTrigger className='w-full' id='run-filter-source'>
-                  <SelectValue placeholder='全部来源' />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value='all'>全部来源</SelectItem>
-                    <SelectItem value='manual'>手动运行</SelectItem>
-                    <SelectItem value='trigger'>触发器</SelectItem>
-                    <SelectItem value='webhook'>Webhook</SelectItem>
-                    <SelectItem value='schedule'>定时调度</SelectItem>
-                    <SelectItem value='rerun'>重新执行</SelectItem>
-                    <SelectItem value='capability'>能力调用</SelectItem>
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </Field>
-          </FieldGroup>
-        </CollapsibleContent>
-      </Collapsible>
+        <DataTableViewOptions table={table} />
+      </div>
 
       {runsQuery.isError && (
         <Alert className='mb-4' variant='destructive'>
@@ -496,11 +868,11 @@ export function ExecutionsPage({
 
       {runsQuery.isLoading && items.length === 0 ? (
         <div className='flex flex-col gap-3'>
-          <Skeleton className='h-16 w-full rounded-xl' />
-          <Skeleton className='h-16 w-full rounded-xl' />
-          <Skeleton className='h-16 w-full rounded-xl' />
+          <Skeleton className='h-14 w-full rounded-xl' />
+          <Skeleton className='h-14 w-full rounded-xl' />
+          <Skeleton className='h-14 w-full rounded-xl' />
         </div>
-      ) : items.length === 0 ? (
+      ) : visibleItems.length === 0 ? (
         <Empty className='rounded-xl border bg-card'>
           <EmptyHeader>
             <EmptyMedia variant='icon'>
@@ -511,14 +883,14 @@ export function ExecutionsPage({
             </EmptyTitle>
             <EmptyDescription>
               {hasFilters
-                ? '可以调整筛选条件，或清除筛选查看全部运行。'
+                ? '可以调整筛选条件，或重置筛选查看全部运行。'
                 : '在流程中心发布并运行工作流，或在开始节点配置触发器，运行记录会自动显示在这里。'}
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent className='flex flex-wrap justify-center gap-2'>
             {hasFilters ? (
               <Button onClick={clearFilters} size='sm' variant='outline'>
-                清除筛选
+                重置筛选
               </Button>
             ) : (
               <Button size='sm' asChild>
@@ -528,98 +900,50 @@ export function ExecutionsPage({
           </EmptyContent>
         </Empty>
       ) : (
-        <>
-          <Card className='hidden md:block'>
-            <CardHeader className='pb-3'>
-              <CardTitle className='text-base'>运行列表</CardTitle>
-              <CardDescription className='text-xs tabular-nums'>
-                共 {total} 条记录，当前展示第 {offset + 1} -{' '}
-                {Math.min(offset + PAGE_SIZE, total)} 条
-              </CardDescription>
-            </CardHeader>
-            <CardContent className='pt-0'>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>工作流</TableHead>
-                    <TableHead>状态</TableHead>
-                    <TableHead>类型与来源</TableHead>
-                    <TableHead>开始时间</TableHead>
-                    <TableHead>耗时 / 步骤</TableHead>
-                    <TableHead className='text-right'>操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((run) => {
-                    const duration = durationBetween(run.startTime, run.endTime)
-                    const pendingHumans = run.tasks.filter((task) =>
-                      isPendingHumanTask(task)
-                    ).length
-                    return (
-                      <TableRow data-testid='run-row' key={run.runId}>
-                        <TableCell>
-                          <div className='flex flex-col gap-0.5'>
-                            <span className='font-medium'>
-                              {run.workflowName ?? run.workflowId}
-                            </span>
-                            <span className='text-xs text-muted-foreground tabular-nums'>
-                              v{run.workflowVersion}
-                            </span>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <div className='flex flex-wrap items-center gap-2'>
-                            <StatusIndicator status={run.status} />
-                            {pendingHumans > 0 && (
-                              <Button
-                                onClick={() => openDetail(run.runId, 'tasks')}
-                                size='sm'
-                                variant='outline'
-                              >
-                                <UserCheck data-icon='inline-start' />
-                                待人工处理 ({pendingHumans})
-                              </Button>
+        <div className='flex flex-col gap-4'>
+          <div className='hidden overflow-hidden rounded-lg border bg-card md:block'>
+            <Table>
+              <TableHeader>
+                {table.getHeaderGroups().map((headerGroup) => (
+                  <TableRow key={headerGroup.id}>
+                    {headerGroup.headers.map((header) => (
+                      <TableHead key={header.id}>
+                        {header.isPlaceholder
+                          ? null
+                          : flexRender(
+                              header.column.columnDef.header,
+                              header.getContext()
                             )}
-                          </div>
-                        </TableCell>
-                        <TableCell className='text-xs text-muted-foreground'>
-                          <span>
-                            {run.kind === 'test' ? '草稿测试' : '正式运行'}
-                          </span>
-                          <span className='mx-1.5'>·</span>
-                          <span>{sourceLabel(run.source)}</span>
-                        </TableCell>
-                        <TableCell className='text-xs tabular-nums'>
-                          <div>{formatDateTime(run.createdAt)}</div>
-                          <div className='text-muted-foreground'>
-                            {formatRelativeTime(run.createdAt)}
-                          </div>
-                        </TableCell>
-                        <TableCell className='text-xs tabular-nums'>
-                          <div>{formatDuration(duration)}</div>
-                          <div className='text-muted-foreground'>
-                            {run.tasks.length} 步
-                          </div>
-                        </TableCell>
-                        <TableCell className='text-right'>
-                          <Button
-                            onClick={() => openDetail(run.runId)}
-                            size='sm'
-                            variant='outline'
-                          >
-                            查看详情
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    )
-                  })}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
+                      </TableHead>
+                    ))}
+                  </TableRow>
+                ))}
+              </TableHeader>
+              <TableBody>
+                {table.getRowModel().rows.map((row) => (
+                  <TableRow
+                    className='cursor-pointer'
+                    data-state={row.getIsSelected() && 'selected'}
+                    data-testid='run-row'
+                    key={row.id}
+                    onClick={() => openDetail(row.original.runId)}
+                  >
+                    {row.getVisibleCells().map((cell) => (
+                      <TableCell key={cell.id}>
+                        {flexRender(
+                          cell.column.columnDef.cell,
+                          cell.getContext()
+                        )}
+                      </TableCell>
+                    ))}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
 
           <div className='flex flex-col gap-3 md:hidden'>
-            {items.map((run) => {
+            {visibleItems.map((run) => {
               const duration = durationBetween(run.startTime, run.endTime)
               const pendingHumans = run.tasks.filter((task) =>
                 isPendingHumanTask(task)
@@ -671,33 +995,32 @@ export function ExecutionsPage({
             })}
           </div>
 
-          {total > PAGE_SIZE && (
-            <div className='mt-4 flex items-center justify-between gap-2'>
-              <span className='text-xs text-muted-foreground tabular-nums'>
-                第 {currentPage} / {totalPages} 页 · 共 {total} 条
-              </span>
-              <div className='flex items-center gap-2'>
-                <Button
-                  disabled={offset === 0 || runsQuery.isFetching}
-                  onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-                  size='sm'
-                  variant='outline'
-                >
-                  上一页
-                </Button>
-                <Button
-                  disabled={offset + PAGE_SIZE >= total || runsQuery.isFetching}
-                  onClick={() => setOffset(offset + PAGE_SIZE)}
-                  size='sm'
-                  variant='outline'
-                >
-                  下一页
-                </Button>
-              </div>
-            </div>
-          )}
-        </>
+          <DataTablePagination table={table} totalCount={total} />
+        </div>
       )}
+
+      <DataTableBulkActions entityName='运行' table={table}>
+        <Button
+          disabled={bulkActing}
+          onClick={() => void handleBulkRerun()}
+          size='sm'
+          variant='outline'
+        >
+          <RotateCcw className='size-3.5' />
+          重新执行
+        </Button>
+        {selectedActiveRuns.length > 0 && (
+          <Button
+            disabled={bulkActing}
+            onClick={() => setBulkCancelOpen(true)}
+            size='sm'
+            variant='destructive'
+          >
+            <Square className='size-3.5' />
+            取消运行 ({selectedActiveRuns.length})
+          </Button>
+        )}
+      </DataTableBulkActions>
 
       <ExecutionDetailSheet
         acting={acting}
@@ -737,6 +1060,15 @@ export function ExecutionsPage({
         onOpenChange={setCancelOpen}
         open={cancelOpen}
         title='确认取消这次运行？'
+      />
+
+      <ConfirmDialog
+        confirmLabel='批量取消'
+        description={`将取消选中的 ${selectedActiveRuns.length} 条进行中运行，已结束的记录不会受影响。`}
+        onConfirm={handleBulkCancel}
+        onOpenChange={setBulkCancelOpen}
+        open={bulkCancelOpen}
+        title='确认批量取消运行？'
       />
 
       <Dialog

@@ -4,6 +4,17 @@ import {
   type ExecutionsSearch,
 } from '@/features/executions'
 
+function parsePositiveInt(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 1) {
+    return Math.floor(value)
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value)) {
+    const parsed = Number(value)
+    return parsed >= 1 ? parsed : undefined
+  }
+  return undefined
+}
+
 export const Route = createFileRoute('/_authenticated/executions')({
   validateSearch: (search: Record<string, unknown>): ExecutionsSearch => ({
     status: typeof search.status === 'string' ? search.status : undefined,
@@ -12,6 +23,8 @@ export const Route = createFileRoute('/_authenticated/executions')({
     kind: typeof search.kind === 'string' ? search.kind : undefined,
     source: typeof search.source === 'string' ? search.source : undefined,
     runId: typeof search.runId === 'string' ? search.runId : undefined,
+    page: parsePositiveInt(search.page),
+    pageSize: parsePositiveInt(search.pageSize),
   }),
   component: ExecutionsRoute,
 })
