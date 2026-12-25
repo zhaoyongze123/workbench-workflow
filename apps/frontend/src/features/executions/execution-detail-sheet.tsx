@@ -1,6 +1,7 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
+  Check,
   ChevronDown,
   Copy,
   ExternalLink,
@@ -106,38 +107,56 @@ export function ExecutionDetailSheet({
   inputLabels,
   outputLabels,
 }: ExecutionDetailSheetProps) {
+  const [copiedId, setCopiedId] = useState(false)
+
+  useEffect(() => {
+    if (!copiedId) return
+    const timer = window.setTimeout(() => setCopiedId(false), 1500)
+    return () => window.clearTimeout(timer)
+  }, [copiedId])
+
+  const handleCopyRunId = () => {
+    if (!detail?.runId) return
+    void navigator.clipboard.writeText(detail.runId)
+    setCopiedId(true)
+    toast.success('已复制 Run ID')
+  }
+
   return (
     <Sheet onOpenChange={onOpenChange} open={open}>
       <SheetContent
-        className='w-full overflow-y-auto sm:max-w-2xl'
+        className='flex h-full w-full max-w-[calc(100vw-1rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl'
         side='right'
       >
-        <SheetHeader>
-          <SheetTitle>运行详情</SheetTitle>
-          <SheetDescription className='tabular-nums'>
-            {detail
-              ? `${detail.workflowName ?? detail.workflowId} · v${detail.workflowVersion} · ${detail.kind === 'test' ? '草稿测试' : '正式运行'} · ${sourceLabel(detail.source)}`
-              : '正在读取运行详情…'}
-          </SheetDescription>
-        </SheetHeader>
+        <div className='shrink-0 border-b bg-background px-5 pt-4 pb-3 pr-12'>
+          <SheetHeader className='p-0'>
+            <div className='flex flex-wrap items-center gap-2'>
+              <SheetTitle>运行详情</SheetTitle>
+              {detail && (
+                <button
+                  className='inline-flex items-center gap-1 rounded border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground transition-colors hover:text-foreground'
+                  onClick={handleCopyRunId}
+                  title='点击复制完整 Run ID'
+                  type='button'
+                >
+                  <span>{detail.runId.slice(0, 8)}</span>
+                  {copiedId ? (
+                    <Check className='size-3 text-emerald-600' />
+                  ) : (
+                    <Copy className='size-3' />
+                  )}
+                </button>
+              )}
+            </div>
+            <SheetDescription className='tabular-nums'>
+              {detail
+                ? `${detail.workflowName ?? detail.workflowId} · v${detail.workflowVersion} · ${detail.kind === 'test' ? '草稿测试' : '正式运行'} · ${sourceLabel(detail.source)}`
+                : '正在读取运行详情…'}
+            </SheetDescription>
+          </SheetHeader>
 
-        {isLoading && !detail ? (
-          <div className='flex flex-col gap-3 px-4 pb-4'>
-            <Skeleton className='h-56 w-full rounded-lg' />
-            <Skeleton className='h-28 w-full rounded-lg' />
-          </div>
-        ) : isError ? (
-          <div className='px-4 pb-4'>
-            <Alert variant='destructive'>
-              <AlertTitle>读取运行详情失败</AlertTitle>
-              <AlertDescription>
-                {error instanceof Error ? error.message : String(error)}
-              </AlertDescription>
-            </Alert>
-          </div>
-        ) : detail ? (
-          <div className='flex flex-col gap-4 px-4 pb-6'>
-            <div className='flex flex-wrap items-center justify-between gap-2'>
+          {detail && (
+            <div className='mt-3 flex flex-wrap items-center justify-between gap-2'>
               <div className='flex flex-wrap items-center gap-3 text-xs tabular-nums'>
                 <StatusIndicator status={detail.status} />
                 <span className='text-muted-foreground'>
@@ -237,6 +256,25 @@ export function ExecutionDetailSheet({
                 </Button>
               </div>
             </div>
+          )}
+        </div>
+
+        {isLoading && !detail ? (
+          <div className='flex flex-1 flex-col gap-3 overflow-y-auto px-5 py-4'>
+            <Skeleton className='h-56 w-full rounded-lg' />
+            <Skeleton className='h-28 w-full rounded-lg' />
+          </div>
+        ) : isError ? (
+          <div className='flex-1 overflow-y-auto px-5 py-4'>
+            <Alert variant='destructive'>
+              <AlertTitle>读取运行详情失败</AlertTitle>
+              <AlertDescription>
+                {error instanceof Error ? error.message : String(error)}
+              </AlertDescription>
+            </Alert>
+          </div>
+        ) : detail ? (
+          <div className='flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4'>
 
             {detail.reasonForIncompletion && (
               <Alert variant='destructive'>

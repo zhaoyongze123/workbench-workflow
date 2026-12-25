@@ -1,6 +1,7 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { HumanTasksPage } from '@/features/human-tasks'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/human-tasks')({
-  component: HumanTasksPage,
+  beforeLoad: () => {
+    throw redirect({ to: '/executions' })
+  },
 })

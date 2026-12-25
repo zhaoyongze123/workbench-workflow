@@ -315,9 +315,9 @@ export function Dashboard() {
                 </span>
                 <Link
                   className='inline-flex items-center gap-1 font-medium text-foreground hover:underline'
-                  to='/triggers'
+                  to='/workflows'
                 >
-                  配置
+                  前往配置
                   <ArrowRight className='size-3' />
                 </Link>
               </CardFooter>

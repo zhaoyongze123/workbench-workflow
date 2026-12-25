@@ -22,7 +22,6 @@ import { ButtonGroup } from '@/components/ui/button-group'
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -521,9 +520,6 @@ export function NodePinPanel({
         <DialogContent className='sm:max-w-md'>
           <DialogHeader>
             <DialogTitle>确认导入输出结果字段</DialogTitle>
-            <DialogDescription>
-              以下字段推断自当前真实试跑样本，确认后将写入本步骤的输出结果定义。
-            </DialogDescription>
           </DialogHeader>
           <div className='max-h-56 divide-y overflow-auto rounded-md border text-xs'>
             {(pendingInferredSchema ?? []).map((field) => (

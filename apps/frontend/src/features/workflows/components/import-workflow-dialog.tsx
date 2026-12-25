@@ -8,18 +8,17 @@ import {
   workflowExportDocumentSchema,
   type WorkflowExportDocument,
 } from '@workbench-workflow/contracts'
+import { InfoTooltip } from '@/components/info-tooltip'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
 import {
   Field,
-  FieldDescription,
   FieldError,
   FieldGroup,
   FieldLabel,
@@ -172,10 +171,10 @@ export function ImportWorkflowDialog({
     <Dialog onOpenChange={handleOpenChange} open={open}>
       <DialogContent className='sm:max-w-md' data-testid='import-workflow-dialog'>
         <DialogHeader>
-          <DialogTitle>导入工作流</DialogTitle>
-          <DialogDescription>
-            上传工作流 JSON 定义文件，将创建独立的新工作流草稿。
-          </DialogDescription>
+          <DialogTitle className='flex items-center gap-1.5'>
+            <span>导入工作流</span>
+            <InfoTooltip content='上传工作流 JSON 定义文件，将创建独立的新工作流草稿。' />
+          </DialogTitle>
         </DialogHeader>
 
         <FieldGroup className='gap-4'>
@@ -248,7 +247,13 @@ export function ImportWorkflowDialog({
 
           {parsedFile && (
             <Field className='gap-1.5'>
-              <FieldLabel htmlFor='import-workflow-name'>工作流名称</FieldLabel>
+              <FieldLabel
+                className='flex items-center gap-1.5'
+                htmlFor='import-workflow-name'
+              >
+                <span>工作流名称</span>
+                <InfoTooltip content='导入将生成独立工作流，不会覆盖任何已有流程。' />
+              </FieldLabel>
               <Input
                 data-testid='import-workflow-name-input'
                 disabled={importing}
@@ -258,9 +263,6 @@ export function ImportWorkflowDialog({
                 placeholder='输入新工作流名称'
                 value={name}
               />
-              <FieldDescription>
-                导入将生成独立工作流，不会覆盖任何已有流程。
-              </FieldDescription>
             </Field>
           )}
 

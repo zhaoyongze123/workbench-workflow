@@ -13,7 +13,6 @@ import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -441,10 +440,6 @@ export function WorkflowCapabilitySection({
         <DialogContent className='sm:max-w-md'>
           <DialogHeader>
             <DialogTitle>试调对外接口</DialogTitle>
-            <DialogDescription>
-              将通过能力标识 <span className='font-mono'>{capability?.key}</span>（v
-              {capability?.version}）发起一次运行。
-            </DialogDescription>
           </DialogHeader>
           <form
             className='flex flex-col gap-4'

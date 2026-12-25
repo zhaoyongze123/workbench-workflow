@@ -1,8 +1,6 @@
 import {
   Activity,
   LayoutDashboard,
-  Palette,
-  Settings,
   Workflow,
 } from 'lucide-react'
 import { type SidebarData } from '../types'
@@ -38,22 +36,6 @@ export const sidebarData: SidebarData = {
           title: '执行中心',
           url: '/executions',
           icon: Activity,
-        },
-      ],
-    },
-    {
-      title: '系统',
-      items: [
-        {
-          title: '设置',
-          icon: Settings,
-          items: [
-            {
-              title: '外观',
-              url: '/settings/appearance',
-              icon: Palette,
-            },
-          ],
         },
       ],
     },

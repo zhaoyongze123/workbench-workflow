@@ -3,7 +3,7 @@ import { render, type RenderResult } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
 import { SearchProvider } from '@/context/search-provider'
 
-const COMMAND_MENU_PLACEHOLDER = '搜索页面或命令...'
+const COMMAND_MENU_PLACEHOLDER = '搜索页面、工作流或命令...'
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -117,18 +117,27 @@ describe('SearchProvider and CommandMenu', () => {
       .not.toBeInTheDocument()
   })
 
-  it('navigates for nested sidebar items (group with sub-items)', async () => {
+  it('executes quick actions and navigates to workflows page', async () => {
     const screen = await renderWithSearchProvider()
-    const { getByPlaceholder, getByRole } = screen
+    const { getByPlaceholder, getByText } = screen
 
     await openCommandPalette(screen)
 
-    await userEvent.click(getByRole('option', { name: '设置 外观' }))
+    await userEvent.click(getByText('查看异常运行'))
 
-    expect(mocks.navigate).toHaveBeenCalledWith({ to: '/settings/appearance' })
+    expect(mocks.navigate).toHaveBeenCalledWith({
+      to: '/executions',
+      search: { status: 'FAILED' },
+    })
     await expect
       .element(getByPlaceholder(COMMAND_MENU_PLACEHOLDER))
       .not.toBeInTheDocument()
+
+    await openCommandPalette(screen)
+    await userEvent.click(
+      screen.getByRole('option', { name: '流程中心', exact: true })
+    )
+    expect(mocks.navigate).toHaveBeenCalledWith({ to: '/workflows' })
   })
 
   it('applies theme and closes the palette when a theme command is chosen', async () => {

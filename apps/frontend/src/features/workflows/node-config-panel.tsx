@@ -35,7 +35,6 @@ import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -1011,9 +1010,6 @@ export function NodeConfigPanel({
         <DialogContent className='max-h-[85vh] overflow-y-auto sm:max-w-2xl'>
           <DialogHeader>
             <DialogTitle>流程定义 (JSON)</DialogTitle>
-            <DialogDescription>
-              只读定义快照，包含最新已发布版本与当前草稿。
-            </DialogDescription>
           </DialogHeader>
           {showDefinitionDialog && (
             <div className='flex flex-col gap-4'>

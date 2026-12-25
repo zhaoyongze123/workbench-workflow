@@ -1,11 +1,11 @@
 import { AlertTriangle, CheckCircle2, Info, Loader2 } from 'lucide-react'
+import { InfoTooltip } from '@/components/info-tooltip'
 import type { WorkflowValidationResponse } from './api/workflows-api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -53,10 +53,10 @@ export function ValidationIssuesDialog({
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent className='sm:max-w-xl' data-testid='validation-dialog'>
         <DialogHeader>
-          <DialogTitle>发布前校验</DialogTitle>
-          <DialogDescription>
-            校验当前编辑中的草稿。阻断问题修复后才能发布；风险提示不阻止发布。
-          </DialogDescription>
+          <DialogTitle className='flex items-center gap-1.5'>
+            <span>发布前校验</span>
+            <InfoTooltip content='阻断问题修复后才能发布；风险提示不阻止发布。' />
+          </DialogTitle>
         </DialogHeader>
 
         {loading ? (

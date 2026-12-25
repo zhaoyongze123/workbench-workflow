@@ -93,6 +93,20 @@ interface WorkflowEditorWorkspaceProps {
 }
 
 const AUTOSAVE_DEBOUNCE_MS = 2000
+const EDITOR_PANEL_SIZE_KEY = 'workbench-workflow:editor-panel-size'
+
+function readSavedPanelSize(): string {
+  try {
+    const raw = localStorage.getItem(EDITOR_PANEL_SIZE_KEY)
+    if (raw && /^\d+px$/.test(raw)) {
+      const px = Number(raw.slice(0, -2))
+      if (px >= 320 && px <= 760) return raw
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return '380px'
+}
 
 /**
  * 工作流画布编辑器工作区：
@@ -544,9 +558,21 @@ export function WorkflowEditorWorkspace({
               </ResizablePanel>
               <ResizableHandle withHandle />
               <ResizablePanel
-                defaultSize='380px'
+                defaultSize={readSavedPanelSize()}
                 maxSize='55%'
                 minSize='320px'
+                onResize={(size) => {
+                  if (size.inPixels >= 320 && size.inPixels <= 760) {
+                    try {
+                      localStorage.setItem(
+                        EDITOR_PANEL_SIZE_KEY,
+                        `${Math.round(size.inPixels)}px`
+                      )
+                    } catch {
+                      // ignore storage errors
+                    }
+                  }
+                }}
               >
                 <aside className='flex h-full w-full flex-col bg-background'>
                   {configPanel}

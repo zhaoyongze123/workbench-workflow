@@ -14,20 +14,28 @@ export function GeneralError({
   const { history } = useRouter()
   return (
     <div className={cn('h-svh w-full', className)}>
-      <div className='m-auto flex h-full w-full flex-col items-center justify-center gap-2'>
+      <div className='m-auto flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center'>
         {!minimal && (
-          <h1 className='text-[7rem] leading-tight font-bold'>500</h1>
+          <h1 className='text-[6rem] leading-tight font-bold tabular-nums'>
+            500
+          </h1>
         )}
-        <span className='font-medium'>Oops! Something went wrong {`:')`}</span>
-        <p className='text-center text-muted-foreground'>
-          We apologize for the inconvenience. <br /> Please try again later.
+        <span className='text-base font-medium'>页面暂时遇到异常</span>
+        <p className='text-sm text-muted-foreground'>
+          请稍后重试，或刷新页面恢复。
         </p>
         {!minimal && (
-          <div className='mt-6 flex gap-4'>
+          <div className='mt-6 flex flex-wrap justify-center gap-3'>
             <Button variant='outline' onClick={() => history.go(-1)}>
-              Go Back
+              返回上一页
             </Button>
-            <Button onClick={() => navigate({ to: '/' })}>Back to Home</Button>
+            <Button
+              variant='outline'
+              onClick={() => window.location.reload()}
+            >
+              刷新页面
+            </Button>
+            <Button onClick={() => navigate({ to: '/' })}>回到概览</Button>
           </div>
         )}
       </div>
