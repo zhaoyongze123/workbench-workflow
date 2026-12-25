@@ -46,7 +46,12 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
+import { FieldIdentifierPopover } from '../components/field-identifier-popover'
 import { SchemaBuilder } from '../components/schema-builder'
+import {
+  generateFieldIdentifier,
+  shouldAutoSyncIdentifier,
+} from '../lib/field-identifier'
 import {
   formatVariableLabel,
   formatVariableType,
@@ -418,20 +423,31 @@ export function JoinNodeEditor({
                   <Input
                     aria-label='汇聚字段展示名'
                     className='h-7 min-w-0 flex-1 text-xs'
-                    onChange={(e) =>
-                      updateMapping(idx, { label: e.target.value })
-                    }
-                    placeholder='展示名（如外部调研）'
-                    value={mapping.label ?? ''}
-                  />
-                  <Input
-                    aria-label='汇聚字段标识'
-                    className='h-7 w-28 shrink-0 font-mono text-xs'
-                    onChange={(e) =>
-                      updateMapping(idx, { name: e.target.value.trim() })
-                    }
-                    placeholder='字段标识'
-                    value={mapping.name}
+                    onChange={(e) => {
+                      const nextLabel = e.target.value
+                      const siblingNames = outputMappings
+                        .filter((_, i) => i !== idx)
+                        .map((m) => m.name)
+                      const patch: Partial<NodeOutputMapping> = {
+                        label: nextLabel,
+                      }
+                      if (
+                        shouldAutoSyncIdentifier({
+                          currentName: mapping.name,
+                          prevLabel: mapping.label,
+                          fallbackPrefix: 'branch_out',
+                        })
+                      ) {
+                        patch.name = generateFieldIdentifier(
+                          nextLabel,
+                          siblingNames,
+                          'branch_out'
+                        )
+                      }
+                      updateMapping(idx, patch)
+                    }}
+                    placeholder='业务名称（如 外部调研）'
+                    value={mapping.label ?? mapping.name}
                   />
                   <Select
                     onValueChange={(value) =>
@@ -452,6 +468,28 @@ export function JoinNodeEditor({
                       ))}
                     </SelectContent>
                   </Select>
+                  <FieldIdentifierPopover
+                    canRegenerate={Boolean(
+                      (mapping.label ?? mapping.name).trim()
+                    )}
+                    name={mapping.name}
+                    onNameChange={(nextName) =>
+                      updateMapping(idx, { name: nextName })
+                    }
+                    onRegenerate={() => {
+                      const siblingNames = outputMappings
+                        .filter((_, i) => i !== idx)
+                        .map((m) => m.name)
+                      updateMapping(idx, {
+                        name: generateFieldIdentifier(
+                          mapping.label ?? mapping.name,
+                          siblingNames,
+                          'branch_out'
+                        ),
+                      })
+                    }}
+                    triggerLabel={`设置汇聚输出 ${mapping.label || mapping.name} 标识`}
+                  />
                   <Button
                     aria-label={`移除汇聚输出 ${mapping.label || mapping.name}`}
                     className='size-7 shrink-0 text-muted-foreground hover:text-destructive'
@@ -465,15 +503,23 @@ export function JoinNodeEditor({
                 </div>
 
                 <BranchVarPicker
-                  onChange={(token, picked) =>
+                  onChange={(token, picked) => {
+                    const lastPathLabel =
+                      picked.pathLabels && picked.pathLabels.length > 0
+                        ? picked.pathLabels[picked.pathLabels.length - 1]
+                        : undefined
+                    const pickedLabel = picked.label || lastPathLabel || ''
                     updateMapping(idx, {
                       value: token,
+                      ...(!mapping.label?.trim() && pickedLabel
+                        ? { label: pickedLabel }
+                        : {}),
                       ...(mapping.name.startsWith('branch_out_') &&
                       picked.path.length > 0
                         ? { name: picked.path[picked.path.length - 1] }
                         : {}),
                     })
-                  }
+                  }}
                   token={typeof mapping.value === 'string' ? mapping.value : ''}
                   variables={branchVariables}
                 />

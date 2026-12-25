@@ -183,6 +183,7 @@ export const humanNodeConfigSchema = z
 
 export const endOutputMappingSchema = z
   .object({
+    label: z.string().max(80).optional(),
     name: z.string().regex(FIELD_NAME_PATTERN, '输出字段名不能包含点、空白、@ 或花括号'),
     /** 原生表达式或模板字符串，例如 ${agent_b.output.answer} */
     value: z.union([z.string().min(1), templateValueSchema]),

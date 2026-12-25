@@ -55,7 +55,7 @@ export function TemplateBadgeTextarea({
   const shouldUpdateDisplay = useRef(true)
   const selectedNodeId = useSelectedNodeId()
   const nodes = useEditorNodes()
-  const { pinnedSamples } = useWorkflowEditorStore()
+  const { business, pinnedSamples } = useWorkflowEditorStore()
 
   const [showAutocomplete, setShowAutocomplete] = useState(false)
   const [autocompletePosition, setAutocompletePosition] = useState({
@@ -79,7 +79,7 @@ export function TemplateBadgeTextarea({
     if (!isFocused && internalValue) {
       shouldUpdateDisplay.current = true
     }
-  }, [nodes, isFocused, internalValue])
+  }, [nodes, business, isFocused, internalValue])
 
   const saveCursorPosition = (): { offset: number } | null => {
     if (!contentRef.current) return null
@@ -259,7 +259,7 @@ export function TemplateBadgeTextarea({
 
       const badge = createTemplateBadgeElement({
         template: fullMatch,
-        displayText: getDisplayTextForTemplate(fullMatch, nodes),
+        displayText: getDisplayTextForTemplate(fullMatch, nodes, business),
         exists: doesReferenceExist(fullMatch, nodes),
         disabled,
         onRemove: removeBadgeAndSync,

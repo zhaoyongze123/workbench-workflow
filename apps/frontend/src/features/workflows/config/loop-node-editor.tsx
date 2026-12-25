@@ -46,11 +46,16 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
+import { FieldIdentifierPopover } from '../components/field-identifier-popover'
 import { SchemaBuilder } from '../components/schema-builder'
 import {
   formatVariableLabel,
   formatVariableType,
 } from '../components/variable-picker'
+import {
+  generateFieldIdentifier,
+  shouldAutoSyncIdentifier,
+} from '../lib/field-identifier'
 import {
   useLoopBodyVariables,
   useVisibleVariables,
@@ -612,22 +617,31 @@ export function LoopNodeEditor({
                     <Input
                       aria-label='变量中文名称'
                       className='h-7 min-w-0 flex-1 text-xs'
-                      onChange={(e) =>
-                        updateLoopVariable(idx, { label: e.target.value })
-                      }
-                      placeholder='展示名（如审核意见）'
-                      value={item.label ?? ''}
-                    />
-                    <Input
-                      aria-label='变量字段标识'
-                      className='h-7 w-28 shrink-0 font-mono text-xs'
-                      onChange={(e) =>
-                        updateLoopVariable(idx, {
-                          name: e.target.value.trim(),
-                        })
-                      }
-                      placeholder='字段标识'
-                      value={item.name}
+                      onChange={(e) => {
+                        const nextLabel = e.target.value
+                        const siblingNames = loopVars
+                          .filter((_, i) => i !== idx)
+                          .map((v) => v.name)
+                        const patch: Partial<LoopVariableConfig> = {
+                          label: nextLabel,
+                        }
+                        if (
+                          shouldAutoSyncIdentifier({
+                            currentName: item.name,
+                            prevLabel: item.label,
+                            fallbackPrefix: 'var',
+                          })
+                        ) {
+                          patch.name = generateFieldIdentifier(
+                            nextLabel,
+                            siblingNames,
+                            'var'
+                          )
+                        }
+                        updateLoopVariable(idx, patch)
+                      }}
+                      placeholder='业务名称（如 审核意见）'
+                      value={item.label ?? item.name}
                     />
                     <Select
                       onValueChange={(value) =>
@@ -648,6 +662,26 @@ export function LoopNodeEditor({
                         ))}
                       </SelectContent>
                     </Select>
+                    <FieldIdentifierPopover
+                      canRegenerate={Boolean((item.label ?? item.name).trim())}
+                      name={item.name}
+                      onNameChange={(nextName) =>
+                        updateLoopVariable(idx, { name: nextName })
+                      }
+                      onRegenerate={() => {
+                        const siblingNames = loopVars
+                          .filter((_, i) => i !== idx)
+                          .map((v) => v.name)
+                        updateLoopVariable(idx, {
+                          name: generateFieldIdentifier(
+                            item.label ?? item.name,
+                            siblingNames,
+                            'var'
+                          ),
+                        })
+                      }}
+                      triggerLabel={`设置变量 ${item.label || item.name} 标识`}
+                    />
                     <Button
                       aria-label={`移除变量 ${item.label || item.name}`}
                       className='size-7 shrink-0 text-muted-foreground hover:text-destructive'
@@ -774,20 +808,31 @@ export function LoopNodeEditor({
                   <Input
                     aria-label='输出中文名称'
                     className='h-7 min-w-0 flex-1 text-xs'
-                    onChange={(e) =>
-                      updateOutputMapping(idx, { label: e.target.value })
-                    }
-                    placeholder='展示名（如最终报价）'
-                    value={mapping.label ?? ''}
-                  />
-                  <Input
-                    aria-label='输出字段标识'
-                    className='h-7 w-28 shrink-0 font-mono text-xs'
-                    onChange={(e) =>
-                      updateOutputMapping(idx, { name: e.target.value.trim() })
-                    }
-                    placeholder='字段标识'
-                    value={mapping.name}
+                    onChange={(e) => {
+                      const nextLabel = e.target.value
+                      const siblingNames = outputMappings
+                        .filter((_, i) => i !== idx)
+                        .map((m) => m.name)
+                      const patch: Partial<LoopOutputMapping> = {
+                        label: nextLabel,
+                      }
+                      if (
+                        shouldAutoSyncIdentifier({
+                          currentName: mapping.name,
+                          prevLabel: mapping.label,
+                          fallbackPrefix: 'loop_out',
+                        })
+                      ) {
+                        patch.name = generateFieldIdentifier(
+                          nextLabel,
+                          siblingNames,
+                          'loop_out'
+                        )
+                      }
+                      updateOutputMapping(idx, patch)
+                    }}
+                    placeholder='业务名称（如 最终报价）'
+                    value={mapping.label ?? mapping.name}
                   />
                   <Select
                     onValueChange={(value) =>
@@ -808,6 +853,28 @@ export function LoopNodeEditor({
                       ))}
                     </SelectContent>
                   </Select>
+                  <FieldIdentifierPopover
+                    canRegenerate={Boolean(
+                      (mapping.label ?? mapping.name).trim()
+                    )}
+                    name={mapping.name}
+                    onNameChange={(nextName) =>
+                      updateOutputMapping(idx, { name: nextName })
+                    }
+                    onRegenerate={() => {
+                      const siblingNames = outputMappings
+                        .filter((_, i) => i !== idx)
+                        .map((m) => m.name)
+                      updateOutputMapping(idx, {
+                        name: generateFieldIdentifier(
+                          mapping.label ?? mapping.name,
+                          siblingNames,
+                          'loop_out'
+                        ),
+                      })
+                    }}
+                    triggerLabel={`设置输出 ${mapping.label || mapping.name} 标识`}
+                  />
                   <Button
                     aria-label={`移除输出 ${mapping.label || mapping.name}`}
                     className='size-7 shrink-0 text-muted-foreground hover:text-destructive'

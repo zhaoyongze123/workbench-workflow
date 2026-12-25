@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils'
 import {
   useEditorNodes,
   useSelectedNodeId,
+  useWorkflowEditorStore,
 } from '../store/workflow-editor-store'
 import { TemplateAutocomplete } from './template-autocomplete'
 import {
@@ -51,6 +52,7 @@ export function TemplateBadgeInput({
   const shouldUpdateDisplay = useRef(true)
   const selectedNodeId = useSelectedNodeId()
   const nodes = useEditorNodes()
+  const { business } = useWorkflowEditorStore()
 
   const [showAutocomplete, setShowAutocomplete] = useState(false)
   const [autocompletePosition, setAutocompletePosition] = useState({
@@ -73,7 +75,7 @@ export function TemplateBadgeInput({
     if (!isFocused && internalValue) {
       shouldUpdateDisplay.current = true
     }
-  }, [nodes, isFocused, internalValue])
+  }, [nodes, business, isFocused, internalValue])
 
   const saveCursorPosition = (): { offset: number } | null => {
     if (!contentRef.current) return null
@@ -224,7 +226,7 @@ export function TemplateBadgeInput({
 
       const badge = createTemplateBadgeElement({
         template: fullMatch,
-        displayText: getDisplayTextForTemplate(fullMatch, nodes),
+        displayText: getDisplayTextForTemplate(fullMatch, nodes, business),
         exists: doesReferenceExist(fullMatch, nodes),
         disabled,
         onRemove: removeBadgeAndSync,

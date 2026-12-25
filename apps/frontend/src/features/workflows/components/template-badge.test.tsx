@@ -124,4 +124,58 @@ describe('TemplateBadgeTextarea & TemplateBadgeInput 变量删除', () => {
 
     expect(onChange).toHaveBeenLastCalledWith('主题:')
   })
+
+  it('当字段配置了中文业务名称 label 时徽章优先展示业务名称，底层仍保持英文技术表达式', async () => {
+    const screen = await render(
+      <WorkflowEditorProvider
+        initialBusiness={{
+          nodes: {
+            start: {
+              kind: 'start',
+              inputSchema: [
+                { name: 'topic', label: '业务主题', type: 'string', required: true },
+              ],
+            },
+            draft_report: {
+              kind: 'agent',
+              agentCode: 'writer-agent',
+              instruction: '撰写',
+              outputSchema: [
+                { name: 'markdown', label: '报告正文', type: 'string', required: true },
+              ],
+            },
+            end: { kind: 'end', outputs: [] },
+          },
+        }}
+        initialCanvas={{
+          nodes: [
+            { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 0 } },
+            {
+              id: 'draft_report',
+              kind: 'agent',
+              label: '撰写报告',
+              position: { x: 100, y: 0 },
+            },
+            { id: 'end', kind: 'end', label: '结束', position: { x: 200, y: 0 } },
+          ],
+          edges: [
+            { id: 'e1', source: 'start', target: 'draft_report' },
+            { id: 'e2', source: 'draft_report', target: 'end' },
+          ],
+        }}
+        workflowId='test-wf-badge-label'
+      >
+        <TemplateBadgeTextarea
+          value={'${workflow.input.topic} -> ${draft_report.output.markdown}'}
+        />
+      </WorkflowEditorProvider>
+    )
+
+    await expect
+      .element(screen.getByText('工作流输入.业务主题'))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('撰写报告.报告正文'))
+      .toBeVisible()
+  })
 })

@@ -1,10 +1,15 @@
-import { Plus, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { Plus, RotateCcw, SlidersHorizontal, Trash2 } from 'lucide-react'
 import {
   FIELD_NAME_PATTERN,
   type JsonValue,
   type SchemaField,
   type SchemaFieldType,
 } from '@workbench-workflow/contracts'
+import {
+  ensureUniqueIdentifier,
+  generateFieldIdentifier,
+  shouldAutoSyncIdentifier,
+} from '../lib/field-identifier'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldLabel } from '@/components/ui/field'
@@ -126,7 +131,15 @@ export function SchemaBuilder({
   presets,
 }: SchemaBuilderProps) {
   const addField = () => {
-    onChange([...schema, { id: crypto.randomUUID(), name: '', type: 'string' }])
+    const nextName = ensureUniqueIdentifier(
+      '',
+      schema.map((item) => item.name),
+      'field'
+    )
+    onChange([
+      ...schema,
+      { id: crypto.randomUUID(), label: '', name: nextName, type: 'string' },
+    ])
   }
 
   const resetDependentFields = (
@@ -212,6 +225,10 @@ export function SchemaBuilder({
             {schema.map((field, index) => {
               const fieldId = field.id || `field-${level}-${index}`
               const nameError = getFieldNameError(field.name, index, schema)
+              const displayLabel = field.label ?? field.name
+              const siblingNames = schema
+                .filter((_, idx) => idx !== index)
+                .map((item) => item.name)
               const hasExtras =
                 Boolean(field.description?.trim()) ||
                 field.defaultValue !== undefined
@@ -225,18 +242,35 @@ export function SchemaBuilder({
                   <div className='flex items-center gap-1.5'>
                     <Input
                       aria-invalid={Boolean(nameError)}
-                      aria-label='字段名'
+                      aria-label='业务名称'
                       className={cn(
                         'h-8 min-w-0 flex-1 text-xs',
                         nameError && 'border-destructive focus-visible:ring-destructive/20'
                       )}
                       disabled={disabled}
                       id={`field-name-${level}-${index}`}
-                      onChange={(event) =>
-                        updateField(index, { name: event.target.value })
-                      }
-                      placeholder='字段名，如 summary'
-                      value={field.name}
+                      onChange={(event) => {
+                        const nextLabel = event.target.value
+                        const patch: Partial<SchemaField> = {
+                          label: nextLabel,
+                        }
+                        if (
+                          shouldAutoSyncIdentifier({
+                            currentName: field.name,
+                            prevLabel: field.label,
+                            fallbackPrefix: 'field',
+                          })
+                        ) {
+                          patch.name = generateFieldIdentifier(
+                            nextLabel,
+                            siblingNames,
+                            'field'
+                          )
+                        }
+                        updateField(index, patch)
+                      }}
+                      placeholder='业务名称，如 审核结论'
+                      value={displayLabel}
                     />
 
                     <Select
@@ -295,12 +329,14 @@ export function SchemaBuilder({
                         <TooltipTrigger asChild>
                           <PopoverTrigger asChild>
                             <Button
-                              aria-label={`${field.name || `字段 ${index + 1}`} 补充说明与默认值`}
+                              aria-label={`${displayLabel || `字段 ${index + 1}`} 变量标识与详情`}
                               className={cn(
                                 'size-7 shrink-0',
-                                hasExtras
-                                  ? 'text-foreground bg-muted/60'
-                                  : 'text-muted-foreground'
+                                nameError
+                                  ? 'text-destructive hover:text-destructive'
+                                  : hasExtras
+                                    ? 'text-foreground bg-muted/60'
+                                    : 'text-muted-foreground'
                               )}
                               disabled={disabled}
                               size='icon-sm'
@@ -312,11 +348,65 @@ export function SchemaBuilder({
                           </PopoverTrigger>
                         </TooltipTrigger>
                         <TooltipContent side='top'>
-                          补充说明与默认值
+                          {nameError
+                            ? nameError
+                            : `变量标识：${field.name || '未设置'}`}
                         </TooltipContent>
                       </Tooltip>
                       <PopoverContent align='end' className='w-72 p-3'>
                         <div className='flex flex-col gap-3'>
+                          <Field className='gap-1'>
+                            <div className='flex items-center justify-between gap-2'>
+                              <FieldLabel
+                                className='text-xs'
+                                htmlFor={`field-key-${level}-${index}`}
+                              >
+                                变量标识（英文）
+                              </FieldLabel>
+                              <Button
+                                className='h-6 px-1.5 text-[11px] text-muted-foreground'
+                                disabled={disabled || !displayLabel.trim()}
+                                onClick={() =>
+                                  updateField(index, {
+                                    name: generateFieldIdentifier(
+                                      displayLabel,
+                                      siblingNames,
+                                      'field'
+                                    ),
+                                  })
+                                }
+                                size='sm'
+                                type='button'
+                                variant='ghost'
+                              >
+                                <RotateCcw className='size-3' />
+                                重新生成
+                              </Button>
+                            </div>
+                            <Input
+                              aria-invalid={Boolean(nameError)}
+                              aria-label='变量标识'
+                              className={cn(
+                                'h-8 font-mono text-xs',
+                                nameError &&
+                                  'border-destructive focus-visible:ring-destructive/20'
+                              )}
+                              disabled={disabled}
+                              id={`field-key-${level}-${index}`}
+                              onChange={(event) =>
+                                updateField(index, {
+                                  name: event.target.value.trim(),
+                                })
+                              }
+                              placeholder='如 review_comment'
+                              value={field.name}
+                            />
+                            {nameError && (
+                              <p className='text-destructive text-[11px] leading-tight'>
+                                {nameError}
+                              </p>
+                            )}
+                          </Field>
                           <Field className='gap-1'>
                             <FieldLabel
                               className='text-xs'

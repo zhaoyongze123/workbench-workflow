@@ -1,4 +1,8 @@
-import { parseReferenceExpression } from '@workbench-workflow/contracts'
+import {
+  parseReferenceExpression,
+  type SchemaField,
+  type WorkbenchBusinessConfig,
+} from '@workbench-workflow/contracts'
 import type { EditorNode } from '../types'
 
 export const TEMPLATE_EXPRESSION_PATTERN = /\$\{([^}]+)\}/g
@@ -27,23 +31,104 @@ export function doesReferenceExist(token: string, nodes: EditorNode[]): boolean 
   return false
 }
 
-/** 展示层用当前节点标签替换稳定节点 id，底层存储仍为原生表达式 */
+function resolveSchemaPathLabels(
+  schema: SchemaField[] | undefined,
+  path: string[]
+): string[] {
+  if (!schema || path.length === 0) return path
+  const result: string[] = []
+  let currentFields: SchemaField[] | undefined = schema
+  for (const segment of path) {
+    const matched: SchemaField | undefined = currentFields?.find(
+      (f) => f.name === segment
+    )
+    result.push(matched?.label?.trim() || segment)
+    currentFields = matched?.fields
+  }
+  return result
+}
+
+function resolveNodeOutputPathLabels(
+  business: WorkbenchBusinessConfig | undefined,
+  nodeId: string,
+  path: string[]
+): string[] {
+  if (!business || path.length === 0) return path
+  const config = business.nodes[nodeId]
+  if (!config) return path
+
+  if (
+    config.kind === 'agent' ||
+    config.kind === 'supervisor' ||
+    config.kind === 'human'
+  ) {
+    return resolveSchemaPathLabels(config.outputSchema, path)
+  }
+
+  if (config.kind === 'loop' || config.kind === 'join') {
+    const first = path[0]
+    const mapping = config.outputMappings?.find((m) => m.name === first)
+    if (mapping?.label?.trim() && path.length === 1) {
+      return [mapping.label.trim()]
+    }
+    return resolveSchemaPathLabels(config.outputSchema, path)
+  }
+
+  if (config.kind === 'condition') {
+    const first = path[0]
+    for (const branch of config.branches) {
+      const mapping = branch.outputMappings?.find((m) => m.name === first)
+      if (mapping?.label?.trim() && path.length === 1) {
+        return [mapping.label.trim()]
+      }
+    }
+    return resolveSchemaPathLabels(config.outputSchema, path)
+  }
+
+  return path
+}
+
+/** 展示层用当前节点标签与字段业务名称替换稳定节点 id 与英文标识，底层存储仍为原生表达式 */
 export function getDisplayTextForTemplate(
   token: string,
-  nodes: EditorNode[]
+  nodes: EditorNode[],
+  business?: WorkbenchBusinessConfig
 ): string {
   const parsed = parseToken(token)
   if (!parsed) return token
 
   if (parsed.kind === 'workflowInput') {
+    let displayPath = parsed.path
+    if (business && parsed.path.length > 0) {
+      const startNode = nodes.find((item) => item.data.type === 'start')
+      const startConfig = startNode ? business.nodes[startNode.id] : undefined
+      if (startConfig?.kind === 'start') {
+        displayPath = resolveSchemaPathLabels(
+          startConfig.inputSchema,
+          parsed.path
+        )
+      }
+    }
     return `工作流输入${
-      parsed.path.length > 0 ? `.${parsed.path.join('.')}` : ''
+      displayPath.length > 0 ? `.${displayPath.join('.')}` : ''
     }`
   }
   const node = nodes.find((item) => item.id === parsed.nodeId)
   const label = node?.data.label || parsed.nodeId || '未知节点'
   if (parsed.kind === 'loopVariable') {
-    return `${label}.变量.${parsed.path.join('.')}`
+    let varDisplay = parsed.path.join('.')
+    if (business && parsed.nodeId && parsed.path.length > 0) {
+      const loopConfig = business.nodes[parsed.nodeId]
+      if (loopConfig?.kind === 'loop') {
+        const variable = loopConfig.variables?.find(
+          (v) => v.name === parsed.path[0]
+        )
+        if (variable?.label?.trim()) {
+          varDisplay = variable.label.trim()
+        }
+      }
+    }
+    return `${label}.变量.${varDisplay}`
   }
   if (parsed.kind === 'loopItem') {
     return `${label}.当前元素${
@@ -54,7 +139,10 @@ export function getDisplayTextForTemplate(
     return `${label}.轮次`
   }
   if (parsed.kind === 'nodeOutput') {
-    return `${label}.${parsed.path.join('.')}`
+    const displayPath = parsed.nodeId
+      ? resolveNodeOutputPathLabels(business, parsed.nodeId, parsed.path)
+      : parsed.path
+    return `${label}.${displayPath.join('.')}`
   }
   return parsed.expression
 }

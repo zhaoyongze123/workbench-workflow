@@ -22,11 +22,16 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
+import { FieldIdentifierPopover } from '../components/field-identifier-popover'
 import { TemplateBadgeInput } from '../components/template-badge-input'
 import {
   formatVariableLabel,
   formatVariableType,
 } from '../components/variable-picker'
+import {
+  generateFieldIdentifier,
+  shouldAutoSyncIdentifier,
+} from '../lib/field-identifier'
 import {
   useSelectedNodeId,
   useVisibleVariables,
@@ -87,13 +92,21 @@ export function EndOutputsEditor({
       index += 1
       name = `result_${index}`
     }
-    onChange([...outputs, { name, value: '' }])
+    onChange([...outputs, { label: '', name, value: '' }])
   }
 
   const importVariable = (variable: VisibleVariable) => {
     const existing = new Set(outputs.map((item) => item.name))
     const name = deriveOutputFieldName(variable, existing)
-    onChange([...outputs, { name, value: variable.token }])
+    const lastPathLabel =
+      variable.pathLabels && variable.pathLabels.length > 0
+        ? variable.pathLabels[variable.pathLabels.length - 1]
+        : undefined
+    const label = variable.label || lastPathLabel
+    onChange([
+      ...outputs,
+      { ...(label ? { label } : {}), name, value: variable.token },
+    ])
     setImportOpen(false)
   }
 
@@ -173,6 +186,17 @@ export function EndOutputsEditor({
               trimmed.length > 0 && (nameCounts.get(trimmed) ?? 0) > 1
             const isInvalid =
               trimmed.length > 0 && !FIELD_NAME_PATTERN.test(trimmed)
+            const nameError = isDuplicate
+              ? `输出字段标识「${trimmed}」重复`
+              : isInvalid
+                ? '字段标识仅支持字母开头，包含字母、数字或下划线'
+                : !trimmed
+                  ? '请填写输出字段标识'
+                  : null
+            const displayLabel = output.label ?? output.name
+            const siblingNames = outputs
+              .filter((_, i) => i !== index)
+              .map((item) => item.name)
 
             return (
               <div
@@ -181,21 +205,57 @@ export function EndOutputsEditor({
               >
                 <div className='flex items-center gap-1.5'>
                   <Input
-                    aria-label='输出字段名'
+                    aria-label='输出业务名称'
                     className={cn(
                       'h-8 min-w-0 flex-1 text-xs',
                       (isDuplicate || isInvalid) &&
                         'border-destructive focus-visible:ring-destructive'
                     )}
                     disabled={disabled}
-                    onChange={(event) =>
-                      updateOutput(index, { name: event.target.value })
+                    onChange={(event) => {
+                      const nextLabel = event.target.value
+                      const patch: Partial<EndOutputMapping> = {
+                        label: nextLabel,
+                      }
+                      if (
+                        shouldAutoSyncIdentifier({
+                          currentName: output.name,
+                          prevLabel: output.label,
+                          fallbackPrefix: 'result',
+                        })
+                      ) {
+                        patch.name = generateFieldIdentifier(
+                          nextLabel,
+                          siblingNames,
+                          'result'
+                        )
+                      }
+                      updateOutput(index, patch)
+                    }}
+                    placeholder='输出名称（如 最终报告）'
+                    value={displayLabel}
+                  />
+                  <FieldIdentifierPopover
+                    canRegenerate={Boolean(displayLabel.trim())}
+                    disabled={disabled}
+                    error={nameError}
+                    name={output.name}
+                    onNameChange={(nextName) =>
+                      updateOutput(index, { name: nextName })
                     }
-                    placeholder='结果字段名（如 summary）'
-                    value={output.name}
+                    onRegenerate={() =>
+                      updateOutput(index, {
+                        name: generateFieldIdentifier(
+                          displayLabel,
+                          siblingNames,
+                          'result'
+                        ),
+                      })
+                    }
+                    triggerLabel={`设置输出 ${displayLabel || index + 1} 标识`}
                   />
                   <Button
-                    aria-label={`删除输出 ${output.name || index + 1}`}
+                    aria-label={`删除输出 ${displayLabel || index + 1}`}
                     className='size-7 shrink-0 text-muted-foreground hover:text-destructive'
                     disabled={disabled}
                     onClick={() =>

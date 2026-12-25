@@ -55,26 +55,33 @@ export interface EnrichedVariable extends VisibleVariable {
   fromPinnedSample?: boolean
 }
 
-/** 展示层中文标签：不向普通用户暴露 ${...} 源码 */
+/** 展示层中文标签：优先使用业务名称 pathLabels，不向普通用户暴露 ${...} 源码 */
 export function formatVariableLabel(variable: VisibleVariable): string {
+  const displaySegments =
+    variable.pathLabels && variable.pathLabels.length > 0
+      ? variable.pathLabels
+      : variable.path
   if (variable.source === 'workflowInput') {
     return `工作流输入${
-      variable.path.length > 0 ? `.${variable.path.join('.')}` : ''
+      displaySegments.length > 0 ? `.${displaySegments.join('.')}` : ''
     }`
   }
   if (variable.source === 'loopVariable') {
-    const varTitle = variable.description?.trim() || variable.path.join('.')
+    const varTitle =
+      variable.label?.trim() ||
+      variable.description?.trim() ||
+      displaySegments.join('.')
     return `${variable.nodeLabel}.变量.${varTitle}`
   }
   if (variable.source === 'loopItem') {
     return `${variable.nodeLabel}.当前元素${
-      variable.path.length > 0 ? `.${variable.path.join('.')}` : ''
+      displaySegments.length > 0 ? `.${displaySegments.join('.')}` : ''
     }`
   }
   if (variable.source === 'loopIndex') {
     return `${variable.nodeLabel}.轮次`
   }
-  return `${variable.nodeLabel}.${variable.path.join('.')}`
+  return `${variable.nodeLabel}.${displaySegments.join('.')}`
 }
 
 export function formatVariableType(variable: VisibleVariable): string {
@@ -270,6 +277,12 @@ export function VariablePickerPanel({
                 ) : variable.description ? (
                   <span className='text-muted-foreground truncate text-[11px]'>
                     {variable.description}
+                  </span>
+                ) : variable.path.length > 0 &&
+                  variable.pathLabels &&
+                  variable.pathLabels.join('.') !== variable.path.join('.') ? (
+                  <span className='text-muted-foreground truncate font-mono text-[10px]'>
+                    {variable.path.join('.')}
                   </span>
                 ) : null}
               </CommandItem>

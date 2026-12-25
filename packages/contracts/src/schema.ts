@@ -43,6 +43,8 @@ export const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
 
 export interface SchemaField {
   id?: string;
+  /** 业务展示名称（中文，展示层优先使用，不参与 Conductor 表达式路径） */
+  label?: string;
   name: string;
   type: SchemaFieldType;
   required?: boolean;
@@ -56,6 +58,7 @@ export const schemaFieldSchema: z.ZodType<SchemaField> = z.lazy(() =>
   z
     .object({
       id: z.string().min(1).optional(),
+      label: z.string().max(80).optional(),
       name: z.string().regex(FIELD_NAME_PATTERN, '字段名不能包含点、空白、@ 或花括号'),
       type: schemaFieldTypeSchema,
       required: z.boolean().optional(),

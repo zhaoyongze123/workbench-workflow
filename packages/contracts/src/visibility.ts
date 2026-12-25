@@ -16,7 +16,11 @@ export interface VisibleVariable {
   /** 输出字段所属节点；workflowInput 为空，loopItem/loopIndex/loopVariable 为所属 Loop 节点 */
   nodeId?: EntityId;
   nodeLabel: string;
+  /** 字段业务展示名称（优先中文 label） */
+  label?: string;
   path: string[];
+  /** 与 path 等长的业务展示路径（缺失 label 时回退到对应段英文 name） */
+  pathLabels?: string[];
   type: SchemaFieldType | 'any';
   itemType?: SchemaFieldItemType;
   description?: string;
@@ -26,15 +30,20 @@ export interface VisibleVariable {
 export function flattenSchemaFields(
   schema: SchemaField[],
   prefix: string[] = [],
+  prefixLabels: string[] = [],
 ): Array<{
+  label?: string;
   path: string[];
+  pathLabels: string[];
   type: SchemaFieldType;
   itemType?: SchemaFieldItemType;
   description?: string;
   required?: boolean;
 }> {
   const result: Array<{
+    label?: string;
     path: string[];
+    pathLabels: string[];
     type: SchemaFieldType;
     itemType?: SchemaFieldItemType;
     description?: string;
@@ -42,9 +51,13 @@ export function flattenSchemaFields(
   }> = [];
 
   for (const field of schema) {
+    const trimmedLabel = field.label?.trim() || undefined;
     const path = [...prefix, field.name];
+    const pathLabels = [...prefixLabels, trimmedLabel ?? field.name];
     result.push({
+      ...(trimmedLabel ? { label: trimmedLabel } : {}),
       path,
+      pathLabels,
       type: field.type,
       itemType: field.itemType,
       description: field.description,
@@ -52,7 +65,7 @@ export function flattenSchemaFields(
     });
     // 数组元素路径在 Conductor 表达式中需要索引，未验证前不暴露子字段，避免生成无效引用
     if (field.type === 'object' && field.fields && field.fields.length > 0) {
-      result.push(...flattenSchemaFields(field.fields, path));
+      result.push(...flattenSchemaFields(field.fields, path, pathLabels));
     }
   }
 
@@ -67,7 +80,9 @@ function workflowInputVariables(business: WorkbenchBusinessConfig, startNodeId?:
     token: `\${${WORKFLOW_INPUT_ROOT}.${WORKFLOW_INPUT_NAMESPACE}.${field.path.join('.')}}`,
     source: 'workflowInput' as const,
     nodeLabel: '工作流输入',
+    ...(field.label ? { label: field.label } : {}),
     path: field.path,
+    pathLabels: field.pathLabels,
     type: field.type,
     itemType: field.itemType,
     description: field.description,
@@ -86,7 +101,9 @@ function nodeOutputVariables(
     source: 'nodeOutput' as const,
     nodeId,
     nodeLabel,
+    ...(field.label ? { label: field.label } : {}),
     path: field.path,
+    pathLabels: field.pathLabels,
     type: field.type,
     itemType: field.itemType,
     description: field.description,
@@ -102,14 +119,17 @@ function ownLoopScopeVariables(
   const config = business.nodes[loopNode.id];
   if (config?.kind === 'loop' && config.variables && config.variables.length > 0) {
     for (const variable of config.variables) {
+      const trimmedLabel = variable.label?.trim() || undefined;
       variables.push({
         token: `\${${loopNode.id}.vars.${variable.name}}`,
         source: 'loopVariable',
         nodeId: loopNode.id,
         nodeLabel: loopNode.label,
+        ...(trimmedLabel ? { label: trimmedLabel } : {}),
         path: [variable.name],
+        pathLabels: [trimmedLabel ?? variable.name],
         type: variable.type,
-        description: variable.label?.trim() || variable.name,
+        description: trimmedLabel || variable.name,
       });
     }
   }
@@ -286,10 +306,12 @@ function mergeMappedOutputsWithSchema(
   for (const mapping of outputMappings ?? []) {
     if (!mapping.name || seen.has(mapping.name)) continue;
     seen.add(mapping.name);
+    const trimmedLabel = mapping.label?.trim() || undefined;
     merged.push({
+      ...(trimmedLabel ? { label: trimmedLabel } : {}),
       name: mapping.name,
       type: mapping.type ?? 'string',
-      description: mapping.label?.trim() || undefined,
+      description: trimmedLabel,
     });
   }
   for (const field of outputSchema ?? []) {
