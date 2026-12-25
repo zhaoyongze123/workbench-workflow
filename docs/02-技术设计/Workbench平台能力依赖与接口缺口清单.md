@@ -14,12 +14,13 @@
 | 编号 | 优先级 | 能力名称 | 平台现有接口参考（`Workbench-OpenAPI.md`） | 平台后端开发工作 | SDK 扩展工作 | APP 侧当前占位与接入点 |
 | --- | --- | --- | --- | --- | --- | --- |
 | **CAP-01** | **P0** | **Agent 目录查询（列表与详情）** | 已有 `GET /basilcraw/api/client/managed-agents`、`/agents`、`/{id}`（`oauthBearer`） | 开放面向应用发现的 Agent 列表与详情接口，补齐 `x-workbench-identity` 与 `agents.read` Scope，按用户权限过滤 | 新增 `listAgents` / `getAgent` 方法与 `agents.read` Scope | `GET /api/agents` -> `WorkbenchPort.listAgents()` / `getAgent()`（当前抛 `501`） |
-| **CAP-02** | **P0** | **Agent 执行与结果恢复增强（入口 A 契约化）** | 已有 `public/v1/agents/{agentId}/chat`、`client/chat/runs/{runId}` 及入口 A `/application/v1/agents/{agentCode}/chat` | 固化入口 A `x-workbench-identity` 与 `agents.invoke`、保障 `Idempotency-Key` 强幂等、支持用户委托身份执行 | 将入口 A 正式封装为 `invokeAgent` / `getAgentRun` 一等方法 | `WorkbenchPlatformAdapter.executeAgent` / `getExecution`（已持久化 `agent_executions`） |
+| **CAP-02** | **P0** | **Agent 执行与结果恢复增强（入口 A 契约化）** | 已有 `public/v1/agents/{agentId}/chat`、`client/chat/runs/{runId}` 及入口 A `/application/v1/agents/{agentCode}/chat` | 固化入口 A `x-workbench-identity` 与 `agents.invoke`、保障 `Idempotency-Key` 强幂等、支持用户委托身份、原生 `context` / `outputSchema` / `artifactRefs` / `attachments` 入参及 `structuredOutput` / `outputs` 返回 | 将入口 A 正式封装为 `invokeAgent` / `getAgentRun` 一等方法并支持上述结构化参数 | `WorkbenchPlatformAdapter.executeAgent` / `getExecution`（已持久化 `agent_executions`） |
 | **CAP-03** | **P0** | **离线用户委托（后台授权）** | 已有 `POST /basilcraw/api/client/application-authorizations`（短时一次性委托码）与 `/application/token` | 扩展长期可撤销的离线委托授权记录及 `POST /basilcraw/api/application/token` 换票协议 | 新增委托创建/撤销及 `asDelegatedUser` / 换票方法 | `WorkbenchPlatformPort.requestOfflineDelegation`（当前抛 `501`） |
 | **CAP-04** | **P1** | **Agent 执行取消** | 已有 `POST /client/chat/runs/{runId}/cancel` 与 `POST /public/v1/.../runs/{runId}/cancel` | 为入口 A 补齐 `POST /basilcraw/api/application/v1/agents/runs/{runId}/cancel` 及幂等终态语义 | 新增 `cancelAgentRun(runId)` 方法与 Scope | `WorkbenchPort.cancelExecution`（已在 `ExecutionsService.cancelRun` 接入调用，当前捕获 `501`） |
 | **CAP-05** | **P1** | **组织架构：用户与角色目录** | 仅有管理端 `GET /users`、`/roles`、`/departments`（`WORKBENCH_JSESSIONID`） | 新增最小化只读目录投影接口，避免直接暴露高权限管理接口 | 新增 `listDirectoryUsers` / `listDirectoryRoles` | `WorkbenchPlatformPort.listDirectoryUsers` / `listDirectoryRoles`（当前抛 `501`） |
 | **CAP-06** | **P1** | **交互式站内信 / 待办卡片（含直接审批/重试回调）** | 仅有用户读取侧 `GET /basilcraw/api/client/notifications`（列表/未读/已读） | 新增发送与更新可交互待办卡片接口；支持用户在站内信/待办中心直接点击「通过」「驳回」「重试」，由网关带用户身份回调 APP 并原地更新卡片 | 新增 `sendInboxNotification`、`updateInboxNotification` 与回调验签 `receiveNotificationAction` | `WorkbenchPlatformPort.sendInboxNotification`（当前抛 `501`）；APP 侧需新增动作回调端点 |
 | **CAP-07** | **P2** | **平台事件中心（双向发布与订阅分发）** | 当前无统一业务事件目录与订阅 CRUD（见 `Workbench-OpenAPI.md` 第 2 节） | 建设 Workbench Event Center：支持**主平台**与**接入 APP**双源事件注册、目录发现、权限控制、订阅管理、事件路由与可靠投递 | 新增事件注册/发布（`registerEventSchemas`/`publishEvent`）与目录订阅/验签（`listEventCatalog`/`subscribeEvent`/`receivePlatformEvent`） | `WorkbenchPlatformPort.subscribePlatformEvent`（当前抛 `501`） |
+| **CAP-08** | **P0** | **Agent 产物查询、资源引用与跨会话授权访问** | 已有用户读取侧 `GET /basilcraw/api/client/task-outputs/...` 与 `POST /client/chat/attachments/upload` | 开放应用/委托态产物列表/详情/下载接口，支持将上游会话生成的 `outputId` 跨会话只读挂载到下游独立 Agent 执行上下文 | 新增 `listAgentRunOutputs` / `getOutput` / `downloadOutput`，并在 `invokeAgent` 支持 `artifactRefs` | 当前仅能通过 `message` 文本传递上游变量，尚无跨会话产物授权挂载 |
 
 ---
 
@@ -161,7 +162,8 @@ getAgent(agentCode: string): Promise<WorkbenchAgentSummary | null>;
 - **核心诉求**：
   1. 将入口 A 正式纳入平台 OpenAPI（声明 `agents.invoke` Scope）与官方 SDK；
   2. 平台明确保证 `Idempotency-Key` / `requestId` 的服务端强幂等去重；
-  3. 配合 **CAP-03** 支持按工作流创建者用户委托身份执行 Agent。
+  3. 配合 **CAP-03** 支持按工作流创建者用户委托身份执行 Agent；
+  4. **原生支持结构化上下文、Output Schema 约束、附件与跨会话产物引用输入**（取代 APP 在 `message` 中拼接 Prompt 的兜底做法），并在终态返回 `structuredOutput` 与 `outputs[]`。
 
 #### 2. 建议 HTTP API 契约
 
@@ -169,12 +171,41 @@ getAgent(agentCode: string): Promise<WorkbenchAgentSummary | null>;
 - **Method & Path**：`POST /basilcraw/api/application/v1/agents/{agentCode}/chat`
 - **Metadata**：`x-workbench-identity: ["application", "user_delegated", "offline_user_delegated"]`，`x-workbench-required-scopes: ["agents.invoke"]`
 - **Headers**：`Authorization: Bearer <token>`、`Idempotency-Key: <string>`
-- **Request Body**：
+- **Request Body 字段**：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `message` | `string` | 是 | 发送给 Agent 的核心指令 |
+| `requestId` | `string` | 是 | 请求唯一标识，建议与 `Idempotency-Key` 一致 |
+| `conversationId` | `string` | 否 | 传入已有会话 ID 以复用上下文（Workflow `session='run'` 模式） |
+| `context` | `Record<string, unknown>` | 否 | 上游节点结构化变量注入（平台原生作为结构化上下文提供给 Agent，而非硬拼进 `message`） |
+| `outputSchema` | `Record<string, unknown>` | 否 | JSON Schema 结构化输出约束，平台/模型据此校验并生成 `structuredOutput` |
+| `artifactRefs` | `Array<{ outputId: string; alias?: string; accessMode?: 'read' }>` | 否 | 引用上游 Agent 运行生成的产物（见 **CAP-08**），平台校验权限后跨会话只读挂载至本次运行 |
+| `attachments` | `Array<{ fileId: string; name?: string }>` | 否 | 外部上传文件附件（关联平台文件上传/对象存储标识） |
+
+- **Request Body 示例**：
 ```json
 {
-  "message": "请审核报销单 #EXP-2026-001 并按 JSON Schema 输出结果",
-  "requestId": "wf-123:agent_1:0",
-  "conversationId": "conv_01J..."
+  "message": "请结合上游提取的报销明细和附件发票，给出最终审核结论",
+  "requestId": "wf-123:agent_2:0",
+  "context": {
+    "applicant": "张三",
+    "totalAmount": 1280
+  },
+  "outputSchema": {
+    "type": "object",
+    "required": ["approved", "reason"],
+    "properties": {
+      "approved": { "type": "boolean" },
+      "reason": { "type": "string" }
+    }
+  },
+  "artifactRefs": [
+    { "outputId": "out_01J...", "alias": "expense_items.xlsx", "accessMode": "read" }
+  ],
+  "attachments": [
+    { "fileId": "file_01J...", "name": "invoice.pdf" }
+  ]
 }
 ```
 - **Response `200 OK` / `202 Accepted`**：
@@ -203,6 +234,20 @@ getAgent(agentCode: string): Promise<WorkbenchAgentSummary | null>;
     "runId": "run_01J...",
     "status": "completed",
     "answer": "{\"approved\":true,\"reason\":\"单据齐全\"}",
+    "structuredOutput": {
+      "approved": true,
+      "reason": "单据齐全"
+    },
+    "outputs": [
+      {
+        "outputId": "out_02K...",
+        "type": "file",
+        "name": "audit-report.pdf",
+        "mimeType": "application/pdf",
+        "size": 48291,
+        "downloadUrl": "/basilcraw/api/application/v1/outputs/out_02K.../download"
+      }
+    ],
     "interactionRequired": false,
     "errorCode": null,
     "errorMessage": null
@@ -213,10 +258,34 @@ getAgent(agentCode: string): Promise<WorkbenchAgentSummary | null>;
 #### 3. 建议 `@basilos-ai/workbench-sdk` 接口签名
 
 ```ts
+export interface AgentArtifactRef {
+  outputId: string;
+  alias?: string;
+  accessMode?: 'read';
+}
+
+export interface AgentAttachmentRef {
+  fileId: string;
+  name?: string;
+}
+
+export interface AgentOutputSummary {
+  outputId: string;
+  type: 'file' | 'json' | 'text';
+  name: string;
+  mimeType?: string;
+  size?: number;
+  downloadUrl?: string;
+}
+
 export interface InvokeAgentRequest {
   agentCode: string;
   message: string;
   conversationId?: string;
+  context?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  artifactRefs?: AgentArtifactRef[];
+  attachments?: AgentAttachmentRef[];
   idempotencyKey: string;
 }
 
@@ -240,6 +309,8 @@ export interface AgentRunResult {
     | 'cancelled'
     | 'waiting_human';
   answer?: string;
+  structuredOutput?: Record<string, unknown> | null;
+  outputs?: AgentOutputSummary[];
   interactionRequired?: boolean;
   errorCode?: string | null;
   errorMessage?: string | null;
@@ -860,8 +931,77 @@ receivePlatformEvent(
 
 ---
 
+### CAP-08 `[P0]` Agent 产物查询、资源引用与跨会话授权访问
+
+#### 1. 业务场景与平台现状参考
+- **业务诉求**：多 Agent 协同编排时，上游 Agent A（位于 `session_A`）生成的文件型或结构化产物（如清洗后的 Excel、分析报告 PDF、中间 JSON），需要直接授权传递给下游独立 Agent B（位于 `session_B`）读取与继续加工，同时前端执行详情页需要展示并允许授权用户下载产物。
+- **平台现状**：`Workbench-OpenAPI.md` 中已有用户读取侧的 `clientTaskOutputs`（`GET /basilcraw/api/client/task-outputs/sessions/{sessionCode}`、`/{outputId}`、`/{outputId}/download`）以及 `POST /basilcraw/api/client/chat/attachments/upload`，但**缺少面向应用编排的按 `runId` 产物查询，以及“不下载重传、跨会话安全引用上游 `outputId`”的授权访问机制**。
+
+#### 2. 跨会话产物协同模型
+
+1. **产生产物**：Workflow 调用 Agent A（`run_A`，属于 `session_A`），平台在终态或产物接口返回产物元数据 `outputId`。
+2. **编排引用**：Workflow 不需要下载再重传大文件，只需在调用下游 Agent B（`run_B`，属于 `session_B`）时在 **CAP-02** 的 `artifactRefs` 中传入 `{ outputId, alias, accessMode: 'read' }`。
+3. **跨会话授权校验与挂载**：平台校验当前调用方（或 `offline_user_delegated` 被委托用户）确实对 `outputId` 拥有读取权限后，自动在 Agent B 的运行沙箱 / 文件上下文中以**只读**方式挂载该产物（路径使用 `alias` 或原文件名）；无权访问他人产物直接返回 `403`。
+
+#### 3. 建议 HTTP API 契约
+
+##### (1) 查询指定 Agent Run 的全部产物
+- **Method & Path**：`GET /basilcraw/api/application/v1/agents/runs/{runId}/outputs`
+- **Metadata**：`x-workbench-identity: ["application", "user_delegated", "offline_user_delegated"]`，`x-workbench-required-scopes: ["agents.outputs.read"]`
+- **Response `200 OK`**：
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "runId": "run_01J...",
+    "conversationId": "conv_01J...",
+    "items": [
+      {
+        "outputId": "out_01J...",
+        "type": "file",
+        "name": "expense_items.xlsx",
+        "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "size": 24576,
+        "createdAt": "2026-12-25T05:32:00.000Z"
+      }
+    ]
+  }
+}
+```
+
+##### (2) 查询单个产物详情与下载内容
+- **详情**：`GET /basilcraw/api/application/v1/outputs/{outputId}`（Scope：`agents.outputs.read`）
+- **下载**：`GET /basilcraw/api/application/v1/outputs/{outputId}/download`（Scope：`agents.outputs.read`，返回二进制文件流或带短效签名的下载响应；越权访问他人产物返回 `403`，不存在返回 `404`）
+
+#### 4. 建议 `@basilos-ai/workbench-sdk` 接口签名
+
+```ts
+export interface AgentOutputArtifact {
+  outputId: string;
+  runId: string;
+  conversationId: string;
+  type: 'file' | 'json' | 'text';
+  name: string;
+  mimeType?: string;
+  size?: number;
+  createdAt: string;
+}
+
+listAgentRunOutputs(runId: string): Promise<AgentOutputArtifact[]>;
+getOutput(outputId: string): Promise<AgentOutputArtifact | null>;
+downloadOutput(outputId: string): Promise<Response>;
+```
+
+#### 5. 验收用例
+1. **跨会话引用协同**：Agent A 在 `session_A` 生成 `expense_items.xlsx`（`out_01J...`），Workflow 仅传递 `artifactRefs: [{ outputId: "out_01J...", alias: "items.xlsx" }]` 调用独立的 Agent B（`session_B`），Agent B 成功读取 `items.xlsx` 内容并完成分析。
+2. **跨用户权限隔离**：用户 B 尝试在 `artifactRefs` 或 `downloadOutput` 中引用属于用户 A 且未授权的 `outputId`，平台严格返回 `403`；不存在的 `outputId` 返回 `404`。
+3. **结构化输出约束**：调用 `invokeAgent` 传入 `outputSchema` 时，平台返回的 `structuredOutput` 严格符合 JSON Schema 约定。
+
+---
+
 ## 4. 分期交付与联调验收顺序
 
-1. **第一阶段（P0 核心闭环）**：交付 **CAP-01（Agent 目录）**、**CAP-02（入口 A 强幂等与 SDK 化）**、**CAP-03（离线用户委托）**，打通“画布选真实 Agent -> 定时/触发器按创建者权限安全运行 -> 故障重试零重复副作用”。
+1. **第一阶段（P0 核心闭环）**：交付 **CAP-01（Agent 目录）**、**CAP-02（入口 A 强幂等、原生结构化入参与 SDK 化）**、**CAP-03（离线用户委托）**、**CAP-08（Agent 产物查询与跨会话授权引用）**，打通“画布选真实 Agent -> 定时/触发器按创建者权限安全运行 -> 多独立 Agent 间结构化数据与文件产物协同”。
 2. **第二阶段（P1 协同与交互待办）**：交付 **CAP-04（Agent 取消）**、**CAP-05（只读用户/角色目录）**、**CAP-06（交互式站内信待办卡片与回调）**，实现人工审批在站内信内一键通过/驳回/重试并原地刷新卡片状态。
 3. **第三阶段（P2 事件驱动）**：交付 **CAP-07（平台事件中心）**，补全事件触发编排能力。
