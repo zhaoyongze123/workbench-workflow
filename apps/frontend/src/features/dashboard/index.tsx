@@ -111,11 +111,20 @@ export function Dashboard() {
   const failedRuns = summary?.runs.failed ?? 0
   const runningRuns = summary?.runs.running ?? 0
   const completedRuns = summary?.runs.completed ?? 0
+  const pausedRuns = summary?.runs.paused ?? 0
+  const cancelledRuns = summary?.runs.cancelled ?? 0
+  const unknownRuns = summary?.runs.unknown ?? 0
   const recentWindowTotal = summary?.runs.recentWindowTotal ?? 0
+  const successRateDenominator = completedRuns + failedRuns
   const successRate =
-    recentWindowTotal > 0
-      ? Math.round((completedRuns / recentWindowTotal) * 100)
-      : 100
+    successRateDenominator > 0
+      ? `${Math.round((completedRuns / successRateDenominator) * 100)}%`
+      : '暂无数据'
+  const recentProductionFailureSearch = {
+    kind: 'production' as const,
+    status: 'UNSUCCESSFUL' as const,
+    from: new Date(Date.now() - 86400000).toISOString(),
+  }
 
   const chartData = useMemo(() => {
     const raw = summary?.dailyRuns ?? []
@@ -126,6 +135,17 @@ export function Dashboard() {
       test: item.test ?? 0,
     }))
   }, [summary?.dailyRuns, timeRange])
+  const selectedRangeTotals = useMemo(
+    () =>
+      chartData.reduce(
+        (totals, item) => ({
+          production: totals.production + item.production,
+          test: totals.test + item.test,
+        }),
+        { production: 0, test: 0 },
+      ),
+    [chartData],
+  )
 
   const workflows = workflowsQuery.data ?? []
   const failedList = summary?.recentFailedRuns ?? []
@@ -265,7 +285,7 @@ export function Dashboard() {
                   <span>近期运行样本 {recentWindowTotal} 次</span>
                   <Link
                     className='inline-flex items-center gap-1 font-medium text-foreground hover:underline'
-                    search={failedRuns > 0 ? { status: 'FAILED' } : undefined}
+                    search={failedRuns > 0 ? recentProductionFailureSearch : undefined}
                     to='/executions'
                   >
                     查看
@@ -284,14 +304,18 @@ export function Dashboard() {
                   </CardTitle>
                   <CardAction>
                     <Badge variant='outline' className='tabular-nums'>
-                      成功率 {successRate}%
+                      成功率 {successRate}
                     </Badge>
                   </CardAction>
                 </CardHeader>
                 <CardFooter className='flex items-center justify-between text-xs text-muted-foreground tabular-nums'>
-                  <span>
-                    累计 {summary.runs.total}
-                    {runningRuns > 0 ? ` · ${runningRuns} 运行中` : ''}
+                  <span className='flex flex-col gap-1'>
+                    <span>
+                      完成 {completedRuns} · 失败 {failedRuns} · 运行中 {runningRuns}
+                    </span>
+                    <span>
+                      暂停 {pausedRuns} · 取消 {cancelledRuns} · 未知 {unknownRuns}
+                    </span>
                   </span>
                   <Link
                     className='inline-flex items-center gap-1 font-medium text-foreground hover:underline'
@@ -369,7 +393,7 @@ export function Dashboard() {
             <CardHeader>
               <CardTitle className='text-base'>运行趋势</CardTitle>
               <CardDescription className='tabular-nums'>
-                正式 {summary.runs.production} · 测试 {summary.runs.test}
+                正式 {selectedRangeTotals.production} · 测试 {selectedRangeTotals.test}
               </CardDescription>
               <CardAction>
                 <AnimatedSegmentedControl
@@ -472,7 +496,7 @@ export function Dashboard() {
                       </CardTitle>
                     </div>
                     <Button size='sm' variant='ghost' asChild>
-                      <Link search={{ status: 'FAILED' }} to='/executions'>
+                      <Link search={recentProductionFailureSearch} to='/executions'>
                         全部异常
                         <ArrowRight data-icon='inline-end' />
                       </Link>
