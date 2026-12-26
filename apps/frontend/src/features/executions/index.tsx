@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'motion/react'
@@ -120,7 +120,6 @@ import {
   useGlobalRunsQuery,
   useRunDetailQuery,
   useRunEventsQuery,
-  useWorkflowDetailQuery,
   useWorkflowsQuery,
 } from '@/features/operations/queries'
 import {
@@ -145,6 +144,9 @@ export interface ExecutionsSearch {
   workflowId?: string
   kind?: string
   source?: string
+  from?: string
+  to?: string
+  keyword?: string
   runId?: string
   page?: number
   pageSize?: number
@@ -163,7 +165,7 @@ const STATUS_OPTIONS = [
   { value: 'RUNNING', label: '运行中' },
   { value: 'PAUSED', label: '已暂停' },
   { value: 'COMPLETED', label: '已完成' },
-  { value: 'FAILED', label: '失败' },
+  { value: 'UNSUCCESSFUL', label: '失败与超时' },
   { value: 'TERMINATED', label: '已终止' },
 ]
 
@@ -277,12 +279,19 @@ export function ExecutionsPage({
   const currentPage = Math.max(1, search.page ?? 1)
   const offset = (currentPage - 1) * pageSize
 
-  const [keyword, setKeyword] = useState('')
+  const [keyword, setKeyword] = useState(search.keyword ?? '')
   const [sorting, setSorting] = useState<SortingState>([])
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
   const [rowSelection, setRowSelection] = useState<Record<string, boolean>>({})
   const [bulkCancelOpen, setBulkCancelOpen] = useState(false)
   const [bulkActing, setBulkActing] = useState(false)
+  const [rerunResults, setRerunResults] = useState<Array<{
+    runId: string
+    name: string
+    status: 'pending' | 'running' | 'success' | 'failed' | 'skipped'
+    message?: string
+  }>>([])
+  const [rerunReportOpen, setRerunReportOpen] = useState(false)
   const [refreshSuccess, setRefreshSuccess] = useState(false)
 
   useEffect(() => {
@@ -309,33 +318,27 @@ export function ExecutionsPage({
   const workflowsQuery = useWorkflowsQuery()
   const workflows = workflowsQuery.data ?? []
 
-  const filters = useMemo<opsApi.GlobalRunFilters>(
+  const filters = useMemo<opsApi.GlobalRunFilters & { keyword?: string }>(
     () => ({
-      status: search.status,
+      status: search.status === 'FAILED' ? 'UNSUCCESSFUL' : search.status,
       workflowId: search.workflowId,
       kind: search.kind,
       source: search.source,
+      from: search.from,
+      to: search.to,
+      keyword: search.keyword,
       limit: pageSize,
       offset,
     }),
-    [search.status, search.workflowId, search.kind, search.source, pageSize, offset]
+    [search.status, search.workflowId, search.kind, search.source, search.from, search.to, search.keyword, pageSize, offset]
   )
 
   const runsQuery = useGlobalRunsQuery(filters)
-  const items = runsQuery.data?.items ?? []
+  const items = useMemo(() => runsQuery.data?.items ?? [], [runsQuery.data?.items])
   const total = runsQuery.data?.total ?? 0
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
 
-  const visibleItems = useMemo(() => {
-    const q = keyword.trim().toLowerCase()
-    if (!q) return items
-    return items.filter(
-      (run) =>
-        (run.workflowName ?? '').toLowerCase().includes(q) ||
-        run.workflowId.toLowerCase().includes(q) ||
-        run.runId.toLowerCase().includes(q)
-    )
-  }, [items, keyword])
+  const visibleItems = items
 
   const activeRunId = search.runId ?? null
   const detailOpen = Boolean(activeRunId)
@@ -356,8 +359,25 @@ export function ExecutionsPage({
     enabled: detailOpen && detailTab === 'events',
   })
   const events = eventsQuery.data ?? []
-  const workflowDetailQuery = useWorkflowDetailQuery(detail?.workflowId ?? null)
-  const workflowDetail = workflowDetailQuery.data ?? null
+  const workflowSnapshot = detail?.definitionSnapshot ?? null
+
+  useEffect(() => {
+    setKeyword(search.keyword ?? '')
+  }, [search.keyword])
+
+  useEffect(() => {
+    const next = keyword.trim()
+    if (next === (search.keyword ?? '')) return
+    const timer = window.setTimeout(() => {
+      setRowSelection({})
+      onSearchChange({ ...search, keyword: next || undefined, page: 1 })
+    }, 350)
+    return () => window.clearTimeout(timer)
+  }, [keyword, search, onSearchChange])
+
+  useEffect(() => {
+    setRowSelection({})
+  }, [search.page, search.pageSize, search.status, search.workflowId, search.kind, search.source, search.from, search.to, search.keyword])
 
   const updateFilter = (patch: Partial<ExecutionsSearch>) => {
     setRowSelection({})
@@ -370,54 +390,65 @@ export function ExecutionsPage({
     onSearchChange({ pageSize: search.pageSize })
   }
 
-  const openDetail = (runId: string, tab: DetailTab = 'overview') => {
-    setDetailTab(tab)
-    setFocusedNodeId(null)
-    if (search.runId !== runId) {
-      onSearchChange({ ...search, runId })
-    }
-  }
-
-  const handleAction = async (
-    action: 'cancel' | 'pause' | 'resume' | 'retry' | 'rerun',
-    targetRunId?: string
-  ) => {
-    const runId = targetRunId ?? detail?.runId
-    if (!runId) return
-    setActing(action)
-    try {
-      if (action === 'rerun') {
-        const result = await opsApi.rerunRun(runId)
-        await invalidateRunData(queryClient, result.runId)
-        toast.success('已启动新的运行', {
-          action: {
-            label: '查看新运行',
-            onClick: () => openDetail(result.runId),
-          },
-        })
-      } else {
-        await opsApi.controlRun(runId, action)
-        await invalidateRunData(queryClient, runId)
-        toast.success(
-          action === 'cancel'
-            ? '已请求取消运行'
-            : action === 'pause'
-              ? '已暂停运行'
-              : action === 'resume'
-                ? '已恢复运行'
-                : '已请求重试失败任务'
-        )
+  const openDetail = useCallback(
+    (runId: string, tab: DetailTab = 'overview') => {
+      setDetailTab(tab)
+      setFocusedNodeId(null)
+      if (search.runId !== runId) {
+        onSearchChange({ ...search, runId })
       }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-    } finally {
-      setActing(null)
-      setCancelOpen(false)
-    }
-  }
+    },
+    [onSearchChange, search]
+  )
+
+  const handleAction = useCallback(
+    async (
+      action: 'cancel' | 'pause' | 'resume' | 'retry' | 'rerun',
+      targetRunId?: string
+    ) => {
+      const runId = targetRunId ?? detail?.runId
+      if (!runId) return
+      const targetRun = items.find((run) => run.runId === runId) ?? detail
+      if (action === 'rerun' && targetRun?.kind === 'test') {
+        toast.error('草稿测试记录不能重新执行')
+        return
+      }
+      setActing(action)
+      try {
+        if (action === 'rerun') {
+          const result = await opsApi.rerunRun(runId)
+          await invalidateRunData(queryClient, result.runId)
+          toast.success('已启动新的运行', {
+            action: {
+              label: '查看新运行',
+              onClick: () => openDetail(result.runId),
+            },
+          })
+        } else {
+          await opsApi.controlRun(runId, action)
+          await invalidateRunData(queryClient, runId)
+          toast.success(
+            action === 'cancel'
+              ? '已请求取消运行'
+              : action === 'pause'
+                ? '已暂停运行'
+                : action === 'resume'
+                  ? '已恢复运行'
+                  : '已请求重试失败任务'
+          )
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err))
+      } finally {
+        setActing(null)
+        setCancelOpen(false)
+      }
+    },
+    [detail, items, openDetail, queryClient]
+  )
 
   const resolveNodeLabel = (nodeId: string): string => {
-    const node = workflowDetail?.canvas.nodes.find((item) => item.id === nodeId)
+    const node = workflowSnapshot?.canvas.nodes.find((item) => item.id === nodeId)
     return node?.label ?? nodeId
   }
 
@@ -426,14 +457,14 @@ export function ExecutionsPage({
     referenceTaskName: string | null
     inputData: Record<string, unknown>
   }) => {
-    if (!workflowDetail) {
-      toast.error('工作流配置尚未加载，请稍后重试')
+    if (!workflowSnapshot) {
+      toast.error('本次运行没有流程快照，无法提交人工任务')
       return
     }
     const nodeId = task.referenceTaskName
       ? task.referenceTaskName.replace(/(__\d+)+$/, '')
       : ''
-    const nodeConfig = workflowDetail.business.nodes[nodeId]
+    const nodeConfig = workflowSnapshot.business.nodes[nodeId]
     const humanConfig =
       nodeConfig && nodeConfig.kind === 'human' ? nodeConfig : undefined
     setHumanTask({
@@ -511,7 +542,7 @@ export function ExecutionsPage({
                   {run.workflowName ?? run.workflowId}
                 </span>
                 <Badge className='h-4 px-1 text-[10px] tabular-nums' variant='outline'>
-                  v{run.workflowVersion}
+                  v{run.versionLabel ?? run.workflowVersion}
                 </Badge>
               </div>
               <span className='font-mono text-xs text-muted-foreground'>
@@ -635,12 +666,14 @@ export function ExecutionsPage({
                     <Eye className='size-4' />
                     查看详情
                   </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={() => void handleAction('rerun', run.runId)}
-                  >
-                    <RotateCcw className='size-4' />
-                    重新执行
-                  </DropdownMenuItem>
+                  {run.kind === 'production' && (
+                    <DropdownMenuItem
+                      onClick={() => void handleAction('rerun', run.runId)}
+                    >
+                      <RotateCcw className='size-4' />
+                      重新执行
+                    </DropdownMenuItem>
+                  )}
                   {active && (
                     <DropdownMenuItem
                       className='text-destructive focus:text-destructive'
@@ -667,8 +700,7 @@ export function ExecutionsPage({
         },
       },
     ],
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    []
+    [handleAction, openDetail]
   )
 
   const table = useReactTable({
@@ -711,17 +743,41 @@ export function ExecutionsPage({
   const selectedActiveRuns = selectedRuns.filter((run) =>
     isActiveRunStatus(run.status)
   )
+  const selectedProductionRuns = selectedRuns.filter(
+    (run) => run.kind === 'production'
+  )
 
   const handleBulkRerun = async () => {
-    if (selectedRuns.length === 0) return
+    if (selectedProductionRuns.length === 0) return
+    const initialResults = selectedRuns.map((run) => ({
+      runId: run.runId,
+      name: run.workflowName ?? run.workflowId,
+      status: run.kind === 'test' ? ('skipped' as const) : ('pending' as const),
+      ...(run.kind === 'test' ? { message: '草稿测试记录不可重跑，已跳过' } : {}),
+    }))
+    setRerunResults(initialResults)
+    setRerunReportOpen(true)
     setBulkActing(true)
     try {
-      await Promise.all(selectedRuns.map((run) => opsApi.rerunRun(run.runId)))
+      for (const run of selectedProductionRuns) {
+        setRerunResults((current) => current.map((item) =>
+          item.runId === run.runId ? { ...item, status: 'running' } : item
+        ))
+        try {
+          const result = await opsApi.rerunRun(run.runId)
+          setRerunResults((current) => current.map((item) =>
+            item.runId === run.runId ? { ...item, status: 'success', message: `新运行 ${result.runId}` } : item
+          ))
+        } catch (err) {
+          setRerunResults((current) => current.map((item) =>
+            item.runId === run.runId ? { ...item, status: 'failed', message: err instanceof Error ? err.message : String(err) } : item
+          ))
+        }
+      }
       await invalidateRunData(queryClient)
       table.resetRowSelection()
-      toast.success(`已重新发起 ${selectedRuns.length} 条运行`)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '批量重跑失败')
+      toast.error(err instanceof Error ? err.message : '批量重跑结果刷新失败')
     } finally {
       setBulkActing(false)
     }
@@ -750,19 +806,25 @@ export function ExecutionsPage({
       search.status ||
       search.workflowId ||
       search.kind ||
-      search.source
+      search.source ||
+      search.from ||
+      search.to
   )
 
-  const startSchema = getStartSchema(workflowDetail?.business)
+  const startSchema = getStartSchema(workflowSnapshot?.business)
   const inputLabels = Object.fromEntries(
-    startSchema.map((field) => [
-      field.name,
-      field.label?.trim() || field.description?.trim() || field.name,
-    ])
+    Object.keys(detail?.input ?? {}).map((name) => [name, name])
   )
+  for (const field of startSchema) {
+    inputLabels[field.name] = field.label?.trim() || field.description?.trim() || field.name
+  }
   const outputLabels = useMemo(() => {
-    const map: Record<string, string> = {}
-    const nodes = workflowDetail?.business?.nodes
+    const map: Record<string, string> = Object.fromEntries(
+      (detail?.tasks ?? []).flatMap((task) =>
+        Object.keys(task.outputData ?? {}).map((name) => [name, name])
+      )
+    )
+    const nodes = workflowSnapshot?.business.nodes
     if (!nodes) return map
     for (const config of Object.values(nodes)) {
       if (config.kind === 'end') {
@@ -780,7 +842,7 @@ export function ExecutionsPage({
       }
     }
     return map
-  }, [workflowDetail])
+  }, [detail?.tasks, workflowSnapshot])
   const pendingTasks = detail
     ? detail.tasks.filter((task) => isPendingHumanTask(task))
     : []
@@ -823,11 +885,27 @@ export function ExecutionsPage({
             placeholder='搜索工作流或 Run ID...'
             value={keyword}
           />
+          <Input
+            aria-label='开始日期'
+            className='h-8 w-full sm:w-36'
+            max={search.to?.slice(0, 10)}
+            onChange={(event) => updateFilter({ from: event.target.value || undefined })}
+            type='date'
+            value={search.from?.slice(0, 10) ?? ''}
+          />
+          <Input
+            aria-label='结束日期'
+            className='h-8 w-full sm:w-36'
+            min={search.from?.slice(0, 10)}
+            onChange={(event) => updateFilter({ to: event.target.value || undefined })}
+            type='date'
+            value={search.to?.slice(0, 10) ?? ''}
+          />
           <SingleFacetFilter
             onChange={(status) => updateFilter({ status })}
             options={STATUS_OPTIONS}
             title='状态'
-            value={search.status}
+            value={search.status === 'FAILED' ? 'UNSUCCESSFUL' : search.status}
           />
           <SingleFacetFilter
             onChange={(workflowId) => updateFilter({ workflowId })}
@@ -997,7 +1075,7 @@ export function ExecutionsPage({
                           {run.workflowName ?? run.workflowId}
                         </CardTitle>
                         <CardDescription className='text-xs tabular-nums'>
-                          v{run.workflowVersion} ·{' '}
+                          v{run.versionLabel ?? run.workflowVersion} ·{' '}
                           {run.kind === 'test' ? '草稿测试' : '正式运行'} ·{' '}
                           {sourceLabel(run.source)}
                         </CardDescription>
@@ -1042,13 +1120,16 @@ export function ExecutionsPage({
       <DataTableBulkActions entityName='运行' table={table}>
         <AnimatedIconTrigger asChild state={bulkActing ? 'loading' : 'idle'}>
           <Button
-            disabled={bulkActing}
+            disabled={bulkActing || selectedProductionRuns.length === 0}
             onClick={() => void handleBulkRerun()}
             size='sm'
             variant='outline'
           >
             <AnimatedRotateCcwIcon className='size-3.5' />
             重新执行
+            {selectedRuns.some((run) => run.kind === 'test') && (
+              <span className='ms-1 text-muted-foreground'>（测试记录将跳过）</span>
+            )}
           </Button>
         </AnimatedIconTrigger>
         {selectedActiveRuns.length > 0 && (
@@ -1092,7 +1173,6 @@ export function ExecutionsPage({
         open={detailOpen}
         outputLabels={outputLabels}
         pendingTasks={pendingTasks}
-        workflowDetail={workflowDetail}
       />
 
       <ConfirmDialog
@@ -1112,6 +1192,41 @@ export function ExecutionsPage({
         open={bulkCancelOpen}
         title='确认批量取消运行？'
       />
+
+      <Dialog
+        onOpenChange={(open) => {
+          if (!bulkActing) setRerunReportOpen(open)
+        }}
+        open={rerunReportOpen}
+      >
+        <DialogContent className='max-h-[80vh] overflow-y-auto sm:max-w-2xl'>
+          <DialogHeader>
+            <DialogTitle>批量重新执行结果</DialogTitle>
+            <DialogDescription>
+              正式运行已逐项处理；草稿测试记录不会进入正式执行。
+            </DialogDescription>
+          </DialogHeader>
+          <div className='flex flex-col gap-2'>
+            {rerunResults.map((item) => (
+              <div className='flex flex-col gap-1 rounded-md border p-3 sm:flex-row sm:items-center sm:justify-between' key={item.runId}>
+                <div className='min-w-0'>
+                  <div className='truncate text-sm font-medium'>{item.name}</div>
+                  <div className='truncate font-mono text-xs text-muted-foreground'>{item.runId}</div>
+                  {item.message && <div className='mt-1 break-words text-xs text-muted-foreground'>{item.message}</div>}
+                </div>
+                <Badge variant={item.status === 'failed' ? 'destructive' : item.status === 'success' ? 'default' : 'secondary'}>
+                  {{ pending: '等待', running: '处理中', success: '已启动', failed: '失败', skipped: '已跳过' }[item.status]}
+                </Badge>
+              </div>
+            ))}
+          </div>
+          <DialogFooter>
+            <Button disabled={bulkActing} onClick={() => setRerunReportOpen(false)}>
+              关闭
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         onOpenChange={(open) => {

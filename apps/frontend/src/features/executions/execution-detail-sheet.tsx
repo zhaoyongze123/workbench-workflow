@@ -63,7 +63,6 @@ interface ExecutionDetailSheetProps {
   isLoading: boolean
   isError: boolean
   error: unknown
-  workflowDetail: workflowsApi.WorkflowDraftResponse | null | undefined
   events: Array<{ timestamp: number; message: string }>
   eventsLoaded: boolean
   detailTab: ExecutionDetailTab
@@ -93,7 +92,6 @@ export function ExecutionDetailSheet({
   isLoading,
   isError,
   error,
-  workflowDetail,
   events,
   eventsLoaded,
   detailTab,
@@ -108,6 +106,7 @@ export function ExecutionDetailSheet({
   inputLabels,
   outputLabels,
 }: ExecutionDetailSheetProps) {
+  const definitionSnapshot = detail?.definitionSnapshot ?? null
   return (
     <Sheet onOpenChange={onOpenChange} open={open}>
       <SheetContent
@@ -129,7 +128,7 @@ export function ExecutionDetailSheet({
             </div>
             <SheetDescription className='tabular-nums'>
               {detail
-                ? `${detail.workflowName ?? detail.workflowId} · v${detail.workflowVersion} · ${detail.kind === 'test' ? '草稿测试' : '正式运行'} · ${sourceLabel(detail.source)}`
+                ? `${detail.workflowName ?? detail.workflowId} · v${detail.versionLabel ?? detail.workflowVersion} · ${detail.kind === 'test' ? '草稿测试' : '正式运行'} · ${sourceLabel(detail.source)}`
                 : '正在读取运行详情…'}
             </SheetDescription>
           </SheetHeader>
@@ -200,7 +199,7 @@ export function ExecutionDetailSheet({
                     重试失败步骤
                   </Button>
                 )}
-                <AnimatedIconTrigger
+                {detail.kind === 'production' && <AnimatedIconTrigger
                   asChild
                   state={acting === 'rerun' ? 'loading' : 'idle'}
                 >
@@ -213,7 +212,7 @@ export function ExecutionDetailSheet({
                     <AnimatedRotateCcwIcon className='size-3.5' />
                     重新执行
                   </Button>
-                </AnimatedIconTrigger>
+                </AnimatedIconTrigger>}
                 {isActiveRunStatus(detail.status) && (
                   <Button
                     disabled={acting !== null}
@@ -255,6 +254,15 @@ export function ExecutionDetailSheet({
           </div>
         ) : detail ? (
           <div className='flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4'>
+
+            {!definitionSnapshot && (
+              <Alert>
+                <AlertTitle>本次运行没有保存流程快照</AlertTitle>
+                <AlertDescription>
+                  拓扑和配置字段标签无法按历史版本还原；下方仍展示本次运行实际记录的输入、输出与任务。
+                </AlertDescription>
+              </Alert>
+            )}
 
             {detail.reasonForIncompletion && (
               <Alert variant='destructive'>
@@ -310,12 +318,12 @@ export function ExecutionDetailSheet({
 
               <TabsContent className='mt-4' value='overview'>
                 <div className='flex flex-col gap-5'>
-                  {workflowDetail && (
+                  {definitionSnapshot ? (
                     <Suspense
                       fallback={<Skeleton className='h-64 w-full rounded-lg' />}
                     >
                       <LazyExecutionTopology
-                        canvas={workflowDetail.canvas}
+                        canvas={definitionSnapshot.canvas}
                         onSelectNode={(nodeId) => {
                           onFocusedNodeIdChange(nodeId)
                           onDetailTabChange('tasks')
@@ -324,7 +332,7 @@ export function ExecutionDetailSheet({
                         selectedNodeId={focusedNodeId}
                       />
                     </Suspense>
-                  )}
+                  ) : null}
 
                   <div className='flex flex-col gap-2'>
                     <span className='text-sm font-medium'>启动输入</span>
@@ -382,8 +390,8 @@ export function ExecutionDetailSheet({
 
               <TabsContent className='mt-4' value='tasks'>
                 <ExecutionStepsView
-                  business={workflowDetail?.business}
-                  canvas={workflowDetail?.canvas}
+                  business={definitionSnapshot?.business}
+                  canvas={definitionSnapshot?.canvas}
                   focusedNodeId={focusedNodeId}
                   onCompleteHuman={onOpenHumanDialog}
                   runId={detail.runId}
