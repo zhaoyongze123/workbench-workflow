@@ -111,25 +111,58 @@ export interface SchemaValidationIssue {
   message: string;
 }
 
+/** 应用字段及其嵌套对象默认值，供定义校验和启动输入共用同一套规则。 */
+export function applySchemaDefaults(field: SchemaField, value: JsonValue): JsonValue {
+  if (
+    field.type === 'object' &&
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value)
+  ) {
+    const result = { ...value };
+    for (const nestedField of field.fields ?? []) {
+      if (result[nestedField.name] === undefined && nestedField.defaultValue !== undefined) {
+        result[nestedField.name] = structuredClone(nestedField.defaultValue);
+      }
+      if (result[nestedField.name] !== undefined) {
+        result[nestedField.name] = applySchemaDefaults(nestedField, result[nestedField.name]);
+      }
+    }
+    return result;
+  }
+  if (field.type === 'array' && field.itemType === 'object' && Array.isArray(value)) {
+    return value.map((item) =>
+      item !== null && typeof item === 'object' && !Array.isArray(item)
+        ? applySchemaDefaults({ name: field.name, type: 'object', fields: field.fields }, item)
+        : item,
+    );
+  }
+  return value;
+}
+
 /** 按输出约定校验真实返回值；缺失必填字段或类型不符时返回问题列表，不做静默兜底 */
 export function validateValueAgainstSchema(
   value: unknown,
   schema: SchemaField[],
+  direction: 'input' | 'output' = 'output',
 ): SchemaValidationIssue[] {
   const issues: SchemaValidationIssue[] = [];
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return [{ path: [], message: '输出必须是 JSON 对象' }];
+    return [{ path: [], message: `${direction === 'input' ? '输入' : '输出'}必须是 JSON 对象` }];
   }
   const record = value as Record<string, unknown>;
   for (const field of schema) {
     const fieldValue = record[field.name];
     if (fieldValue === undefined) {
       if (field.required) {
-        issues.push({ path: [field.name], message: '缺少必填输出字段' });
+        issues.push({
+          path: [field.name],
+          message: `缺少必填${direction === 'input' ? '输入' : '输出'}字段`,
+        });
       }
       continue;
     }
-    validateFieldValue(fieldValue, field, [field.name], issues);
+    validateFieldValue(fieldValue, field, [field.name], issues, direction);
   }
   return issues;
 }
@@ -139,6 +172,7 @@ function validateFieldValue(
   field: SchemaField,
   path: string[],
   issues: SchemaValidationIssue[],
+  direction: 'input' | 'output' = 'output',
 ): void {
   switch (field.type) {
     case 'string':
@@ -164,7 +198,7 @@ function validateFieldValue(
         return;
       }
       if (field.fields && field.fields.length > 0) {
-        const nested = validateValueAgainstSchema(fieldValue, field.fields);
+        const nested = validateValueAgainstSchema(fieldValue, field.fields, direction);
         for (const issue of nested) {
           issues.push({ path: [...path, ...issue.path], message: issue.message });
         }
@@ -183,7 +217,7 @@ function validateFieldValue(
             return;
           }
           if (field.fields && field.fields.length > 0) {
-            const nested = validateValueAgainstSchema(item, field.fields);
+            const nested = validateValueAgainstSchema(item, field.fields, direction);
             for (const issue of nested) {
               issues.push({ path: [...path, String(index), ...issue.path], message: issue.message });
             }
@@ -218,7 +252,8 @@ export function validateSchemaDefinition(schema: SchemaField[]): SchemaValidatio
     names.add(field.name);
     if (field.defaultValue !== undefined) {
       const defaultIssues: SchemaValidationIssue[] = [];
-      validateFieldValue(field.defaultValue, field, [field.name], defaultIssues);
+      const defaultValue = applySchemaDefaults(field, field.defaultValue);
+      validateFieldValue(defaultValue, field, [field.name], defaultIssues, 'input');
       issues.push(...defaultIssues.map((issue) => ({
         ...issue,
         message: `默认值不符合字段定义：${issue.message}`,

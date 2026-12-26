@@ -2,7 +2,7 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { validateWorkflowDraft } from './validation.js';
 import { validateStartInput } from './business.js';
-import { validateSchemaDefinition } from './schema.js';
+import { validateSchemaDefinition, validateValueAgainstSchema } from './schema.js';
 import type { EditorCanvasDocument } from './canvas.js';
 import type { WorkbenchBusinessConfig } from './business.js';
 
@@ -62,7 +62,10 @@ test('validateStartInput recursively checks arrays, objects and applies valid ne
 
   const invalidObject = validateStartInput({ scores: [1], orders: [{}] }, inputSchema);
   assert.equal(invalidObject.ok, false);
-  if (!invalidObject.ok) assert.match(invalidObject.message, /orders\.0\.id/);
+  if (!invalidObject.ok) {
+    assert.match(invalidObject.message, /orders\.0\.id/);
+    assert.match(invalidObject.message, /缺少必填输入字段/);
+  }
 
   const valid = validateStartInput({ scores: [1], orders: [{ id: 'a' }] }, inputSchema);
   assert.equal(valid.ok, true);
@@ -76,11 +79,72 @@ test('validateSchemaDefinition rejects a default that violates its declared type
   assert.ok(issues.some((issue) => issue.path.join('.') === 'count'));
 });
 
+test('validateSchemaDefinition and validateStartInput apply nested defaults consistently', () => {
+  const inputSchema = [
+    {
+      name: 'options',
+      type: 'object' as const,
+      required: true,
+      defaultValue: {},
+      fields: [
+        { name: 'mode', type: 'string' as const, required: true, defaultValue: 'safe' },
+      ],
+    },
+    {
+      name: 'orders',
+      type: 'array' as const,
+      itemType: 'object' as const,
+      required: true,
+      defaultValue: [{}],
+      fields: [
+        { name: 'id', type: 'string' as const, required: true, defaultValue: 'default-id' },
+      ],
+    },
+  ];
+  assert.deepEqual(validateSchemaDefinition(inputSchema), []);
+  const result = validateStartInput({}, inputSchema);
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.deepEqual(result.value.options, { mode: 'safe' });
+    assert.deepEqual(result.value.orders, [{ id: 'default-id' }]);
+  }
+});
+
+test('validateValueAgainstSchema keeps output validation wording by default', () => {
+  const issues = validateValueAgainstSchema({}, [
+    { name: 'id', type: 'string', required: true },
+  ]);
+  assert.equal(issues[0]?.message, '缺少必填输出字段');
+});
+
 test('validateWorkflowDraft passes for a clean valid workflow', () => {
   const draft = createBaseWorkflow();
   const result = validateWorkflowDraft({ workflowId: 'wf-1', ...draft });
   assert.equal(result.valid, true);
   assert.equal(result.issues.filter((i) => i.severity === 'error').length, 0);
+});
+
+test('validateWorkflowDraft reports compiler physical variable key collisions', () => {
+  const draft = createBaseWorkflow();
+  draft.canvas.nodes.push({
+    id: 'loop_1',
+    kind: 'loop',
+    label: '循环',
+    position: { x: 700, y: 0 },
+  });
+  draft.business.nodes.loop_1 = {
+    kind: 'loop',
+    mode: 'collection',
+    collection: '${workflow.input.topic}',
+    maxIterations: 2,
+    variables: [
+      { name: 'a-b', type: 'string', initialValue: 'first' },
+      { name: 'a_b', type: 'string', initialValue: 'second' },
+    ],
+  };
+  const result = validateWorkflowDraft({ workflowId: 'wf-collision', ...draft });
+  assert.equal(result.valid, false);
+  assert.ok(result.issues.some((issue) => issue.message.includes('控制节点变量物理键冲突')));
 });
 
 test('validateWorkflowDraft rejects join waitFor=any and flags missing human roles vs unverified warning', () => {

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { editorCanvasDocumentSchema } from './canvas.js';
 import {
   FIELD_NAME_PATTERN,
+  applySchemaDefaults,
   entityIdSchema,
   jsonValueSchema,
   schemaFieldSchema,
@@ -259,9 +260,13 @@ export function validateStartInput(
     }
     const resolved = record[field.name];
     if (resolved !== undefined) {
-      const withDefaults = applyNestedDefaults(resolved, field);
+      const withDefaults = applySchemaDefaults(field, resolved);
       record[field.name] = withDefaults;
-      const issues = validateValueAgainstSchema({ [field.name]: withDefaults }, [field]);
+      const issues = validateValueAgainstSchema(
+        { [field.name]: withDefaults },
+        [field],
+        'input',
+      );
       if (issues.length > 0) {
         return {
           ok: false,
@@ -271,27 +276,4 @@ export function validateStartInput(
     }
   }
   return { ok: true, value: record };
-}
-
-function applyNestedDefaults(value: JsonValue, field: SchemaField): JsonValue {
-  if (field.type === 'object' && value !== null && typeof value === 'object' && !Array.isArray(value)) {
-    const result = { ...value };
-    for (const nestedField of field.fields ?? []) {
-      if (result[nestedField.name] === undefined && nestedField.defaultValue !== undefined) {
-        result[nestedField.name] = structuredClone(nestedField.defaultValue);
-      }
-      if (result[nestedField.name] !== undefined) {
-        result[nestedField.name] = applyNestedDefaults(result[nestedField.name], nestedField);
-      }
-    }
-    return result;
-  }
-  if (field.type === 'array' && field.itemType === 'object' && Array.isArray(value)) {
-    return value.map((item) =>
-      item !== null && typeof item === 'object' && !Array.isArray(item)
-        ? applyNestedDefaults(item, { name: field.name, type: 'object', fields: field.fields })
-        : item,
-    );
-  }
-  return value;
 }

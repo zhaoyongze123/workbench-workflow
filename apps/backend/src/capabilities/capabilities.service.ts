@@ -8,7 +8,10 @@ import {
 import { desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Actor } from '@basilos-ai/workbench-sdk';
-import { jsonValueSchema } from '@workbench-workflow/contracts';
+import {
+  jsonValueSchema,
+  type SchemaField,
+} from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
   workflowCapabilities,
@@ -342,11 +345,14 @@ export class CapabilitiesService {
       };
     }
     const latestManifest = buildManifest(workflow.publishedSnapshot);
+    const previousInputSchema =
+      getStartConfig(capability.snapshot as PublishedWorkflowSnapshot)?.inputSchema ?? [];
+    const latestInputSchema =
+      getStartConfig(workflow.publishedSnapshot)?.inputSchema ?? [];
     const differences = diffManifests(
       capability.manifest,
       latestManifest,
-      getStartConfig(workflow.publishedSnapshot)?.inputSchema ?? [],
-    );
+    ).concat(diffInputSchemas(previousInputSchema, latestInputSchema));
     return {
       capabilityId: capability.id,
       key: capability.key,
@@ -483,41 +489,12 @@ function isApplicationExplicitlyGranted(
   );
 }
 
-/** 兼容检查：已有输入字段不可删除或改类型；可选变必填不兼容；已有输出不可删除 */
+/** 输出仍按已发布能力 manifest 检查；输入必须比较两个版本快照中的完整 schema。 */
 function diffManifests(
   previous: CapabilityManifest,
   latest: CapabilityManifest,
-  latestInputSchema: Array<{ name: string; required?: boolean; defaultValue?: unknown }> = [],
 ): string[] {
   const differences: string[] = [];
-  const latestInputs = new Map(
-    latest.inputSchema.map((field) => [field.name, field]),
-  );
-  const latestDefinitions = new Map(latestInputSchema.map((field) => [field.name, field]));
-  for (const field of previous.inputSchema) {
-    const next = latestInputs.get(field.name);
-    if (!next) {
-      differences.push(`输入字段 ${field.name} 已在新版本删除`);
-      continue;
-    }
-    if (next.type !== field.type) {
-      differences.push(
-        `输入字段 ${field.name} 类型变化: ${field.type} → ${next.type}`,
-      );
-    }
-    if (
-      next.required &&
-      !field.required &&
-      latestDefinitions.get(field.name)?.defaultValue === undefined
-    ) {
-      differences.push(`输入字段 ${field.name} 由可选变为必填`);
-    }
-  }
-  const previousInputs = new Set(previous.inputSchema.map((field) => field.name));
-  for (const field of latestInputSchema) {
-    if (previousInputs.has(field.name) || !field.required || field.defaultValue !== undefined) continue;
-    differences.push(`新增必填输入字段 ${field.name} 没有默认值`);
-  }
   const latestOutputs = new Set(latest.outputs.map((output) => output.name));
   for (const output of previous.outputs) {
     if (!latestOutputs.has(output.name)) {
@@ -525,4 +502,60 @@ function diffManifests(
     }
   }
   return differences;
+}
+
+/** 比较实际发布快照中的完整 Start schema，包括数组元素、嵌套对象及默认值。 */
+function diffInputSchemas(previous: SchemaField[], latest: SchemaField[]): string[] {
+  const differences: string[] = [];
+  compareSchemaFields(previous, latest, '', differences);
+  return differences;
+}
+
+function compareSchemaFields(
+  previous: SchemaField[],
+  latest: SchemaField[],
+  prefix: string,
+  differences: string[],
+): void {
+  const latestByName = new Map(latest.map((field) => [field.name, field]));
+  const previousNames = new Set(previous.map((field) => field.name));
+  for (const field of previous) {
+    const path = prefix ? `${prefix}.${field.name}` : field.name;
+    const next = latestByName.get(field.name);
+    if (!next) {
+      differences.push(`输入字段 ${path} 已在新版本删除`);
+      continue;
+    }
+    if (field.type !== next.type) {
+      differences.push(`输入字段 ${path} 类型变化: ${field.type} → ${next.type}`);
+      continue;
+    }
+    if (allowsMissingInput(field) && !allowsMissingInput(next)) {
+      differences.push(`输入字段 ${path} 由可省略变为必填且无默认值`);
+    }
+    if (field.type === 'array') {
+      const previousItemType = field.itemType ?? 'string';
+      const latestItemType = next.itemType ?? 'string';
+      if (previousItemType !== latestItemType) {
+        differences.push(
+          `输入字段 ${path} 数组元素类型变化: ${previousItemType} → ${latestItemType}`,
+        );
+        continue;
+      }
+      if (previousItemType === 'object') {
+        compareSchemaFields(field.fields ?? [], next.fields ?? [], `${path}[]`, differences);
+      }
+    } else if (field.type === 'object') {
+      compareSchemaFields(field.fields ?? [], next.fields ?? [], path, differences);
+    }
+  }
+  for (const field of latest) {
+    if (previousNames.has(field.name) || !field.required || field.defaultValue !== undefined) continue;
+    const path = prefix ? `${prefix}.${field.name}` : field.name;
+    differences.push(`新增必填输入字段 ${path} 没有默认值`);
+  }
+}
+
+function allowsMissingInput(field: SchemaField): boolean {
+  return !field.required || field.defaultValue !== undefined;
 }
