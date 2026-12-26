@@ -1,13 +1,14 @@
 import {
   BadGatewayException,
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { and, desc, eq, inArray, max, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   CompileValidationError,
@@ -26,6 +27,7 @@ import {
   type WorkbenchBusinessConfig,
   type WorkflowExportDocument,
   type WorkflowImportWarning,
+  type SchemaField,
 } from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
@@ -54,6 +56,7 @@ import {
   validateWorkflowDraft,
   type WorkflowValidationResult,
 } from './workflow-validation.js';
+import { assertTriggerCompatible } from './trigger-compatibility.js';
 
 const workflowIdSchema = z.string().uuid();
 
@@ -70,6 +73,7 @@ const saveDraftSchema = z
     name: z.string().min(1).max(200).optional(),
     canvas: editorCanvasDocumentSchema,
     business: businessConfigSchema,
+    expectedDraftRevision: z.number().int().positive().optional(),
   })
   .strict();
 
@@ -99,6 +103,7 @@ export function bumpSemver(
 
 const publishOptionsSchema = z
   .object({
+    expectedDraftRevision: z.number().int().positive().optional(),
     versionLabel: z
       .string()
       .trim()
@@ -118,6 +123,7 @@ export interface WorkflowDraftView {
   publishedVersion: number | null;
   publishedVersionLabel: string | null;
   hasUnpublishedChanges: boolean;
+  publishedInputSchema: SchemaField[] | null;
   publishedDefinition: ConductorWorkflowDef | null;
   enabled: boolean;
   concurrencyPolicy: WorkflowConcurrencyPolicy;
@@ -141,6 +147,8 @@ export interface PublishResult {
   versionLabel: string;
   workflowDef: ConductorWorkflowDef;
   taskDef: ConductorTaskDef;
+  publishedInputSchema: SchemaField[] | null;
+  hasUnpublishedChanges: boolean;
 }
 
 export interface WorkflowVersionView {
@@ -202,6 +210,9 @@ export class WorkflowsService {
         publishedVersion: workflows.publishedVersion,
         publishedVersionLabel: workflows.publishedVersionLabel,
         publishedDraftRevision: workflows.publishedDraftRevision,
+        canvas: workflows.canvas,
+        businessConfig: workflows.businessConfig,
+        publishedSnapshot: workflows.publishedSnapshot,
         enabled: workflows.enabled,
         concurrencyPolicy: workflows.concurrencyPolicy,
         updatedAt: workflows.updatedAt,
@@ -221,9 +232,7 @@ export class WorkflowsService {
         row.publishedVersion !== null
           ? formatSemverLabel(row.publishedVersion, row.publishedVersionLabel)
           : null,
-      hasUnpublishedChanges:
-        row.publishedVersion !== null &&
-        row.draftRevision > (row.publishedDraftRevision ?? 0),
+      hasUnpublishedChanges: hasUnpublishedChanges(row),
       enabled: row.enabled,
       concurrencyPolicy: row.concurrencyPolicy,
       updatedAt: row.updatedAt,
@@ -239,7 +248,9 @@ export class WorkflowsService {
       throw new BadRequestException({
         code: 'INVALID_DRAFT',
         message: '工作流画布或业务配置不合法',
-        issues: parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
+        issues: parsed.error.issues.map(
+          (issue) => `${issue.path.join('.')}: ${issue.message}`,
+        ),
       });
     }
     const [row] = await this.db
@@ -321,13 +332,17 @@ export class WorkflowsService {
         let suffix = 1;
         while (
           existingNames.has(
-            suffix === 1 ? `${baseName}（导入）` : `${baseName}（导入 ${suffix}）`,
+            suffix === 1
+              ? `${baseName}（导入）`
+              : `${baseName}（导入 ${suffix}）`,
           )
         ) {
           suffix += 1;
         }
         finalName =
-          suffix === 1 ? `${baseName}（导入）` : `${baseName}（导入 ${suffix}）`;
+          suffix === 1
+            ? `${baseName}（导入）`
+            : `${baseName}（导入 ${suffix}）`;
       }
     }
 
@@ -391,7 +406,8 @@ export class WorkflowsService {
       if (triggerRows.some((trigger) => trigger.type === 'webhook')) {
         warnings.push({
           code: 'TRIGGER_SECRET_REQUIRED',
-          message: 'Webhook 触发器的校验密钥不包含在导出文件中，启用前请重新配置',
+          message:
+            'Webhook 触发器的校验密钥不包含在导出文件中，启用前请重新配置',
         });
       }
     }
@@ -426,7 +442,9 @@ export class WorkflowsService {
       throw new BadRequestException({
         code: 'INVALID_DRAFT',
         message: '工作流画布或业务配置不合法',
-        issues: parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
+        issues: parsed.error.issues.map(
+          (issue) => `${issue.path.join('.')}: ${issue.message}`,
+        ),
       });
     }
     const [row] = await this.db
@@ -438,9 +456,22 @@ export class WorkflowsService {
         draftRevision: sql`${workflows.draftRevision} + 1`,
         updatedAt: new Date(),
       })
-      .where(eq(workflows.id, existing.id))
+      .where(
+        parsed.data.expectedDraftRevision === undefined
+          ? eq(workflows.id, existing.id)
+          : and(
+              eq(workflows.id, existing.id),
+              eq(workflows.draftRevision, parsed.data.expectedDraftRevision),
+            ),
+      )
       .returning();
     if (!row) {
+      if (parsed.data.expectedDraftRevision !== undefined) {
+        throw new ConflictException({
+          code: 'DRAFT_REVISION_CONFLICT',
+          message: '草稿已被其他窗口修改，请刷新后再保存',
+        });
+      }
       throw new NotFoundException(`工作流不存在: ${workflowId}`);
     }
     return this.toView(row);
@@ -485,7 +516,7 @@ export class WorkflowsService {
     currentUser?: WorkbenchUserIdentity,
     body?: unknown,
   ): Promise<PublishResult> {
-    const row = await this.requireRow(workflowId, currentUser);
+    const initial = await this.requireRow(workflowId, currentUser);
     const hasOptions =
       body !== undefined &&
       body !== null &&
@@ -497,125 +528,150 @@ export class WorkflowsService {
     if (!parsedOptions.success) {
       throw new BadRequestException({
         code: 'INVALID_PUBLISH_OPTIONS',
-        message:
-          parsedOptions.error.issues[0]?.message ?? '发布参数格式不合法',
+        message: parsedOptions.error.issues[0]?.message ?? '发布参数格式不合法',
       });
     }
 
-    // 回滚后 publishedVersion 可能低于历史最大版本，发布版本号必须取历史最大值 +1，避免覆盖 Conductor 已有版本
-    const existingVersions = await this.db
-      .select({
-        version: workflowVersions.version,
-        versionLabel: workflowVersions.versionLabel,
-      })
-      .from(workflowVersions)
-      .where(eq(workflowVersions.workflowId, row.id))
-      .orderBy(desc(workflowVersions.version));
-
-    const maxNumericVersion = existingVersions.reduce(
-      (acc, item) => Math.max(acc, item.version),
-      row.publishedVersion ?? 0,
-    );
-    const version = maxNumericVersion + 1;
-
-    const latestLabel =
-      existingVersions.length > 0
-        ? formatSemverLabel(
-            existingVersions[0].version,
-            existingVersions[0].versionLabel,
-          )
-        : row.publishedVersion !== null
-          ? formatSemverLabel(row.publishedVersion, row.publishedVersionLabel)
-          : null;
-
-    const versionLabel =
-      parsedOptions.data.versionLabel ??
-      bumpSemver(latestLabel, parsedOptions.data.bump ?? 'patch');
-
-    const usedLabels = new Set(
-      existingVersions.map((item) =>
-        formatSemverLabel(item.version, item.versionLabel),
-      ),
-    );
-    if (usedLabels.has(versionLabel)) {
-      throw new BadRequestException({
-        code: 'VERSION_LABEL_CONFLICT',
-        message: `版本号 v${versionLabel} 已存在，请使用更高的 3 位版本号`,
-      });
-    }
-    const releaseNotes = parsedOptions.data.releaseNotes || null;
-
-    let compiled: ReturnType<typeof compileWorkflowDraft>;
-    try {
-      compiled = compileWorkflowDraft({
-        workflowId: row.id,
-        version,
-        canvas: row.canvas,
-        business: row.businessConfig,
-      });
-    } catch (error) {
-      if (error instanceof CompileValidationError) {
-        throw new BadRequestException({
-          code: error.code,
-          message: error.message,
-          issues: error.issues,
+    return this.db.transaction(async (tx) => {
+      // 同一工作流在发布完整期间持有事务锁，避免并发分配相同版本号。
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtext(${initial.id}))`,
+      );
+      const [row] = await tx
+        .select()
+        .from(workflows)
+        .where(eq(workflows.id, initial.id))
+        .limit(1)
+        .for('update');
+      if (!row) throw new NotFoundException(`工作流不存在: ${workflowId}`);
+      if (currentUser && row.ownerUserId !== currentUser.userId) {
+        throw new ForbiddenException({
+          code: 'WORKFLOW_FORBIDDEN',
+          message: '无权访问其他用户的工作流资源',
         });
       }
-      if (error instanceof UnsupportedCompileFeatureError) {
-        throw new BadRequestException({
-          code: error.code,
-          message: error.message,
-          nodeId: error.nodeId,
-          nodeKind: error.nodeKind,
+      if (
+        parsedOptions.data.expectedDraftRevision !== undefined &&
+        parsedOptions.data.expectedDraftRevision !== row.draftRevision
+      ) {
+        throw new ConflictException({
+          code: 'DRAFT_REVISION_CONFLICT',
+          message: '草稿已被其他窗口修改，请刷新后再发布',
         });
       }
-      throw error;
-    }
 
-    try {
-      await Promise.all(
-        compiled.taskDefs.map((taskDef) =>
-          this.conductor.ensureTaskDef(taskDef),
+      const snapshot = { canvas: row.canvas, business: row.businessConfig };
+      const enabledTriggers = await tx
+        .select({
+          type: workflowTriggers.type,
+          config: workflowTriggers.config,
+        })
+        .from(workflowTriggers)
+        .where(
+          and(
+            eq(workflowTriggers.workflowId, row.id),
+            eq(workflowTriggers.enabled, true),
+          ),
+        );
+      for (const trigger of enabledTriggers)
+        assertTriggerCompatible(trigger.type, trigger.config, snapshot);
+
+      const existingVersions = await tx
+        .select({
+          version: workflowVersions.version,
+          versionLabel: workflowVersions.versionLabel,
+        })
+        .from(workflowVersions)
+        .where(eq(workflowVersions.workflowId, row.id))
+        .orderBy(desc(workflowVersions.version));
+      const conductorVersion =
+        await this.conductor.getWorkflowDefinitionVersion(
+          toConductorWorkflowName(row.id),
+        );
+      const version =
+        Math.max(
+          row.publishedVersion ?? 0,
+          conductorVersion ?? 0,
+          ...existingVersions.map((item) => item.version),
+        ) + 1;
+      const latestLabel =
+        existingVersions.length > 0
+          ? formatSemverLabel(
+              existingVersions[0].version,
+              existingVersions[0].versionLabel,
+            )
+          : row.publishedVersion !== null
+            ? formatSemverLabel(row.publishedVersion, row.publishedVersionLabel)
+            : null;
+      const versionLabel =
+        parsedOptions.data.versionLabel ??
+        bumpSemver(latestLabel, parsedOptions.data.bump ?? 'patch');
+      const usedLabels = new Set(
+        existingVersions.map((item) =>
+          formatSemverLabel(item.version, item.versionLabel),
         ),
       );
-      await this.conductor.registerWorkflow(compiled.workflowDef);
-    } catch (error) {
-      if (error instanceof ConductorRequestError) {
-        throw new BadGatewayException({
-          code: 'CONDUCTOR_REGISTER_FAILED',
-          message: `发布到 Conductor 失败: ${error.message}`,
+      if (usedLabels.has(versionLabel)) {
+        throw new BadRequestException({
+          code: 'VERSION_LABEL_CONFLICT',
+          message: `版本号 v${versionLabel} 已存在，请使用更高的 3 位版本号`,
         });
       }
-      throw error;
-    }
 
-    const snapshot: PublishedWorkflowSnapshot = {
-      canvas: row.canvas,
-      business: row.businessConfig,
-      workflowDef: compiled.workflowDef,
-      taskDef: compiled.taskDef,
-    };
-    await this.db.transaction(async (tx) => {
-      await tx
-        .insert(workflowVersions)
-        .values({
+      let compiled: ReturnType<typeof compileWorkflowDraft>;
+      try {
+        compiled = compileWorkflowDraft({
           workflowId: row.id,
           version,
-          versionLabel,
-          releaseNotes,
-          definition: compiled.workflowDef,
-          snapshot,
-        })
-        .onConflictDoUpdate({
-          target: [workflowVersions.workflowId, workflowVersions.version],
-          set: {
-            versionLabel,
-            releaseNotes,
-            definition: compiled.workflowDef,
-            snapshot,
-            createdAt: new Date(),
-          },
+          canvas: row.canvas,
+          business: row.businessConfig,
         });
+      } catch (error) {
+        if (error instanceof CompileValidationError)
+          throw new BadRequestException({
+            code: error.code,
+            message: error.message,
+            issues: error.issues,
+          });
+        if (error instanceof UnsupportedCompileFeatureError)
+          throw new BadRequestException({
+            code: error.code,
+            message: error.message,
+            nodeId: error.nodeId,
+            nodeKind: error.nodeKind,
+          });
+        throw error;
+      }
+      try {
+        await Promise.all(
+          compiled.taskDefs.map((taskDef) =>
+            this.conductor.ensureTaskDef(taskDef),
+          ),
+        );
+        await this.conductor.registerWorkflow(compiled.workflowDef);
+      } catch (error) {
+        if (error instanceof ConductorRequestError)
+          throw new BadGatewayException({
+            code: 'CONDUCTOR_REGISTER_FAILED',
+            message: `发布到 Conductor 失败: ${error.message}`,
+          });
+        throw error;
+      }
+
+      const publishedSnapshot: PublishedWorkflowSnapshot = {
+        canvas: row.canvas,
+        business: row.businessConfig,
+        workflowDef: compiled.workflowDef,
+        taskDef: compiled.taskDef,
+      };
+      await tx.insert(workflowVersions).values({
+        workflowId: row.id,
+        version,
+        versionLabel,
+        releaseNotes: parsedOptions.data.releaseNotes || null,
+        definition: compiled.workflowDef,
+        snapshot: publishedSnapshot,
+      });
       await tx
         .update(workflows)
         .set({
@@ -623,13 +679,18 @@ export class WorkflowsService {
           publishedVersionLabel: versionLabel,
           publishedDraftRevision: row.draftRevision,
           publishedDefinition: compiled.workflowDef,
-          publishedSnapshot: snapshot,
+          publishedSnapshot,
           updatedAt: new Date(),
         })
         .where(eq(workflows.id, row.id));
+      return {
+        version,
+        versionLabel,
+        ...compiled,
+        publishedInputSchema: getPublishedInputSchema(publishedSnapshot),
+        hasUnpublishedChanges: false,
+      };
     });
-
-    return { version, versionLabel, ...compiled };
   }
 
   /** 发布版本历史列表（含当前生效版本的标记） */
@@ -690,9 +751,15 @@ export class WorkflowsService {
     version: number;
     versionLabel: string;
     workflowDef: ConductorWorkflowDef;
+    publishedInputSchema: SchemaField[] | null;
+    hasUnpublishedChanges: boolean;
   }> {
     const row = await this.requireRow(workflowId, currentUser);
-    const versionResult = z.coerce.number().int().positive().safeParse(versionParam);
+    const versionResult = z.coerce
+      .number()
+      .int()
+      .positive()
+      .safeParse(versionParam);
     if (!versionResult.success) {
       throw new BadRequestException('无效的发布版本号');
     }
@@ -723,6 +790,19 @@ export class WorkflowsService {
       });
     }
 
+    const enabledTriggers = await this.db
+      .select({ type: workflowTriggers.type, config: workflowTriggers.config })
+      .from(workflowTriggers)
+      .where(
+        and(
+          eq(workflowTriggers.workflowId, row.id),
+          eq(workflowTriggers.enabled, true),
+        ),
+      );
+    for (const trigger of enabledTriggers) {
+      assertTriggerCompatible(trigger.type, trigger.config, target.snapshot);
+    }
+
     // 确认引擎侧该版本定义仍可用，避免切换后无法启动运行
     try {
       await this.conductor.getWorkflowDefinition(
@@ -751,7 +831,17 @@ export class WorkflowsService {
       })
       .where(eq(workflows.id, row.id));
 
-    return { version, versionLabel, workflowDef: target.definition };
+    return {
+      version,
+      versionLabel,
+      workflowDef: target.definition,
+      publishedInputSchema: getPublishedInputSchema(target.snapshot),
+      hasUnpublishedChanges: hasUnpublishedChanges({
+        ...row,
+        publishedSnapshot: target.snapshot,
+        publishedVersion: version,
+      }),
+    };
   }
 
   /**
@@ -778,10 +868,7 @@ export class WorkflowsService {
       .select({ version: workflowRuns.workflowVersion })
       .from(workflowRuns)
       .where(
-        and(
-          eq(workflowRuns.workflowId, row.id),
-          eq(workflowRuns.kind, 'test'),
-        ),
+        and(eq(workflowRuns.workflowId, row.id), eq(workflowRuns.kind, 'test')),
       );
     const testDefinitionName = `ww_test_${row.id}`;
     const testVersions = new Set<number>(testRuns.map((item) => item.version));
@@ -830,7 +917,9 @@ export class WorkflowsService {
       if (conductorIds.length > 0) {
         await tx
           .delete(workflowRunSessions)
-          .where(inArray(workflowRunSessions.conductorWorkflowId, conductorIds));
+          .where(
+            inArray(workflowRunSessions.conductorWorkflowId, conductorIds),
+          );
       }
       await tx
         .delete(triggerRecords)
@@ -891,7 +980,11 @@ export class WorkflowsService {
 
   async requireRow(workflowId: string, currentUser?: WorkbenchUserIdentity) {
     const id = this.parseId(workflowId);
-    const [row] = await this.db.select().from(workflows).where(eq(workflows.id, id)).limit(1);
+    const [row] = await this.db
+      .select()
+      .from(workflows)
+      .where(eq(workflows.id, id))
+      .limit(1);
     if (!row) {
       throw new NotFoundException(`工作流不存在: ${workflowId}`);
     }
@@ -924,13 +1017,52 @@ export class WorkflowsService {
         row.publishedVersion !== null
           ? formatSemverLabel(row.publishedVersion, row.publishedVersionLabel)
           : null,
-      hasUnpublishedChanges:
-        row.publishedVersion !== null &&
-        row.draftRevision > (row.publishedDraftRevision ?? 0),
+      hasUnpublishedChanges: hasUnpublishedChanges(row),
+      publishedInputSchema: getPublishedInputSchema(row.publishedSnapshot),
       publishedDefinition: row.publishedDefinition,
       enabled: row.enabled,
       concurrencyPolicy: row.concurrencyPolicy,
       updatedAt: row.updatedAt,
     };
   }
+}
+
+function getPublishedInputSchema(
+  snapshot: PublishedWorkflowSnapshot | null,
+): SchemaField[] | null {
+  if (!snapshot) return null;
+  const start = snapshot.canvas.nodes.find((node) => node.kind === 'start');
+  const config = start ? snapshot.business.nodes[start.id] : undefined;
+  return config?.kind === 'start' ? config.inputSchema : null;
+}
+
+function hasUnpublishedChanges(row: {
+  publishedVersion: number | null;
+  draftRevision: number;
+  publishedDraftRevision: number | null;
+  canvas: EditorCanvasDocument;
+  businessConfig: WorkbenchBusinessConfig;
+  publishedSnapshot: PublishedWorkflowSnapshot | null;
+}): boolean {
+  if (row.publishedVersion === null) return false;
+  if (!row.publishedSnapshot) {
+    return row.draftRevision > (row.publishedDraftRevision ?? 0);
+  }
+  return (
+    canonicalJson(row.canvas) !== canonicalJson(row.publishedSnapshot.canvas) ||
+    canonicalJson(row.businessConfig) !==
+      canonicalJson(row.publishedSnapshot.business)
+  );
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const object = value as Record<string, unknown>;
+    return `{${Object.keys(object)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'undefined';
 }
