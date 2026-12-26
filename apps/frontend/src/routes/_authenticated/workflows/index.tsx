@@ -124,7 +124,6 @@ import {
 } from '@/features/operations/queries'
 import { formatRelativeTime } from '@/features/operations/run-status'
 import {
-  getStartSchema,
   initialRawValues,
   rawToStartInput,
   StartInputFields,
@@ -201,6 +200,7 @@ function WorkflowsListPage() {
   const [deleting, setDeleting] = useState(false)
 
   const [runTarget, setRunTarget] = useState<api.WorkflowSummary | null>(null)
+  const [runExpectedVersion, setRunExpectedVersion] = useState<number | null>(null)
   const [runDetail, setRunDetail] =
     useState<api.WorkflowDraftResponse | null>(null)
   const [runDetailLoading, setRunDetailLoading] = useState(false)
@@ -522,6 +522,7 @@ function WorkflowsListPage() {
 
   const openQuickRun = async (workflow: api.WorkflowSummary) => {
     setRunTarget(workflow)
+    setRunExpectedVersion(workflow.publishedVersion)
     setRunDetail(null)
     setRunRaw({})
     setRunShowErrors(false)
@@ -529,7 +530,17 @@ function WorkflowsListPage() {
     try {
       const detail = await api.getWorkflow(workflow.id)
       setRunDetail(detail)
-      setRunRaw(initialRawValues(getStartSchema(detail.business)))
+      setRunTarget((current) =>
+        current && current.id === detail.id
+          ? {
+              ...current,
+              publishedVersion: detail.publishedVersion,
+              publishedVersionLabel: detail.publishedVersionLabel,
+            }
+          : current
+      )
+      setRunExpectedVersion(detail.publishedVersion)
+      setRunRaw(initialRawValues(detail.publishedInputSchema ?? []))
     } catch (err) {
       toast.error(
         `读取输入定义失败：${err instanceof Error ? err.message : String(err)}`
@@ -541,7 +552,7 @@ function WorkflowsListPage() {
   }
 
   const runSchema = useMemo(
-    () => getStartSchema(runDetail?.business),
+    () => runDetail?.publishedInputSchema ?? [],
     [runDetail]
   )
   const runConversion = useMemo(
@@ -557,7 +568,8 @@ function WorkflowsListPage() {
     try {
       const started = await api.startWorkflowRun(
         runTarget.id,
-        runConversion.value
+        runConversion.value,
+        runExpectedVersion ?? 0
       )
       await invalidateRunData(queryClient, started.runId)
       toast.success(`已启动「${runTarget.name}」v${started.workflowVersion}`)

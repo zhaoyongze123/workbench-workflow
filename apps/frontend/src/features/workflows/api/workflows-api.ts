@@ -3,6 +3,7 @@ import type {
   ConductorWorkflowDef,
   EditorCanvasDocument,
   JsonValue,
+  SchemaField,
   WorkbenchBusinessConfig,
   WorkflowExportDocument,
   WorkflowImportPayload,
@@ -45,7 +46,8 @@ export interface WorkflowDraftResponse {
   draftRevision: number
   publishedVersion: number | null
   publishedVersionLabel?: string | null
-  hasUnpublishedChanges?: boolean
+  hasUnpublishedChanges: boolean
+  publishedInputSchema: SchemaField[] | null
   publishedDefinition: ConductorWorkflowDef | null
   enabled: boolean
   concurrencyPolicy: 'allow' | 'reject'
@@ -57,6 +59,8 @@ export interface PublishResponse {
   versionLabel: string
   workflowDef: ConductorWorkflowDef
   taskDef: ConductorTaskDef
+  publishedInputSchema: SchemaField[] | null
+  hasUnpublishedChanges: boolean
 }
 
 export interface PublishWorkflowOptions {
@@ -149,6 +153,11 @@ export interface RunView {
   workflowId: string
   workflowName: string | null
   workflowVersion: number
+  definitionSnapshot?: {
+    canvas: EditorCanvasDocument
+    business: WorkbenchBusinessConfig
+  } | null
+  versionLabel?: string | null
   kind: 'production' | 'test'
   testNodeId: string | null
   source: string
@@ -224,6 +233,7 @@ export function saveWorkflowDraft(
   id: string,
   payload: {
     name?: string
+    expectedDraftRevision: number
     canvas: EditorCanvasDocument
     business: WorkbenchBusinessConfig
   }
@@ -249,11 +259,12 @@ export function validateWorkflow(
 
 export function publishWorkflow(
   id: string,
+  expectedDraftRevision: number,
   options?: PublishWorkflowOptions
 ): Promise<PublishResponse> {
   return request<PublishResponse>(`/api/workflows/${id}/publish`, {
     method: 'POST',
-    ...(options ? { body: JSON.stringify(options) } : {}),
+    body: JSON.stringify({ ...options, expectedDraftRevision }),
   })
 }
 
@@ -276,20 +287,30 @@ export function listWorkflowVersions(
 export function rollbackWorkflowVersion(
   id: string,
   version: number
-): Promise<{ version: number; workflowDef: ConductorWorkflowDef }> {
-  return request<{ version: number; workflowDef: ConductorWorkflowDef }>(
-    `/api/workflows/${id}/versions/${version}/rollback`,
-    { method: 'POST' }
-  )
+): Promise<{
+  version: number
+  versionLabel?: string
+  workflowDef: ConductorWorkflowDef
+  publishedInputSchema: SchemaField[] | null
+  hasUnpublishedChanges: boolean
+}> {
+  return request<{
+    version: number
+    versionLabel?: string
+    workflowDef: ConductorWorkflowDef
+    publishedInputSchema: SchemaField[] | null
+    hasUnpublishedChanges: boolean
+  }>(`/api/workflows/${id}/versions/${version}/rollback`, { method: 'POST' })
 }
 
 export function startWorkflowRun(
   workflowId: string,
-  input: Record<string, JsonValue>
+  input: Record<string, JsonValue>,
+  expectedVersion: number
 ): Promise<StartRunResponse> {
   return request<StartRunResponse>(`/api/workflows/${workflowId}/runs`, {
     method: 'POST',
-    body: JSON.stringify({ input }),
+    body: JSON.stringify({ input, expectedVersion }),
   })
 }
 
@@ -320,13 +341,10 @@ export function completeHumanTask(
   taskId: string,
   output: Record<string, unknown>
 ): Promise<RunView> {
-  return request<RunView>(
-    `/api/runs/${runId}/human-tasks/${taskId}/complete`,
-    {
-      method: 'POST',
-      body: JSON.stringify({ output }),
-    }
-  )
+  return request<RunView>(`/api/runs/${runId}/human-tasks/${taskId}/complete`, {
+    method: 'POST',
+    body: JSON.stringify({ output }),
+  })
 }
 
 export function listWorkflowRuns(workflowId: string): Promise<RunView[]> {

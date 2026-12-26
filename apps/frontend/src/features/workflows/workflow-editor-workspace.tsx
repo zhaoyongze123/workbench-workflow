@@ -1,9 +1,9 @@
-import { useNavigate } from '@tanstack/react-router'
-import { useQueryClient } from '@tanstack/react-query'
-import { ReactFlowProvider } from '@xyflow/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { toast } from 'sonner'
+import { useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import type { JsonValue } from '@workbench-workflow/contracts'
+import { ReactFlowProvider } from '@xyflow/react'
+import { toast } from 'sonner'
 import {
   ResizableHandle,
   ResizablePanel,
@@ -133,12 +133,18 @@ export function WorkflowEditorWorkspace({
     useState<api.WorkflowValidationResponse | null>(null)
   const [validationOpen, setValidationOpen] = useState(false)
   const [validating, setValidating] = useState(false)
-  const [isDesktopPanel, setIsDesktopPanel] = useState(() =>
-    window.matchMedia('(min-width: 768px)').matches
+  const [isDesktopPanel, setIsDesktopPanel] = useState(
+    () => window.matchMedia('(min-width: 768px)').matches
   )
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false)
   const runsRefreshRef = useRef<(() => Promise<void>) | null>(null)
-  const savingInFlightRef = useRef(false)
+  const savingPromiseRef = useRef<Promise<boolean> | null>(null)
+  const draftRevisionRef = useRef(initialWorkflow.draftRevision)
+  const persistedDraftRef = useRef({
+    canvas: initialWorkflow.canvas,
+    business: initialWorkflow.business,
+  })
+  const persistedNameRef = useRef(initialWorkflow.name)
 
   useEffect(() => {
     const query = window.matchMedia('(min-width: 768px)')
@@ -172,52 +178,86 @@ export function WorkflowEditorWorkspace({
   }, [canvas, business])
 
   const persistDraft = useCallback(
-    async (options: { silent?: boolean } = {}): Promise<boolean> => {
-      if (savingInFlightRef.current) return false
-      savingInFlightRef.current = true
+    async (
+      options: { silent?: boolean; name?: string } = {}
+    ): Promise<boolean> => {
+      const current = latestDraftRef.current
+      const pending = savingPromiseRef.current
+      if (pending) {
+        const completed = await pending
+        if (!completed) return false
+        if (
+          latestDraftRef.current.canvas === persistedDraftRef.current.canvas &&
+          latestDraftRef.current.business ===
+            persistedDraftRef.current.business &&
+          (!options.name || options.name === persistedNameRef.current)
+        )
+          return true
+        return persistDraft(options)
+      }
+      if (
+        current.canvas === persistedDraftRef.current.canvas &&
+        current.business === persistedDraftRef.current.business &&
+        (!options.name || options.name === persistedNameRef.current)
+      )
+        return true
       if (options.silent) {
         setAutoSaveStatus('saving')
       } else {
         setSaving(true)
       }
-      const snapshotCanvas = latestDraftRef.current.canvas
-      const snapshotBusiness = latestDraftRef.current.business
-      try {
-        const saved = await api.saveWorkflowDraft(workflow.id, {
-          canvas: snapshotCanvas,
-          business: snapshotBusiness,
-        })
-        setWorkflow((prev) => ({
-          ...prev,
-          draftRevision: saved.draftRevision,
-          updatedAt: saved.updatedAt,
-        }))
-        const unchangedDuringRequest =
-          latestDraftRef.current.canvas === snapshotCanvas &&
-          latestDraftRef.current.business === snapshotBusiness
-        if (unchangedDuringRequest) {
-          markSaved()
+      const snapshotCanvas = current.canvas
+      const snapshotBusiness = current.business
+      const savePromise = (async (): Promise<boolean> => {
+        try {
+          const saved = await api.saveWorkflowDraft(workflow.id, {
+            ...(options.name ? { name: options.name } : {}),
+            expectedDraftRevision: draftRevisionRef.current,
+            canvas: snapshotCanvas,
+            business: snapshotBusiness,
+          })
+          draftRevisionRef.current = saved.draftRevision
+          persistedDraftRef.current = {
+            canvas: snapshotCanvas,
+            business: snapshotBusiness,
+          }
+          if (saved.name) persistedNameRef.current = saved.name
+          setWorkflow((prev) => ({
+            ...prev,
+            hasUnpublishedChanges: saved.hasUnpublishedChanges,
+            ...(saved.name ? { name: saved.name } : {}),
+            draftRevision: saved.draftRevision,
+            updatedAt: saved.updatedAt,
+          }))
+          const unchangedDuringRequest =
+            latestDraftRef.current.canvas === snapshotCanvas &&
+            latestDraftRef.current.business === snapshotBusiness
+          if (unchangedDuringRequest) {
+            markSaved()
+          }
+          setLastSavedAt(formatClockTime(saved.updatedAt))
+          setAutoSaveStatus('saved')
+          void invalidateWorkflowData(queryClient)
+          if (!options.silent) {
+            toast.success('草稿已保存')
+          }
+          return true
+        } catch (error) {
+          if (options.silent) {
+            setAutoSaveStatus('error')
+          } else {
+            toast.error(`保存失败：${formatError(error)}`)
+          }
+          return false
+        } finally {
+          savingPromiseRef.current = null
+          if (!options.silent) {
+            setSaving(false)
+          }
         }
-        setLastSavedAt(formatClockTime(saved.updatedAt))
-        setAutoSaveStatus('saved')
-        void invalidateWorkflowData(queryClient)
-        if (!options.silent) {
-          toast.success('草稿已保存')
-        }
-        return true
-      } catch (error) {
-        if (options.silent) {
-          setAutoSaveStatus('error')
-        } else {
-          toast.error(`保存失败：${formatError(error)}`)
-        }
-        return false
-      } finally {
-        savingInFlightRef.current = false
-        if (!options.silent) {
-          setSaving(false)
-        }
-      }
+      })()
+      savingPromiseRef.current = savePromise
+      return savePromise
     },
     [workflow.id, markSaved, queryClient]
   )
@@ -264,12 +304,10 @@ export function WorkflowEditorWorkspace({
   const handlePublish = async (options?: api.PublishWorkflowOptions) => {
     setPublishing(true)
     try {
-      if (dirty) {
-        const saved = await persistDraft({ silent: true })
-        if (!saved) {
-          toast.error('发布前自动保存失败，请先手动保存草稿')
-          return
-        }
+      const saved = await persistDraft({ silent: true })
+      if (!saved) {
+        toast.error('发布前保存失败，请先处理保存冲突或重试')
+        return
       }
 
       const validation = await runValidation(false)
@@ -283,12 +321,17 @@ export function WorkflowEditorWorkspace({
         return
       }
 
-      const result = await api.publishWorkflow(workflow.id, options)
+      const result = await api.publishWorkflow(
+        workflow.id,
+        draftRevisionRef.current,
+        options
+      )
       setWorkflow((prev) => ({
         ...prev,
         publishedVersion: result.version,
         publishedVersionLabel: result.versionLabel,
-        hasUnpublishedChanges: false,
+        hasUnpublishedChanges: result.hasUnpublishedChanges,
+        publishedInputSchema: result.publishedInputSchema,
         publishedDefinition: result.workflowDef,
       }))
       setValidationOpen(false)
@@ -312,31 +355,17 @@ export function WorkflowEditorWorkspace({
   }
 
   const handleRenameWorkflow = async (name: string) => {
-    const saved = await api.saveWorkflowDraft(workflow.id, {
-      name,
-      canvas,
-      business,
-    })
-    setWorkflow((prev) => ({
-      ...prev,
-      name: saved.name,
-      draftRevision: saved.draftRevision,
-      updatedAt: saved.updatedAt,
-    }))
-    markSaved()
-    setLastSavedAt(formatClockTime(saved.updatedAt))
-    void invalidateWorkflowData(queryClient)
+    const saved = await persistDraft({ name, silent: true })
+    if (!saved) throw new Error('重命名保存失败，请检查草稿冲突后重试')
   }
 
   const handleExportWorkflow = async () => {
     setExporting(true)
     try {
-      if (dirty) {
-        const saved = await persistDraft({ silent: true })
-        if (!saved) {
-          toast.error('导出前自动保存失败，请先手动保存草稿')
-          return
-        }
+      const saved = await persistDraft({ silent: true })
+      if (!saved) {
+        toast.error('导出前保存失败，仍可在当前页面重试保存')
+        return
       }
       const exported = await api.exportWorkflowDefinition(workflow.id)
       downloadWorkflowJson(exported, workflow.name)
@@ -351,9 +380,8 @@ export function WorkflowEditorWorkspace({
   const handleDuplicateWorkflow = async () => {
     setExporting(true)
     try {
-      if (dirty) {
-        await persistDraft({ silent: true })
-      }
+      const saved = await persistDraft({ silent: true })
+      if (!saved) throw new Error('复制前保存失败，请先恢复草稿保存')
       const exported = await api.exportWorkflowDefinition(workflow.id)
       const imported = await api.importWorkflowDefinition({
         name: `${workflow.name}（副本）`,
@@ -383,8 +411,30 @@ export function WorkflowEditorWorkspace({
     }
   }
 
-  const handleRun = async (input: Record<string, JsonValue>) => {
-    const started = await api.startWorkflowRun(workflow.id, input)
+  const leaveEditor = async (target: 'list' | string) => {
+    const saved = await persistDraft({ silent: true })
+    if (!saved) {
+      toast.error('离开前保存失败，已留在编辑器；请重试保存或处理草稿冲突')
+      return
+    }
+    if (target === 'list') await navigate({ to: '/workflows' })
+    else {
+      await navigate({
+        to: '/workflows/$workflowId',
+        params: { workflowId: target },
+      })
+    }
+  }
+
+  const handleRun = async (
+    input: Record<string, JsonValue>,
+    expectedVersion: number
+  ) => {
+    const started = await api.startWorkflowRun(
+      workflow.id,
+      input,
+      expectedVersion
+    )
     setSelectedRunId(started.runId)
     setActiveRunId(started.runId)
     setActiveTab('runs')
@@ -418,6 +468,9 @@ export function WorkflowEditorWorkspace({
       setWorkflow((prev) => ({
         ...prev,
         publishedVersion: result.version,
+        publishedVersionLabel: result.versionLabel,
+        publishedInputSchema: result.publishedInputSchema,
+        hasUnpublishedChanges: result.hasUnpublishedChanges,
         publishedDefinition: result.workflowDef,
       }))
       void invalidateWorkflowData(queryClient)
@@ -513,7 +566,7 @@ export function WorkflowEditorWorkspace({
           isPublishing={publishing}
           isSaving={saving}
           lastSavedAt={lastSavedAt}
-          onBackToList={() => void navigate({ to: '/workflows' })}
+          onBackToList={() => void leaveEditor('list')}
           onDelete={() => void handleDeleteWorkflow()}
           onDuplicate={() => void handleDuplicateWorkflow()}
           onExport={() => void handleExportWorkflow()}
@@ -521,16 +574,12 @@ export function WorkflowEditorWorkspace({
           onPublish={(options) => void handlePublish(options)}
           onRun={handleRun}
           onSave={() => void handleSave()}
-          onSwitchWorkflow={(nextId) =>
-            void navigate({
-              to: '/workflows/$workflowId',
-              params: { workflowId: nextId },
-            })
-          }
+          onSwitchWorkflow={(nextId) => void leaveEditor(nextId)}
           onTestRun={handleTestRun}
           onValidate={() => void runValidation(true)}
           publishedVersion={workflow.publishedVersion}
           publishedVersionLabel={workflow.publishedVersionLabel}
+          publishedInputSchema={workflow.publishedInputSchema}
           validationSummary={(() => {
             const activeValidation = validationResult ?? liveValidation
             const errors = activeValidation.issues.filter(

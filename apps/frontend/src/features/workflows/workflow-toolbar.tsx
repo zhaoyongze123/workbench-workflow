@@ -1,4 +1,6 @@
+import { useEffect, useState, type FormEvent } from 'react'
 import { Link } from '@tanstack/react-router'
+import type { JsonValue, SchemaField } from '@workbench-workflow/contracts'
 import {
   AlertCircle,
   Check,
@@ -14,9 +16,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react'
-import { useEffect, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
-import type { JsonValue, SchemaField } from '@workbench-workflow/contracts'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -53,7 +53,12 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
+import {
+  Field,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+} from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { SidebarTrigger } from '@/components/ui/sidebar'
@@ -82,6 +87,7 @@ interface WorkflowToolbarProps {
   workflows: WorkflowSummary[]
   publishedVersion: number | null
   publishedVersionLabel?: string | null
+  publishedInputSchema: SchemaField[] | null
   hasUnpublishedChanges?: boolean
   isSaving: boolean
   isPublishing: boolean
@@ -95,7 +101,10 @@ interface WorkflowToolbarProps {
   onExport: () => void | Promise<void>
   onDuplicate: () => void | Promise<void>
   onDelete: () => void | Promise<void>
-  onRun: (input: Record<string, JsonValue>) => Promise<void>
+  onRun: (
+    input: Record<string, JsonValue>,
+    expectedVersion: number
+  ) => Promise<void>
   onTestRun: (
     input: Record<string, JsonValue>,
     options?: { nodeId?: string }
@@ -202,7 +211,9 @@ function RunDialog({
           ) : (
             <FieldGroup>
               <Field>
-                <FieldLabel htmlFor='run-input-json'>启动输入 (JSON)</FieldLabel>
+                <FieldLabel htmlFor='run-input-json'>
+                  启动输入 (JSON)
+                </FieldLabel>
                 <Textarea
                   className='font-mono text-xs'
                   id='run-input-json'
@@ -256,6 +267,7 @@ export function WorkflowToolbar({
   workflows,
   publishedVersion,
   publishedVersionLabel = null,
+  publishedInputSchema,
   hasUnpublishedChanges = false,
   isSaving,
   isPublishing,
@@ -318,13 +330,15 @@ export function WorkflowToolbar({
     open: boolean
     mode: RunDialogMode
     nodeId?: string
+    expectedVersion?: number
+    expectedInputSchema?: SchemaField[] | null
   }>({ open: false, mode: 'test-draft' })
 
   const selectionCount = selectedNodeIds.length + selectedEdgeIds.length
   const inputSchema = getStartInputSchema(business)
   const selectedNode =
     selectedNodeIds.length === 1
-      ? canvas.nodes.find((node) => node.id === selectedNodeIds[0]) ?? null
+      ? (canvas.nodes.find((node) => node.id === selectedNodeIds[0]) ?? null)
       : null
   const canTestSelectedNode = Boolean(
     selectedNode && selectedNode.kind !== 'start'
@@ -410,10 +424,10 @@ export function WorkflowToolbar({
           '[data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-trigger"], [data-slot="select-content"], [data-slot="select-trigger"], [data-slot="popover-content"], [role="menu"], [role="listbox"]'
         const isOverlayEscape = Boolean(
           targetEl?.closest(overlaySelector) ||
-            activeEl?.closest(overlaySelector) ||
-            document.querySelector(
-              '[role="menu"], [data-slot="dropdown-menu-content"], [data-slot="select-content"], [data-slot="popover-content"]'
-            )
+          activeEl?.closest(overlaySelector) ||
+          document.querySelector(
+            '[role="menu"], [data-slot="dropdown-menu-content"], [data-slot="select-content"], [data-slot="popover-content"]'
+          )
         )
         if (!isOverlayEscape) clearSelection()
       }
@@ -470,7 +484,9 @@ export function WorkflowToolbar({
                   <DropdownMenuGroup>
                     <DropdownMenuLabel>切换工作流</DropdownMenuLabel>
                     {workflows.length === 0 ? (
-                      <DropdownMenuItem disabled>暂无其他工作流</DropdownMenuItem>
+                      <DropdownMenuItem disabled>
+                        暂无其他工作流
+                      </DropdownMenuItem>
                     ) : (
                       workflows.map((workflow) => (
                         <DropdownMenuItem
@@ -581,9 +597,7 @@ export function WorkflowToolbar({
 
           <ButtonGroup>
             <Button
-              onClick={() =>
-                setRunDialog({ open: true, mode: 'test-draft' })
-              }
+              onClick={() => setRunDialog({ open: true, mode: 'test-draft' })}
               size='sm'
               type='button'
               variant='outline'
@@ -634,7 +648,12 @@ export function WorkflowToolbar({
                   <DropdownMenuItem
                     disabled={publishedVersion === null}
                     onSelect={() =>
-                      setRunDialog({ open: true, mode: 'formal' })
+                      setRunDialog({
+                        open: true,
+                        mode: 'formal',
+                        expectedVersion: publishedVersion ?? undefined,
+                        expectedInputSchema: publishedInputSchema,
+                      })
                     }
                   >
                     <Play />
@@ -737,12 +756,19 @@ export function WorkflowToolbar({
       </header>
 
       <RunDialog
-        inputSchema={inputSchema}
+        inputSchema={
+          runDialog.mode === 'formal'
+            ? (runDialog.expectedInputSchema ?? [])
+            : inputSchema
+        }
         key={`${runDialog.mode}-${runDialog.nodeId ?? 'all'}-${runDialog.open ? 'open' : 'closed'}`}
         onOpenChange={(open) => setRunDialog((prev) => ({ ...prev, open }))}
         onRun={(input) => {
           if (runDialog.mode === 'formal') {
-            return onRun(input)
+            return onRun(
+              input,
+              runDialog.expectedVersion ?? publishedVersion ?? 0
+            )
           }
           return onTestRun(
             input,
@@ -881,7 +907,7 @@ export function WorkflowToolbar({
           <AlertDialogFooter>
             <AlertDialogCancel>取消</AlertDialogCancel>
             <AlertDialogAction
-              className='bg-destructive text-destructive-foreground hover:bg-destructive/90'
+              className='text-destructive-foreground bg-destructive hover:bg-destructive/90'
               onClick={() => {
                 setShowDeleteAlert(false)
                 void onDelete()
