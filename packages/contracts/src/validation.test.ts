@@ -1,6 +1,8 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { validateWorkflowDraft } from './validation.js';
+import { validateStartInput } from './business.js';
+import { validateSchemaDefinition } from './schema.js';
 import type { EditorCanvasDocument } from './canvas.js';
 import type { WorkbenchBusinessConfig } from './business.js';
 
@@ -40,6 +42,39 @@ function createBaseWorkflow(): {
     },
   };
 }
+
+test('validateStartInput recursively checks arrays, objects and applies valid nested defaults', () => {
+  const inputSchema = [
+    { name: 'scores', type: 'array' as const, itemType: 'number' as const },
+    {
+      name: 'orders',
+      type: 'array' as const,
+      itemType: 'object' as const,
+      fields: [
+        { name: 'id', type: 'string' as const, required: true },
+        { name: 'region', type: 'string' as const, defaultValue: 'CN' },
+      ],
+    },
+  ];
+  const invalidArray = validateStartInput({ scores: [1, '2'], orders: [{ id: 'a' }] }, inputSchema);
+  assert.equal(invalidArray.ok, false);
+  if (!invalidArray.ok) assert.match(invalidArray.message, /scores\.1/);
+
+  const invalidObject = validateStartInput({ scores: [1], orders: [{}] }, inputSchema);
+  assert.equal(invalidObject.ok, false);
+  if (!invalidObject.ok) assert.match(invalidObject.message, /orders\.0\.id/);
+
+  const valid = validateStartInput({ scores: [1], orders: [{ id: 'a' }] }, inputSchema);
+  assert.equal(valid.ok, true);
+  if (valid.ok) assert.deepEqual(valid.value.orders, [{ id: 'a', region: 'CN' }]);
+});
+
+test('validateSchemaDefinition rejects a default that violates its declared type', () => {
+  const issues = validateSchemaDefinition([
+    { name: 'count', type: 'number', defaultValue: 'many' },
+  ]);
+  assert.ok(issues.some((issue) => issue.path.join('.') === 'count'));
+});
 
 test('validateWorkflowDraft passes for a clean valid workflow', () => {
   const draft = createBaseWorkflow();

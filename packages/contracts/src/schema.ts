@@ -216,6 +216,14 @@ export function validateSchemaDefinition(schema: SchemaField[]): SchemaValidatio
       issues.push({ path: [field.name], message: '字段名重复' });
     }
     names.add(field.name);
+    if (field.defaultValue !== undefined) {
+      const defaultIssues: SchemaValidationIssue[] = [];
+      validateFieldValue(field.defaultValue, field, [field.name], defaultIssues);
+      issues.push(...defaultIssues.map((issue) => ({
+        ...issue,
+        message: `默认值不符合字段定义：${issue.message}`,
+      })));
+    }
     if (field.fields && field.fields.length > 0) {
       for (const issue of validateSchemaDefinition(field.fields)) {
         issues.push({ path: [field.name, ...issue.path], message: issue.message });

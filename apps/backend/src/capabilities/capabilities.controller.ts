@@ -16,7 +16,10 @@ import {
   WorkbenchAuthGuard,
   type WorkbenchAuthenticatedRequest,
 } from '../integrations/workbench/workbench-auth.guard.js';
-import { WorkbenchOpenApiGuard } from '../integrations/workbench/workbench-openapi.guard.js';
+import {
+  WorkbenchOpenApiGuard,
+  type WorkbenchOpenApiRequest,
+} from '../integrations/workbench/workbench-openapi.guard.js';
 import { CapabilitiesService } from './capabilities.service.js';
 
 @ApiTags('capabilities')
@@ -118,8 +121,11 @@ export class CapabilitiesController {
   @WorkbenchIdentities('application', 'user_delegated')
   @UseGuards(WorkbenchOpenApiGuard)
   @ApiOperation({ summary: '按能力标识发现已开放能力' })
-  discoverCapability(@Param('key') key: string) {
-    return this.capabilities.getOpenCapability(key);
+  discoverCapability(
+    @Param('key') key: string,
+    @Req() req: WorkbenchOpenApiRequest,
+  ) {
+    return this.capabilities.getOpenCapability(key, req.workbenchActor);
   }
 
   @Post('open/capabilities/:key/invoke')
@@ -127,7 +133,11 @@ export class CapabilitiesController {
   @WorkbenchIdentities('application', 'user_delegated')
   @UseGuards(WorkbenchOpenApiGuard)
   @ApiOperation({ summary: '按能力标识异步调用并返回 Run' })
-  invokeCapability(@Param('key') key: string, @Body() body: unknown) {
-    return this.capabilities.invokeCapabilityByKey(key, body);
+  invokeCapability(
+    @Param('key') key: string,
+    @Body() body: unknown,
+    @Req() req: WorkbenchOpenApiRequest,
+  ) {
+    return this.capabilities.invokeCapabilityByKey(key, body, req.workbenchActor);
   }
 }

@@ -6,6 +6,7 @@ import {
   jsonValueSchema,
   schemaFieldSchema,
   schemaFieldTypeSchema,
+  validateValueAgainstSchema,
   type JsonValue,
   type SchemaField,
 } from './schema.js';
@@ -246,39 +247,51 @@ export function validateStartInput(
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
     return { ok: false, message: '启动输入必须是 JSON 对象' };
   }
-  const record = input as Record<string, JsonValue>;
+  const record = structuredClone(input as Record<string, JsonValue>);
   for (const field of inputSchema) {
     const value = record[field.name];
     if (value === undefined) {
-      if (field.required) {
+      if (field.defaultValue !== undefined) {
+        record[field.name] = structuredClone(field.defaultValue);
+      } else if (field.required) {
         return { ok: false, message: `缺少必填输入字段: ${field.name}` };
       }
-      if (field.defaultValue !== undefined) {
-        record[field.name] = field.defaultValue;
-      }
-      continue;
     }
-    const typeOk = checkPrimitiveOrComplexType(value, field.type);
-    if (!typeOk) {
-      return { ok: false, message: `输入字段 ${field.name} 期望类型 ${field.type}` };
+    const resolved = record[field.name];
+    if (resolved !== undefined) {
+      const withDefaults = applyNestedDefaults(resolved, field);
+      record[field.name] = withDefaults;
+      const issues = validateValueAgainstSchema({ [field.name]: withDefaults }, [field]);
+      if (issues.length > 0) {
+        return {
+          ok: false,
+          message: `输入字段 ${issues[0].path.join('.')} ${issues[0].message}`,
+        };
+      }
     }
   }
   return { ok: true, value: record };
 }
 
-function checkPrimitiveOrComplexType(value: JsonValue, type: SchemaField['type']): boolean {
-  switch (type) {
-    case 'string':
-    case 'datetime':
-    case 'file':
-      return typeof value === 'string';
-    case 'number':
-      return typeof value === 'number' && !Number.isNaN(value);
-    case 'boolean':
-      return typeof value === 'boolean';
-    case 'object':
-      return value !== null && typeof value === 'object' && !Array.isArray(value);
-    case 'array':
-      return Array.isArray(value);
+function applyNestedDefaults(value: JsonValue, field: SchemaField): JsonValue {
+  if (field.type === 'object' && value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    const result = { ...value };
+    for (const nestedField of field.fields ?? []) {
+      if (result[nestedField.name] === undefined && nestedField.defaultValue !== undefined) {
+        result[nestedField.name] = structuredClone(nestedField.defaultValue);
+      }
+      if (result[nestedField.name] !== undefined) {
+        result[nestedField.name] = applyNestedDefaults(result[nestedField.name], nestedField);
+      }
+    }
+    return result;
   }
+  if (field.type === 'array' && field.itemType === 'object' && Array.isArray(value)) {
+    return value.map((item) =>
+      item !== null && typeof item === 'object' && !Array.isArray(item)
+        ? applyNestedDefaults(item, { name: field.name, type: 'object', fields: field.fields })
+        : item,
+    );
+  }
+  return value;
 }

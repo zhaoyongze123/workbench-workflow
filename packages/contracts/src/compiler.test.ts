@@ -84,6 +84,25 @@ describe('refs', () => {
 });
 
 describe('compileWorkflowDraft', () => {
+  it('拒绝清洗后产生相同物理变量键的不同循环逻辑变量', () => {
+    const { canvas, business } = linearDraft();
+    canvas.nodes.push({ id: 'loop_1', kind: 'loop', label: 'Loop', position: { x: 0, y: 80 } });
+    business.nodes.loop_1 = {
+      kind: 'loop',
+      mode: 'collection',
+      collection: '${workflow.input.items}',
+      maxIterations: 2,
+      variables: [
+        { name: 'a-b', type: 'string', initialValue: 'x' },
+        { name: 'a_b', type: 'string', initialValue: 'y' },
+      ],
+    };
+
+    expect(() => compileWorkflowDraft({ workflowId: 'demo', version: 1, canvas, business })).toThrow(
+      /控制节点变量物理键冲突/,
+    );
+  });
+
   it('线性 Start → Agent A → Agent B → End 编译为原生 WorkflowDef', () => {
     const { canvas, business } = linearDraft();
     const compiled = compileWorkflowDraft({ workflowId: 'demo', version: 1, canvas, business });

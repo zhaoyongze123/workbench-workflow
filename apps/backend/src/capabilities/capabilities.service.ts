@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
+import type { Actor } from '@basilos-ai/workbench-sdk';
 import { jsonValueSchema } from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
@@ -236,14 +237,14 @@ export class CapabilitiesService {
     return this.toCapabilityView(row, workflow.name);
   }
 
-  async getOpenCapability(key: string): Promise<{
+  async getOpenCapability(key: string, actor?: Actor): Promise<{
     key: string;
     name: string;
     version: number;
     enabled: boolean;
     manifest: CapabilityManifest;
   }> {
-    const capability = await this.requireCapabilityByKey(key);
+    const capability = await this.requireOpenCapability(key, actor);
     if (!capability.enabled) {
       throw new BadRequestException({
         code: 'CAPABILITY_CLOSED',
@@ -259,7 +260,7 @@ export class CapabilitiesService {
     };
   }
 
-  async invokeCapabilityByKey(key: string, body: unknown) {
+  async invokeCapabilityByKey(key: string, body: unknown, actor?: Actor) {
     const parsed = invokeSchema.safeParse(body ?? {});
     if (!parsed.success) {
       throw new BadRequestException({
@@ -267,7 +268,7 @@ export class CapabilitiesService {
         message: '能力调用输入必须包含 input 对象',
       });
     }
-    const capability = await this.requireCapabilityByKey(key);
+    const capability = await this.requireOpenCapability(key, actor);
     if (!capability.enabled) {
       throw new BadRequestException({
         code: 'CAPABILITY_CLOSED',
@@ -286,6 +287,36 @@ export class CapabilitiesService {
       version: capability.version,
       ...result,
     };
+  }
+
+  /**
+   * 公共调用必须由 SDK 已验证 Actor 提供上下文。应用授权由部署配置显式授予，缺失或
+   * 配置错误均拒绝；本地网关 bypass 返回 null，因而不能扩大这里的业务授权。
+   */
+  private async requireOpenCapability(key: string, actor?: Actor) {
+    const [row] = await this.db
+      .select({ capability: workflowCapabilities, ownerUserId: workflows.ownerUserId })
+      .from(workflowCapabilities)
+      .innerJoin(workflows, eq(workflowCapabilities.workflowId, workflows.id))
+      .where(eq(workflowCapabilities.key, key))
+      .limit(1);
+    if (!row) throw new NotFoundException(`能力不存在: ${key}`);
+    if (!actor) {
+      throw new ForbiddenException({ code: 'CAPABILITY_ACTOR_REQUIRED', message: '缺少已验证调用主体' });
+    }
+    if (actor.getIdentityMode() === 'user_delegated') {
+      const userId = actor.userId();
+      if (!userId || !row.ownerUserId || userId !== row.ownerUserId) {
+        throw new ForbiddenException({ code: 'CAPABILITY_OWNER_REQUIRED', message: '用户只能调用自己所有的工作流能力' });
+      }
+    } else if (actor.getIdentityMode() === 'application') {
+      if (!row.ownerUserId || !isApplicationExplicitlyGranted(key, row.ownerUserId, actor.getApplicationId())) {
+        throw new ForbiddenException({ code: 'CAPABILITY_APPLICATION_NOT_GRANTED', message: '应用未获此工作流能力的显式授权' });
+      }
+    } else {
+      throw new ForbiddenException({ code: 'CAPABILITY_IDENTITY_UNSUPPORTED', message: '不支持的能力调用身份' });
+    }
+    return row.capability;
   }
 
   private async computeCompatibility(
@@ -311,7 +342,11 @@ export class CapabilitiesService {
       };
     }
     const latestManifest = buildManifest(workflow.publishedSnapshot);
-    const differences = diffManifests(capability.manifest, latestManifest);
+    const differences = diffManifests(
+      capability.manifest,
+      latestManifest,
+      getStartConfig(workflow.publishedSnapshot)?.inputSchema ?? [],
+    );
     return {
       capabilityId: capability.id,
       key: capability.key,
@@ -383,10 +418,7 @@ export class CapabilitiesService {
 function buildManifest(
   snapshot: PublishedWorkflowSnapshot,
 ): CapabilityManifest {
-  const startNode = snapshot.canvas.nodes.find((node) => node.kind === 'start');
-  const startConfig = startNode
-    ? snapshot.business.nodes[startNode.id]
-    : undefined;
+  const startConfig = getStartConfig(snapshot);
   const endNode = snapshot.canvas.nodes.find((node) => node.kind === 'end');
   const endConfig = endNode ? snapshot.business.nodes[endNode.id] : undefined;
   return {
@@ -405,15 +437,63 @@ function buildManifest(
   };
 }
 
+function getStartConfig(snapshot: PublishedWorkflowSnapshot) {
+  const startNode = snapshot.canvas.nodes.find((node) => node.kind === 'start');
+  const config = startNode ? snapshot.business.nodes[startNode.id] : undefined;
+  return config?.kind === 'start' ? config : undefined;
+}
+
+const applicationGrantsSchema = z
+  .array(
+    z
+      .object({
+        capabilityKey: capabilityKeySchema,
+        ownerUserId: z.string().min(1).max(120),
+        appId: z.string().min(1).max(200),
+      })
+      .strict(),
+  )
+  .max(1000);
+
+/** WORKFLOW_CAPABILITY_APP_GRANTS 是显式授权清单；格式错误、重复条目或缺省值均 fail closed。 */
+function isApplicationExplicitlyGranted(
+  capabilityKey: string,
+  ownerUserId: string,
+  appId: string,
+): boolean {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(process.env.WORKFLOW_CAPABILITY_APP_GRANTS ?? '[]');
+  } catch {
+    return false;
+  }
+  const parsed = applicationGrantsSchema.safeParse(raw);
+  if (!parsed.success) return false;
+  const seen = new Set<string>();
+  for (const grant of parsed.data) {
+    const tuple = `${grant.capabilityKey}\u0000${grant.ownerUserId}\u0000${grant.appId}`;
+    if (seen.has(tuple)) return false;
+    seen.add(tuple);
+  }
+  return parsed.data.some(
+    (grant) =>
+      grant.capabilityKey === capabilityKey &&
+      grant.ownerUserId === ownerUserId &&
+      grant.appId === appId,
+  );
+}
+
 /** 兼容检查：已有输入字段不可删除或改类型；可选变必填不兼容；已有输出不可删除 */
 function diffManifests(
   previous: CapabilityManifest,
   latest: CapabilityManifest,
+  latestInputSchema: Array<{ name: string; required?: boolean; defaultValue?: unknown }> = [],
 ): string[] {
   const differences: string[] = [];
   const latestInputs = new Map(
     latest.inputSchema.map((field) => [field.name, field]),
   );
+  const latestDefinitions = new Map(latestInputSchema.map((field) => [field.name, field]));
   for (const field of previous.inputSchema) {
     const next = latestInputs.get(field.name);
     if (!next) {
@@ -425,9 +505,18 @@ function diffManifests(
         `输入字段 ${field.name} 类型变化: ${field.type} → ${next.type}`,
       );
     }
-    if (next.required && !field.required) {
+    if (
+      next.required &&
+      !field.required &&
+      latestDefinitions.get(field.name)?.defaultValue === undefined
+    ) {
       differences.push(`输入字段 ${field.name} 由可选变为必填`);
     }
+  }
+  const previousInputs = new Set(previous.inputSchema.map((field) => field.name));
+  for (const field of latestInputSchema) {
+    if (previousInputs.has(field.name) || !field.required || field.defaultValue !== undefined) continue;
+    differences.push(`新增必填输入字段 ${field.name} 没有默认值`);
   }
   const latestOutputs = new Set(latest.outputs.map((output) => output.name));
   for (const output of previous.outputs) {

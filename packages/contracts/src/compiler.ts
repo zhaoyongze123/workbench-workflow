@@ -137,6 +137,7 @@ export function compileWorkflowDraft(input: CompileWorkflowInput): CompiledWorkf
   const canvas = canvasResult.data;
   const business = businessResult.data;
   validateDraftAlignment(canvas, business);
+  validatePhysicalVariableKeys(canvas, business);
 
   const visibility = computeVariableVisibility(canvas, business);
   const compiler = new DraftCompiler(canvas, business, visibility);
@@ -228,6 +229,67 @@ export function compileWorkflowDraft(input: CompileWorkflowInput): CompiledWorkf
     taskDef: agentTaskDef,
     taskDefs: [agentTaskDef, supervisorTaskDef],
   };
+}
+
+/** 编译后所有控制节点共享 workflow.variables，必须在全图范围确保物理键唯一。 */
+function validatePhysicalVariableKeys(
+  canvas: EditorCanvasDocument,
+  business: WorkbenchBusinessConfig,
+): void {
+  const physicalKeys = new Map<string, string>();
+  const register = (key: string, logical: string, nodeId: string) => {
+    const previous = physicalKeys.get(key);
+    if (previous && previous !== logical) {
+      throw new CompileValidationError(
+        `控制节点变量物理键冲突: ${key}（${previous} 与 ${logical}）`,
+        [],
+        nodeId,
+      );
+    }
+    physicalKeys.set(key, logical);
+  };
+
+  for (const node of canvas.nodes) {
+    const config = business.nodes[node.id];
+    if (!config) continue;
+    if (config.kind === 'loop') {
+      for (const variable of config.variables ?? []) {
+        register(
+          toLoopVariableKey(node.id, variable.name),
+          `loop variable ${node.id}.${variable.name}`,
+          node.id,
+        );
+      }
+      for (const mapping of config.outputMappings ?? []) {
+        register(
+          toLoopOutputVariableKey(node.id, mapping.name),
+          `loop output ${node.id}.${mapping.name}`,
+          node.id,
+        );
+      }
+      if (config.mode === 'condition' && config.exitCondition) {
+        register(toLoopExitMetVariableKey(node.id), `loop exit ${node.id}`, node.id);
+      }
+    } else if (config.kind === 'condition') {
+      for (const branch of config.branches) {
+        for (const mapping of branch.outputMappings ?? []) {
+          register(
+            toConditionOutputVariableKey(node.id, mapping.name),
+            `condition output ${node.id}.${mapping.name}`,
+            node.id,
+          );
+        }
+      }
+    } else if (config.kind === 'join') {
+      for (const mapping of config.outputMappings ?? []) {
+        register(
+          toJoinOutputVariableKey(node.id, mapping.name),
+          `join output ${node.id}.${mapping.name}`,
+          node.id,
+        );
+      }
+    }
+  }
 }
 
 interface SequenceResult {
