@@ -5,6 +5,7 @@ import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../src/common/database/schema.js';
+import { AgentReferencesService } from '../src/agents/agent-references.service.js';
 import { CapabilitiesService } from '../src/capabilities/capabilities.service.js';
 import { DashboardService } from '../src/dashboard/dashboard.service.js';
 import { ExecutionControlService } from '../src/executions/execution-control.service.js';
@@ -171,6 +172,56 @@ describe.skipIf(!url)('运行一致性（独立 PostgreSQL）', () => {
     return { id, user, snapshot: row.publishedSnapshot! };
   }
 
+  it('历史输入和智能体引用仅返回本人数据，区分草稿和正式版', async () => {
+    const { id, user } = await create();
+    const other = await create();
+    const references = new AgentReferencesService(db);
+    const test = await executions.startDraftTestRun(id, { input }, user);
+    const next = structuredClone(draft);
+    next.business.nodes.agent.agentCode = 'new-agent';
+    await service.saveDraft(id, { ...next, expectedDraftRevision: 1 }, user);
+    expect(await service.listTestInputHistory(id, user)).toMatchObject([
+      { runId: test.runId, kind: 'test', input, businessIdentifier: 'CASE-42' },
+    ]);
+    await expect(
+      service.listTestInputHistory(id, other.user),
+    ).rejects.toMatchObject({
+      response: { code: 'WORKFLOW_FORBIDDEN' },
+    });
+    const result = await references.list(undefined, user);
+    expect(result.references).toMatchObject([
+      {
+        workflowId: id,
+        source: 'draft',
+        agentCode: 'new-agent',
+        nodeId: 'agent',
+      },
+      {
+        workflowId: id,
+        source: 'published',
+        agentCode: 'test',
+        versionLabel: '1.2.3',
+      },
+    ]);
+    expect((await references.list('new-agent', other.user)).references).toEqual(
+      [],
+    );
+    expect((await references.list('new-agent')).references).toEqual([]);
+    const document = await service.exportDefinition(id, user);
+    const imported = await service.importDefinition(document, user);
+    ids.push(imported.workflow.id);
+    expect(imported.workflow.id).not.toBe(id);
+    expect(imported.warnings).toContainEqual(
+      expect.objectContaining({
+        code: 'UNVERIFIED_AGENT_REFERENCE',
+        nodeId: 'agent',
+      }),
+    );
+    expect(
+      await service.listTestInputHistory(imported.workflow.id, user),
+    ).toEqual([]);
+  });
+
   it('单节点测试保留裁剪范围，拒绝正式重跑，历史快照不随新草稿和新版改变', async () => {
     const { id, user } = await create();
     const test = await executions.startDraftTestRun(
@@ -205,10 +256,15 @@ describe.skipIf(!url)('运行一致性（独立 PostgreSQL）', () => {
       'CASE-42',
     ]);
     expect(
-      (await executions.listRunsGlobal({
-        keyword: 'case-42',
-        kind: 'production',
-      }, user)).items.map((view) => view.businessIdentifier),
+      (
+        await executions.listRunsGlobal(
+          {
+            keyword: 'case-42',
+            kind: 'production',
+          },
+          user,
+        )
+      ).items.map((view) => view.businessIdentifier),
     ).toEqual(['CASE-42']);
     for (const view of views)
       expect(view.definitionSnapshot?.canvas.nodes[1].label).toBe('agent');
@@ -236,13 +292,18 @@ describe.skipIf(!url)('运行一致性（独立 PostgreSQL）', () => {
     await service.publish(id, user);
     engine.startWorkflow.mockClear();
     for (const body of [undefined, { expectedVersion: 1 }]) {
-      await expect(executions.rerunRun(run.runId, user, body)).rejects.toMatchObject({
+      await expect(
+        executions.rerunRun(run.runId, user, body),
+      ).rejects.toMatchObject({
         response: { code: 'PUBLISHED_VERSION_CHANGED' },
       });
     }
-    await expect(executions.rerunRun(run.runId, user, {
-      expectedVersion: 2, input: { ids: [8] },
-    })).rejects.toThrow('版本参数不合法');
+    await expect(
+      executions.rerunRun(run.runId, user, {
+        expectedVersion: 2,
+        input: { ids: [8] },
+      }),
+    ).rejects.toThrow('版本参数不合法');
     expect(engine.startWorkflow).not.toHaveBeenCalled();
     await executions.rerunRun(run.runId, user, { expectedVersion: 2 });
     expect(engine.startWorkflow).toHaveBeenCalledTimes(1);
@@ -279,7 +340,7 @@ describe.skipIf(!url)('运行一致性（独立 PostgreSQL）', () => {
       runId: production.id,
       status: 'FAILED',
     });
-    expect(listed.lastProductionRun?.runId).not.toBe('newer-test');
+    expect(listed.lastProductionRun?.createdAt).toEqual(production.createdAt);
   });
 
   it('连接池中并发启动只受理一次，拒绝后可继续请求，固定版本和重跑也遵守并发规则', async () => {
