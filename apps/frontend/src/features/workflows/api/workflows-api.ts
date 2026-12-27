@@ -52,6 +52,12 @@ export interface WorkflowDraftResponse {
   hasUnpublishedChanges: boolean
   publishedInputSchema: SchemaField[] | null
   publishedDefinition: ConductorWorkflowDef | null
+  publishedSnapshot?: {
+    canvas: EditorCanvasDocument
+    business: WorkbenchBusinessConfig
+    workflowDef: ConductorWorkflowDef
+    taskDef: ConductorTaskDef
+  } | null
   enabled: boolean
   concurrencyPolicy: 'allow' | 'reject'
   updatedAt: string
@@ -64,6 +70,7 @@ export interface PublishResponse {
   taskDef: ConductorTaskDef
   publishedInputSchema: SchemaField[] | null
   hasUnpublishedChanges: boolean
+  publishedSnapshot: NonNullable<WorkflowDraftResponse['publishedSnapshot']>
 }
 
 export interface PublishWorkflowOptions {
@@ -210,6 +217,9 @@ export interface WorkflowImportResponse {
   validation: WorkflowValidationResponse
 }
 
+export const workflowImportWarningsKey = (workflowId: string) =>
+  ['workflow-import-warnings', workflowId] as const
+
 export function deleteWorkflow(id: string): Promise<void> {
   return request<void>(`/api/workflows/${id}`, { method: 'DELETE' })
 }
@@ -297,6 +307,7 @@ export function rollbackWorkflowVersion(
   workflowDef: ConductorWorkflowDef
   publishedInputSchema: SchemaField[] | null
   hasUnpublishedChanges: boolean
+  publishedSnapshot: NonNullable<WorkflowDraftResponse['publishedSnapshot']>
 }> {
   return request<{
     version: number
@@ -304,6 +315,7 @@ export function rollbackWorkflowVersion(
     workflowDef: ConductorWorkflowDef
     publishedInputSchema: SchemaField[] | null
     hasUnpublishedChanges: boolean
+    publishedSnapshot: NonNullable<WorkflowDraftResponse['publishedSnapshot']>
   }>(`/api/workflows/${id}/versions/${version}/rollback`, { method: 'POST' })
 }
 
@@ -353,4 +365,14 @@ export function completeHumanTask(
 
 export function listWorkflowRuns(workflowId: string): Promise<RunView[]> {
   return request<RunView[]>(`/api/workflows/${workflowId}/runs`)
+}
+
+export type WorkflowRunInputHistoryItem = Pick<RunView, 'runId' | 'kind' | 'input' | 'createdAt'>
+
+export function listWorkflowRunInputHistory(
+  workflowId: string
+): Promise<WorkflowRunInputHistoryItem[]> {
+  return request<WorkflowRunInputHistoryItem[]>(
+    `/api/workflows/${workflowId}/test-input-history`
+  )
 }

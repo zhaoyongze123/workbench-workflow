@@ -74,10 +74,21 @@ import {
 import {
   bumpSemverLabel,
   formatWorkflowVersion,
+  listWorkflowRunInputHistory,
   type PublishWorkflowOptions,
+  type WorkflowDraftResponse,
+  type WorkflowRunInputHistoryItem,
   type WorkflowSummary,
 } from './api/workflows-api'
 import { useWorkflowEditorStore } from './store/workflow-editor-store'
+import { summarizePublishChanges } from './lib/publish-change-summary'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 
 export type AutoSaveStatus = 'idle' | 'saving' | 'saved' | 'error'
 
@@ -89,6 +100,7 @@ interface WorkflowToolbarProps {
   publishedVersionLabel?: string | null
   publishedInputSchema: SchemaField[] | null
   hasUnpublishedChanges?: boolean
+  publishedSnapshot?: WorkflowDraftResponse['publishedSnapshot']
   isSaving: boolean
   isPublishing: boolean
   isExporting?: boolean
@@ -112,6 +124,8 @@ interface WorkflowToolbarProps {
   onSwitchWorkflow: (workflowId: string) => void
   onBackToList: () => void
   onOpenPanel: () => void
+  initialTestInput?: Record<string, JsonValue> | null
+  initialTestRunId?: string
 }
 
 function getStartInputSchema(
@@ -127,6 +141,10 @@ function RunDialog({
   open,
   onOpenChange,
   inputSchema,
+  initialInput,
+  history,
+  historyLoading,
+  historyError,
   onRun,
   title,
   submitLabel,
@@ -134,14 +152,18 @@ function RunDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   inputSchema: SchemaField[]
+  initialInput?: Record<string, JsonValue>
+  history: WorkflowRunInputHistoryItem[]
+  historyLoading: boolean
+  historyError: string | null
   onRun: (input: Record<string, JsonValue>) => Promise<void>
   title: string
   submitLabel: string
 }) {
   const [raw, setRaw] = useState<StartInputRaw>(() =>
-    initialRawValues(inputSchema)
+    initialRawValues(inputSchema, initialInput)
   )
-  const [jsonText, setJsonText] = useState('{}')
+  const [jsonText, setJsonText] = useState(() => JSON.stringify(initialInput ?? {}, null, 2))
   const [showErrors, setShowErrors] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [running, setRunning] = useState(false)
@@ -225,6 +247,37 @@ function RunDialog({
               </Field>
             </FieldGroup>
           )}
+          {(history.length > 0 || historyLoading || Boolean(historyError)) && (
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor='test-history-input'>从本流程历史运行带入输入</FieldLabel>
+                <Select
+                  onValueChange={(runId) => {
+                    const selected = history.find((run) => run.runId === runId)
+                    if (!selected) return
+                    setRaw(initialRawValues(inputSchema, selected.input))
+                    setJsonText(JSON.stringify(selected.input, null, 2))
+                    setShowErrors(false)
+                    setError(null)
+                  }}
+                >
+                  <SelectTrigger id='test-history-input' className='h-8'>
+                    <SelectValue placeholder='选择一次历史运行' />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {history.map((run) => (
+                      <SelectItem key={run.runId} value={run.runId}>
+                        {run.kind === 'test' ? '草稿测试' : '正式运行'} · {new Date(run.createdAt).toLocaleString('zh-CN')}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {historyLoading && <p className='text-muted-foreground text-xs'>正在读取本流程历史输入…</p>}
+                {historyError && <p className='text-destructive text-xs'>{historyError}</p>}
+                {!historyLoading && !historyError && history.length === 0 && <p className='text-muted-foreground text-xs'>暂无可复用的历史运行输入</p>}
+              </Field>
+            </FieldGroup>
+          )}
           {error && (
             <FieldError data-testid='run-dialog-error'>{error}</FieldError>
           )}
@@ -269,6 +322,7 @@ export function WorkflowToolbar({
   publishedVersionLabel = null,
   publishedInputSchema,
   hasUnpublishedChanges = false,
+  publishedSnapshot = null,
   isSaving,
   isPublishing,
   isExporting = false,
@@ -283,6 +337,8 @@ export function WorkflowToolbar({
   onDelete,
   onRun,
   onTestRun,
+  initialTestInput = null,
+  initialTestRunId,
   onSwitchWorkflow,
   onBackToList,
   onOpenPanel,
@@ -333,10 +389,38 @@ export function WorkflowToolbar({
     expectedVersion?: number
     expectedInputSchema?: SchemaField[] | null
     expectedLabel?: string | null
+    initialInput?: Record<string, JsonValue>
   }>({ open: false, mode: 'test-draft' })
+  const [testInputHistory, setTestInputHistory] = useState<WorkflowRunInputHistoryItem[]>([])
+  const [testHistoryLoading, setTestHistoryLoading] = useState(false)
+  const [testHistoryError, setTestHistoryError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!initialTestRunId || initialTestInput === null) return
+    setRunDialog({ open: true, mode: 'test-draft', initialInput: initialTestInput })
+  }, [initialTestRunId, initialTestInput])
+
+  useEffect(() => {
+    if (!runDialog.open || runDialog.mode === 'formal') return
+    let cancelled = false
+    setTestInputHistory([])
+    setTestHistoryLoading(true)
+    setTestHistoryError(null)
+    void listWorkflowRunInputHistory(workflowId).then((history) => {
+      if (!cancelled) setTestInputHistory(history)
+    }).catch((error: unknown) => {
+      if (!cancelled) setTestHistoryError(error instanceof Error ? error.message : String(error))
+    }).finally(() => {
+      if (!cancelled) setTestHistoryLoading(false)
+    })
+    return () => { cancelled = true }
+  }, [runDialog.open, runDialog.mode, workflowId])
 
   const selectionCount = selectedNodeIds.length + selectedEdgeIds.length
   const inputSchema = getStartInputSchema(business)
+  const publishChanges = showPublishAlert
+    ? summarizePublishChanges({ canvas, business }, publishedSnapshot ?? null)
+    : null
   const selectedNode =
     selectedNodeIds.length === 1
       ? (canvas.nodes.find((node) => node.id === selectedNodeIds[0]) ?? null)
@@ -765,6 +849,10 @@ export function WorkflowToolbar({
       </header>
 
       <RunDialog
+        history={runDialog.mode !== 'formal' ? testInputHistory : []}
+        historyError={testHistoryError}
+        historyLoading={testHistoryLoading}
+        initialInput={runDialog.initialInput}
         inputSchema={
           runDialog.mode === 'formal'
             ? (runDialog.expectedInputSchema ?? [])
@@ -799,14 +887,39 @@ export function WorkflowToolbar({
 
       <Dialog onOpenChange={setShowPublishAlert} open={showPublishAlert}>
         <DialogContent
-          className='sm:max-w-md'
+          className='flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-md'
           data-testid='publish-confirm-dialog'
         >
           <DialogHeader>
             <DialogTitle>发布「{workflowName}」</DialogTitle>
           </DialogHeader>
+          <section
+            aria-label='发布变化摘要'
+            className='max-h-36 shrink-0 space-y-2 overflow-y-auto rounded-md bg-muted/50 px-3 py-2.5 text-xs'
+            data-testid='publish-change-summary'
+          >
+            <p className='font-medium'>发布内容摘要</p>
+            {publishChanges?.majorChanges.map((change) => (
+              <p className='text-muted-foreground' key={change}>{change}</p>
+            ))}
+            {publishChanges && !publishChanges.firstPublish && (
+              <div className='grid grid-cols-2 gap-x-3 gap-y-1 text-muted-foreground'>
+                <span>节点：+{publishChanges.nodes.added.length} / −{publishChanges.nodes.removed.length} / 改{publishChanges.nodes.changed.length}</span>
+                <span>连线：+{publishChanges.edges.added.length} / −{publishChanges.edges.removed.length} / 改{publishChanges.edges.changed.length}</span>
+              </div>
+            )}
+            {publishChanges && (publishChanges.nodes.added.length > 0 || publishChanges.nodes.removed.length > 0 || publishChanges.nodes.changed.length > 0) && (
+              <p className='text-muted-foreground'>
+                {[
+                  ...publishChanges.nodes.added.map((label) => `新增「${label}」`),
+                  ...publishChanges.nodes.removed.map((label) => `删除「${label}」`),
+                  ...publishChanges.nodes.changed.map(({ label, details }) => `修改「${label}」的${details.join('、')}`),
+                ].join('；')}
+              </p>
+            )}
+          </section>
           <form
-            className='space-y-4'
+            className='flex min-h-0 flex-1 flex-col gap-3'
             onSubmit={(event) => {
               event.preventDefault()
               const trimmed = publishVersionInput.trim()
@@ -823,6 +936,7 @@ export function WorkflowToolbar({
               })
             }}
           >
+            <div className='min-h-0 flex-1 overflow-y-auto'>
             <FieldGroup>
               <Field>
                 <div className='flex items-center justify-between gap-2'>
@@ -889,6 +1003,7 @@ export function WorkflowToolbar({
                 />
               </Field>
             </FieldGroup>
+            </div>
             <DialogFooter>
               <Button
                 onClick={() => setShowPublishAlert(false)}

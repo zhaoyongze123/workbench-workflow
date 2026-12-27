@@ -49,6 +49,12 @@ export class WorkflowsController {
     return this.workflows.get(id, req.workbenchUser);
   }
 
+  @Get(':id/test-input-history')
+  @ApiOperation({ summary: '读取当前工作流最近运行输入供草稿测试复用' })
+  testInputHistory(@Param('id') id: string, @Req() req: WorkbenchAuthenticatedRequest) {
+    return this.workflows.listTestInputHistory(id, req.workbenchUser);
+  }
+
   @Get(':id/export')
   @ApiOperation({ summary: '导出工作流定义 JSON（草稿亦可导出，自动脱敏）' })
   exportDefinition(

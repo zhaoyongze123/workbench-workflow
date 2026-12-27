@@ -136,13 +136,12 @@ export function ImportWorkflowDialog({
         name: trimmedName,
         definition: parsedFile.document,
       })
+      queryClient.setQueryData(
+        api.workflowImportWarningsKey(result.workflow.id),
+        result.warnings
+      )
       await invalidateWorkflowData(queryClient)
       toast.success(`已导入工作流「${result.workflow.name}」`)
-      if (result.warnings.length > 0) {
-        toast.warning(result.warnings.map((w) => w.message).join('；'), {
-          duration: 6000,
-        })
-      }
       reset()
       onOpenChange(false)
       await navigate({

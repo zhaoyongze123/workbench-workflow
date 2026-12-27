@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, Info, Loader2 } from 'lucide-react'
 import { InfoTooltip } from '@/components/info-tooltip'
-import type { WorkflowValidationResponse } from './api/workflows-api'
+import type { WorkflowValidationIssue, WorkflowValidationResponse } from './api/workflows-api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -18,6 +18,8 @@ interface ValidationIssuesDialogProps {
   loading: boolean
   result: WorkflowValidationResponse | null
   onRevalidate?: () => void | Promise<void>
+  additionalIssues?: WorkflowValidationIssue[]
+  onLocateIssue?: (issue: WorkflowValidationIssue) => void
 }
 
 export function ValidationIssuesDialog({
@@ -26,20 +28,24 @@ export function ValidationIssuesDialog({
   loading,
   result,
   onRevalidate,
+  additionalIssues = [],
+  onLocateIssue,
 }: ValidationIssuesDialogProps) {
   const { canvas, focusNode, selectEdge } = useWorkflowEditorStore()
-  const issues = result?.issues ?? []
+  const issues = [...(result?.issues ?? []), ...additionalIssues]
   const errors = issues.filter((issue) => issue.severity === 'error')
   const warnings = issues.filter((issue) => issue.severity === 'warning')
 
   const locateIssue = (issue: (typeof issues)[number]) => {
     if (issue.nodeId) {
       focusNode(issue.nodeId)
+      onLocateIssue?.(issue)
       onOpenChange(false)
       return
     }
     if (issue.edgeId) {
       selectEdge(issue.edgeId)
+      onLocateIssue?.(issue)
       onOpenChange(false)
     }
   }
@@ -54,7 +60,7 @@ export function ValidationIssuesDialog({
       <DialogContent className='sm:max-w-xl' data-testid='validation-dialog'>
         <DialogHeader>
           <DialogTitle className='flex items-center gap-1.5'>
-            <span>发布前校验</span>
+            <span>问题与待配置项</span>
             <InfoTooltip content='阻断问题修复后才能发布；风险提示不阻止发布。' />
           </DialogTitle>
         </DialogHeader>
@@ -64,7 +70,7 @@ export function ValidationIssuesDialog({
             <Loader2 className='size-4 animate-spin' />
             正在校验草稿…
           </div>
-        ) : result === null ? (
+        ) : result === null && issues.length === 0 ? (
           <div className='text-muted-foreground py-10 text-center text-sm'>
             尚未执行校验
           </div>

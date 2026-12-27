@@ -127,6 +127,7 @@ export interface WorkflowDraftView {
   hasUnpublishedChanges: boolean;
   publishedInputSchema: SchemaField[] | null;
   publishedDefinition: ConductorWorkflowDef | null;
+  publishedSnapshot: PublishedWorkflowSnapshot | null;
   enabled: boolean;
   concurrencyPolicy: WorkflowConcurrencyPolicy;
   updatedAt: Date;
@@ -151,6 +152,7 @@ export interface PublishResult {
   taskDef: ConductorTaskDef;
   publishedInputSchema: SchemaField[] | null;
   hasUnpublishedChanges: boolean;
+  publishedSnapshot: PublishedWorkflowSnapshot;
 }
 
 export interface WorkflowVersionView {
@@ -337,6 +339,16 @@ export class WorkflowsService {
     return this.toView(row);
   }
 
+  async listTestInputHistory(workflowId: string, currentUser?: WorkbenchUserIdentity) {
+    const row = await this.requireRow(workflowId, currentUser);
+    return this.db
+      .select({ runId: workflowRuns.id, kind: workflowRuns.kind, input: workflowRuns.input, createdAt: workflowRuns.createdAt })
+      .from(workflowRuns)
+      .where(eq(workflowRuns.workflowId, row.id))
+      .orderBy(desc(workflowRuns.createdAt))
+      .limit(25);
+  }
+
   /**
    * 导出工作流定义 JSON：
    * - 草稿与已发布工作流均可直接导出当前流程定义；
@@ -431,10 +443,21 @@ export class WorkflowsService {
           }
         }
       } catch (error) {
-        if (!(error instanceof UnsupportedCapabilityError)) {
-          // 资源查询失败不阻断导入，交由用户在编辑器中核对
-        }
+        const detail = error instanceof UnsupportedCapabilityError
+          ? '当前环境未开放智能体目录查询'
+          : '当前无法查询智能体目录';
+        warnings.push({
+          code: 'DRAFT_VALIDATION_ISSUE',
+          ...(referencedAgents[0] ? { nodeId: referencedAgents[0].nodeId } : {}),
+          message: `${detail}，导入的智能体引用未核验，请在对应节点确认`,
+        });
       }
+    } else if (referencedAgents.length > 0) {
+      warnings.push({
+        code: 'DRAFT_VALIDATION_ISSUE',
+        ...(referencedAgents[0] ? { nodeId: referencedAgents[0].nodeId } : {}),
+        message: '当前环境未开放智能体目录查询，导入的智能体引用未核验，请在对应节点确认',
+      });
     }
 
     const created = await this.create(
@@ -481,6 +504,13 @@ export class WorkflowsService {
       canvas: created.canvas,
       business: created.business,
     });
+    for (const issue of validation.issues) {
+      warnings.push({
+        code: 'DRAFT_VALIDATION_ISSUE',
+        message: issue.message,
+        ...(issue.nodeId ? { nodeId: issue.nodeId } : {}),
+      });
+    }
 
     return {
       workflow: created,
@@ -758,6 +788,7 @@ export class WorkflowsService {
         ...compiled,
         publishedInputSchema: getPublishedInputSchema(publishedSnapshot),
         hasUnpublishedChanges: false,
+        publishedSnapshot,
       };
     });
   }
@@ -822,6 +853,7 @@ export class WorkflowsService {
     workflowDef: ConductorWorkflowDef;
     publishedInputSchema: SchemaField[] | null;
     hasUnpublishedChanges: boolean;
+    publishedSnapshot: PublishedWorkflowSnapshot;
   }> {
     const row = await this.requireRow(workflowId, currentUser);
     const versionResult = z.coerce
@@ -927,6 +959,7 @@ export class WorkflowsService {
           publishedSnapshot: target.snapshot,
           publishedVersion: version,
         }),
+        publishedSnapshot: target.snapshot,
       };
     });
   }
@@ -1107,6 +1140,7 @@ export class WorkflowsService {
       hasUnpublishedChanges: hasUnpublishedChanges(row),
       publishedInputSchema: getPublishedInputSchema(row.publishedSnapshot),
       publishedDefinition: row.publishedDefinition,
+      publishedSnapshot: row.publishedSnapshot,
       enabled: row.enabled,
       concurrencyPolicy: row.concurrencyPolicy,
       updatedAt: row.updatedAt,

@@ -8,13 +8,19 @@ import {
 } from '@/features/operations/queries'
 import { WorkflowEditorProvider } from '@/features/workflows/store/workflow-editor-store'
 import { WorkflowEditorWorkspace } from '@/features/workflows/workflow-editor-workspace'
+import { z } from 'zod'
 
 export const Route = createFileRoute('/workflows/$workflowId')({
+  validateSearch: z.object({
+    nodeId: z.string().optional(),
+    testRunId: z.string().optional(),
+  }),
   component: WorkflowEditorRoute,
 })
 
 function WorkflowEditorRoute() {
   const { workflowId } = Route.useParams()
+  const { nodeId, testRunId } = Route.useSearch()
   const navigate = useNavigate()
   const workflowQuery = useWorkflowDetailQuery(workflowId)
   const workflowsQuery = useWorkflowsQuery()
@@ -62,6 +68,8 @@ function WorkflowEditorRoute() {
       >
         <WorkflowEditorWorkspace
           initialWorkflow={workflow}
+          nodeId={nodeId}
+          testRunId={testRunId}
           workflows={workflowsQuery.data ?? []}
         />
       </WorkflowEditorProvider>
