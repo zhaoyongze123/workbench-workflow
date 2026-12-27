@@ -268,7 +268,7 @@ test('保存草稿后未保存标记消失且 revision 增加', async ({ page, r
 
   // 还原线性骨架草稿，避免未连接节点影响后续校验/发布/测试用例
   const restored = await request.put(`${API_BASE}/workflows/${workflow.id}`, {
-    data: { name: TEST_WORKFLOW_NAME, ...SKELETON },
+    data: { name: TEST_WORKFLOW_NAME, ...SKELETON, expectedDraftRevision: latest.draftRevision },
   })
   expect(restored.ok()).toBe(true)
 })

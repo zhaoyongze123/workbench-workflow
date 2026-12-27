@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, sql, inArray } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres, { type Sql } from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -27,6 +27,12 @@ class IsolatedConductorStub {
   readonly registered: WorkflowDefinition[] = [];
   private readonly latestVersion = new Map<string, number>();
   dropNextReceipt = false;
+
+  async getWorkflowDefinition(name: string, version: number) {
+    return this.registered.find(
+      (item) => item.name === name && item.version === version,
+    );
+  }
 
   async ensureTaskDef(): Promise<void> {}
 
@@ -98,12 +104,12 @@ function makeDraft(fieldName: string) {
         agent: {
           kind: 'agent' as const,
           agentCode: 'version-test-agent',
-          instruction: '处理 ${workflow.input.' + fieldName + '}',
+          instruction: '处理输入',
           outputSchema: [{ name: 'result', type: 'string' as const }],
         },
         end: {
           kind: 'end' as const,
-          outputs: [{ name: 'result', value: '${agent.output.result}' }],
+          outputs: [],
         },
       },
     },
@@ -144,17 +150,11 @@ describe.skipIf(!databaseUrl)(
       if (db && workflowIds.length > 0) {
         await db
           .delete(workflowTriggers)
-          .where(
-            sql`${workflowTriggers.workflowId} = any(${workflowIds}::uuid[])`,
-          );
+          .where(inArray(workflowTriggers.workflowId, workflowIds));
         await db
           .delete(workflowVersions)
-          .where(
-            sql`${workflowVersions.workflowId} = any(${workflowIds}::uuid[])`,
-          );
-        await db
-          .delete(workflows)
-          .where(sql`${workflows.id} = any(${workflowIds}::uuid[])`);
+          .where(inArray(workflowVersions.workflowId, workflowIds));
+        await db.delete(workflows).where(inArray(workflows.id, workflowIds));
       }
       if (client) await client.end({ timeout: 5 });
     }, 15_000);
@@ -226,7 +226,9 @@ describe.skipIf(!databaseUrl)(
         }),
       ]);
       expect(
-        concurrentPublishes.map((result) => result.version).sort(),
+        concurrentPublishes
+          .map((result) => result.version)
+          .sort((a, b) => a - b),
       ).toEqual([1, 2]);
       expect(
         (await service.listVersions(concurrentId, identity)).map(

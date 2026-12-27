@@ -2,7 +2,7 @@ import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { WorkbenchError } from '@basilos-ai/workbench-sdk';
 import { eq } from 'drizzle-orm';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Server } from 'node:net';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
 import type {
@@ -250,7 +250,7 @@ describe('Conductor 控制流真实端到端回归测试', () => {
     app.setGlobalPrefix('api');
     await app.init();
     await app.listen(0, '127.0.0.1');
-    const addr = app.getHttpServer().address() as AddressInfo;
+    const addr = (app.getHttpServer() as Server).address() as AddressInfo;
     baseUrl = `http://127.0.0.1:${addr.port}`;
   }, 30_000);
 

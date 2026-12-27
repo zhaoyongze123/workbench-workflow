@@ -103,6 +103,22 @@ describe('compileWorkflowDraft', () => {
     );
   });
 
+  it.each(['loop', 'condition', 'join'] as const)('拒绝 %s 节点输出映射规范化后的重名', (kind) => {
+    const { canvas, business } = linearDraft();
+    canvas.nodes.push({ id: 'control', kind, label: 'Control', position: { x: 0, y: 80 } });
+    const outputMappings = [{ name: 'a-b', value: 'x' }, { name: 'a_b', value: 'y' }];
+    business.nodes.control = kind === 'loop'
+      ? { kind, mode: 'collection', collection: '${workflow.input.items}', maxIterations: 2, outputMappings }
+      : kind === 'join'
+        ? { kind, outputMappings }
+        : { kind, branches: [{
+            id: 'branch', label: '分支', outputMappings,
+            rule: { combinator: 'all', conditions: [{ left: { kind: 'literal', value: 'x' }, operator: 'isNotEmpty' }] },
+          }] };
+    expect(() => compileWorkflowDraft({ workflowId: 'demo', version: 1, canvas, business }))
+      .toThrow(/控制节点变量物理键冲突/);
+  });
+
   it('线性 Start → Agent A → Agent B → End 编译为原生 WorkflowDef', () => {
     const { canvas, business } = linearDraft();
     const compiled = compileWorkflowDraft({ workflowId: 'demo', version: 1, canvas, business });
