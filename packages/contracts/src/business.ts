@@ -33,8 +33,31 @@ export const startNodeConfigSchema = z
     kind: z.literal(START_NODE_CONFIG_KIND),
     /** 统一输入定义；手动、定时、事件、外部调用四种触发方式共用 */
     inputSchema: z.array(schemaFieldSchema),
+    /** 可选业务标识，仅能引用一个顶层标量输入字段 */
+    businessIdentifierField: z.string().regex(FIELD_NAME_PATTERN).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((config, ctx) => {
+    if (!config.businessIdentifierField) return;
+    const field = config.inputSchema.find(
+      (candidate) => candidate.name === config.businessIdentifierField,
+    );
+    if (!field) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['businessIdentifierField'],
+        message: '业务标识必须引用开始节点的顶层输入字段',
+      });
+      return;
+    }
+    if (!['string', 'number', 'boolean'].includes(field.type)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['businessIdentifierField'],
+        message: '业务标识字段必须是字符串、数字或布尔值',
+      });
+    }
+  });
 
 /** 原样透传到 Conductor inputParameters 的嵌套字面量/模板值 */
 export const templateValueSchema: z.ZodType<JsonValue> = jsonValueSchema;

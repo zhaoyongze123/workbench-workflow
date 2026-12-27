@@ -58,6 +58,7 @@ import {
   type WorkflowValidationResult,
 } from './workflow-validation.js';
 import { assertTriggerCompatible } from './trigger-compatibility.js';
+import { refreshStatuses } from '../executions/execution-status.js';
 
 const workflowIdSchema = z.string().uuid();
 
@@ -201,8 +202,29 @@ export class WorkflowsService {
       enabled: boolean;
       concurrencyPolicy: WorkflowConcurrencyPolicy;
       updatedAt: Date;
+      lastProductionRun: {
+        runId: string;
+        status: string | null;
+        createdAt: Date;
+      } | null;
     }>
   > {
+    const latestProductionRun = this.db
+      .select({
+        runId: workflowRuns.id,
+        status: workflowRuns.engineStatus,
+        createdAt: workflowRuns.createdAt,
+      })
+      .from(workflowRuns)
+      .where(
+        and(
+          eq(workflowRuns.workflowId, workflows.id),
+          eq(workflowRuns.kind, 'production'),
+        ),
+      )
+      .orderBy(desc(workflowRuns.createdAt), desc(workflowRuns.id))
+      .limit(1)
+      .as('latest_production_run');
     const baseQuery = this.db
       .select({
         id: workflows.id,
@@ -219,13 +241,41 @@ export class WorkflowsService {
         enabled: workflows.enabled,
         concurrencyPolicy: workflows.concurrencyPolicy,
         updatedAt: workflows.updatedAt,
+        lastProductionRunId: latestProductionRun.runId,
+        lastProductionRunStatus: latestProductionRun.status,
+        lastProductionRunAt: latestProductionRun.createdAt,
       })
-      .from(workflows);
+      .from(workflows)
+      .leftJoinLateral(latestProductionRun, sql`true`);
     const rows = currentUser
       ? await baseQuery
           .where(eq(workflows.ownerUserId, currentUser.userId))
           .orderBy(desc(workflows.updatedAt))
       : await baseQuery.orderBy(desc(workflows.updatedAt));
+    const latestRunIds = rows.flatMap((row) =>
+      row.lastProductionRunId ? [row.lastProductionRunId] : [],
+    );
+    if (latestRunIds.length > 0) {
+      await refreshStatuses(
+        this.db,
+        this.conductor,
+        and(
+          inArray(workflowRuns.id, latestRunIds),
+          eq(workflowRuns.kind, 'production'),
+          currentUser ? eq(workflows.ownerUserId, currentUser.userId) : undefined,
+        ),
+      );
+    }
+    const refreshedStatuses = latestRunIds.length
+      ? new Map(
+          (
+            await this.db
+              .select({ id: workflowRuns.id, status: workflowRuns.engineStatus })
+              .from(workflowRuns)
+              .where(inArray(workflowRuns.id, latestRunIds))
+          ).map((run) => [run.id, run.status]),
+        )
+      : new Map<string, string | null>();
     return rows.map((row) => ({
       id: row.id,
       name: row.name,
@@ -239,6 +289,15 @@ export class WorkflowsService {
       enabled: row.enabled,
       concurrencyPolicy: row.concurrencyPolicy,
       updatedAt: row.updatedAt,
+      lastProductionRun: row.lastProductionRunId
+        ? {
+            runId: row.lastProductionRunId,
+            status:
+              refreshedStatuses.get(row.lastProductionRunId) ??
+              row.lastProductionRunStatus,
+            createdAt: row.lastProductionRunAt!,
+          }
+        : null,
     }));
   }
 

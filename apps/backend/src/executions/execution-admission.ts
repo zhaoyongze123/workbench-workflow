@@ -15,6 +15,7 @@ import {
   triggerRecords,
   triggerScheduleSlots,
   workflowRuns,
+  workflowVersions,
   workflowTriggers,
   workflows,
   type PublishedWorkflowSnapshot,
@@ -28,6 +29,7 @@ import {
   refreshStatuses,
 } from './execution-status.js';
 import { mapWithConcurrency, type StartRunMeta } from './execution-types.js';
+import { resolveRunBusinessIdentifier } from './business-identifier.js';
 
 type Ticket = typeof triggerRecords.$inferSelect;
 type Input = Record<string, JsonValue>;
@@ -275,6 +277,16 @@ export class ExecutionAdmission {
       } = ticket;
       const runId = ticket.runId ?? ticket.id;
       if (!ticket.runId) {
+        const [version] = await tx
+          .select({ snapshot: workflowVersions.snapshot })
+          .from(workflowVersions)
+          .where(
+            and(
+              eq(workflowVersions.workflowId, workflowId),
+              eq(workflowVersions.version, workflowVersion),
+            ),
+          )
+          .limit(1);
         await tx.insert(workflowRuns).values({
           id: runId,
           workflowId,
@@ -282,6 +294,11 @@ export class ExecutionAdmission {
           source,
           triggerId,
           input,
+          businessIdentifier: resolveRunBusinessIdentifier(
+            version?.snapshot.canvas,
+            version?.snapshot.business,
+            input,
+          ),
           conductorWorkflowId,
           createdAt,
         });

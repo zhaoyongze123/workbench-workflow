@@ -133,7 +133,7 @@ export class ExecutionProjectionService {
     const keyword = query.keyword?.trim();
     if (keyword) {
       conditions.push(
-        sql`strpos(lower(concat_ws(' ', ${workflows.name}, ${workflowRuns.workflowId}, ${workflowRuns.id})), lower(${keyword})) > 0`,
+        sql`strpos(lower(concat_ws(' ', ${workflows.name}, ${workflowRuns.workflowId}, ${workflowRuns.id}, ${workflowRuns.businessIdentifier})), lower(${keyword})) > 0`,
       );
     }
     if (query.status) {
@@ -307,6 +307,7 @@ export class ExecutionProjectionService {
       conductorWorkflowId: run.conductorWorkflowId,
       status,
       input: run.input,
+      businessIdentifier: run.businessIdentifier,
       output: isRecord(execution.output)
         ? (execution.output as Record<string, JsonValue>)
         : null,

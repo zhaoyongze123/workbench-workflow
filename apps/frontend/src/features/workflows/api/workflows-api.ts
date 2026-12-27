@@ -29,6 +29,11 @@ export interface WorkflowSummary {
   triggerCount?: number
   lastRunStatus?: string | null
   lastRunAt?: string | null
+  lastProductionRun?: {
+    runId: string
+    status: string | null
+    createdAt: string
+  } | null
 }
 
 export interface WorkbenchAgentSummary {
@@ -165,6 +170,7 @@ export interface RunView {
   conductorWorkflowId: string
   status: string
   input: Record<string, JsonValue>
+  businessIdentifier?: string | null
   output: Record<string, JsonValue> | null
   reasonForIncompletion: string | null
   startTime: number | null

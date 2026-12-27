@@ -191,6 +191,7 @@ export const workflowRuns = pgTable(
       .notNull()
       .default('production'),
     definitionSnapshot: jsonb('definition_snapshot').$type<Pick<PublishedWorkflowSnapshot, 'canvas' | 'business'>>(),
+    businessIdentifier: text('business_identifier'),
     engineStatus: varchar('engine_status', { length: 32 }),
     statusRevision: integer('status_revision').notNull().default(0),
     testNodeId: varchar('test_node_id', { length: 120 }),

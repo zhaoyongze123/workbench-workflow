@@ -54,7 +54,9 @@ const draft = {
         kind: 'start',
         inputSchema: [
           { name: 'ids', type: 'array', itemType: 'number', required: true },
+          { name: 'caseNumber', type: 'string' },
         ],
+        businessIdentifierField: 'caseNumber',
       },
       agent: {
         kind: 'agent',
@@ -66,7 +68,7 @@ const draft = {
     },
   },
 };
-const input = { ids: [1] };
+const input = { ids: [1], caseNumber: 'CASE-42' };
 const incorrect = { ids: ['1'] };
 
 describe.skipIf(!url)('运行一致性（独立 PostgreSQL）', () => {
@@ -198,6 +200,16 @@ describe.skipIf(!url)('运行一致性（独立 PostgreSQL）', () => {
     });
     const views = await executions.listRuns(id, user);
     expect(views).toHaveLength(2);
+    expect(views.map((view) => view.businessIdentifier)).toEqual([
+      'CASE-42',
+      'CASE-42',
+    ]);
+    expect(
+      (await executions.listRunsGlobal({
+        keyword: 'case-42',
+        kind: 'production',
+      }, user)).items.map((view) => view.businessIdentifier),
+    ).toEqual(['CASE-42']);
     for (const view of views)
       expect(view.definitionSnapshot?.canvas.nodes[1].label).toBe('agent');
     const clipped = await executions.getRun(test.runId, user);
@@ -235,6 +247,39 @@ describe.skipIf(!url)('运行一致性（独立 PostgreSQL）', () => {
     await executions.rerunRun(run.runId, user, { expectedVersion: 2 });
     expect(engine.startWorkflow).toHaveBeenCalledTimes(1);
     expect(engine.startWorkflow.mock.calls[0].slice(1, 3)).toEqual([2, input]);
+  });
+
+  it('工作流列表仅展示本人最近正式运行，刷新最新状态且不计入测试运行', async () => {
+    const { id, user } = await create();
+    const [production] = await db
+      .insert(workflowRuns)
+      .values({
+        workflowId: id,
+        workflowVersion: 1,
+        kind: 'production',
+        input,
+        businessIdentifier: 'CASE-42',
+        conductorWorkflowId: 'recent-production',
+        engineStatus: 'RUNNING',
+      })
+      .returning();
+    statuses.set('recent-production', 'FAILED');
+    await db.insert(workflowRuns).values({
+      workflowId: id,
+      workflowVersion: 1,
+      kind: 'test',
+      input,
+      conductorWorkflowId: 'newer-test',
+      createdAt: new Date(Date.now() + 1000),
+    });
+    statuses.set('newer-test', 'COMPLETED');
+
+    const [listed] = await service.list(user);
+    expect(listed.lastProductionRun).toMatchObject({
+      runId: production.id,
+      status: 'FAILED',
+    });
+    expect(listed.lastProductionRun?.runId).not.toBe('newer-test');
   });
 
   it('连接池中并发启动只受理一次，拒绝后可继续请求，固定版本和重跑也遵守并发规则', async () => {

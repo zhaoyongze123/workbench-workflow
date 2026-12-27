@@ -1,7 +1,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { validateWorkflowDraft } from './validation.js';
-import { validateStartInput } from './business.js';
+import { businessConfigSchema, validateStartInput } from './business.js';
 import { validateSchemaDefinition, validateValueAgainstSchema } from './schema.js';
 import type { EditorCanvasDocument } from './canvas.js';
 import type { WorkbenchBusinessConfig } from './business.js';
@@ -122,6 +122,21 @@ test('validateWorkflowDraft passes for a clean valid workflow', () => {
   const result = validateWorkflowDraft({ workflowId: 'wf-1', ...draft });
   assert.equal(result.valid, true);
   assert.equal(result.issues.filter((i) => i.severity === 'error').length, 0);
+});
+
+test('开始节点业务标识只允许已声明的顶层标量字段，并按本次输入解析', () => {
+  const draft = createBaseWorkflow();
+  const start = draft.business.nodes.start_1;
+  assert.equal(start.kind, 'start');
+  if (start.kind !== 'start') return;
+  start.businessIdentifierField = 'topic';
+  assert.equal(businessConfigSchema.safeParse(draft.business).success, true);
+
+  start.businessIdentifierField = 'missing';
+  assert.equal(businessConfigSchema.safeParse(draft.business).success, false);
+  start.businessIdentifierField = 'orders';
+  start.inputSchema.push({ name: 'orders', type: 'array', itemType: 'string' });
+  assert.equal(businessConfigSchema.safeParse(draft.business).success, false);
 });
 
 test('validateWorkflowDraft reports compiler physical variable key collisions', () => {

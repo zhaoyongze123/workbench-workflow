@@ -326,14 +326,34 @@ function WorkflowsListPage() {
         ),
       },
       {
-        accessorKey: 'lastRunStatus',
-        header: '最近运行',
-        cell: ({ row }) =>
-          row.original.lastRunStatus ? (
-            <StatusIndicator status={row.original.lastRunStatus} />
-          ) : (
-            <span className='text-xs text-muted-foreground'>尚未运行</span>
-          ),
+        id: 'lastProductionRun',
+        accessorFn: (row) => row.lastProductionRun?.createdAt ?? '',
+        header: '最近正式运行',
+        cell: ({ row }) => {
+          const run = row.original.lastProductionRun
+          if (!run) {
+            return (
+              <span className='text-xs text-muted-foreground'>暂无正式运行</span>
+            )
+          }
+          return (
+            <Link
+              className='flex min-w-28 flex-col items-start gap-1 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+              onClick={(event) => event.stopPropagation()}
+              search={{ workflowId: row.original.id, runId: run.runId }}
+              to='/executions'
+            >
+              {run.status ? (
+                <StatusIndicator status={run.status} />
+              ) : (
+                <span className='text-xs text-muted-foreground'>状态无法确认</span>
+              )}
+              <span className='text-[11px] text-muted-foreground tabular-nums'>
+                {formatRelativeTime(run.createdAt)}
+              </span>
+            </Link>
+          )
+        },
       },
       {
         id: 'updatedAt',
@@ -1018,10 +1038,31 @@ function WorkflowsListPage() {
                         <span>
                           更新于 {formatRelativeTime(workflow.updatedAt)}
                         </span>
-                        {workflow.lastRunStatus ? (
-                          <StatusIndicator status={workflow.lastRunStatus} />
+                        {workflow.lastProductionRun ? (
+                          <Link
+                            className='inline-flex min-w-0 items-center gap-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+                            onClick={(event) => event.stopPropagation()}
+                            search={{
+                              workflowId: workflow.id,
+                              runId: workflow.lastProductionRun.runId,
+                            }}
+                            to='/executions'
+                          >
+                            {workflow.lastProductionRun.status ? (
+                              <StatusIndicator
+                                status={workflow.lastProductionRun.status}
+                              />
+                            ) : (
+                              <span className='truncate'>状态无法确认</span>
+                            )}
+                            <span className='shrink-0'>
+                              {formatRelativeTime(
+                                workflow.lastProductionRun.createdAt
+                              )}
+                            </span>
+                          </Link>
                         ) : (
-                          <span>尚未运行</span>
+                          <span>暂无正式运行</span>
                         )}
                       </div>
                     </CardContent>
