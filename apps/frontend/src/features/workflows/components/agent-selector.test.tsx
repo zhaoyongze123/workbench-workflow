@@ -32,7 +32,7 @@ describe('AgentSelector', () => {
   it('展示加载中状态并保留已有配置', async () => {
     vi.mocked(listAgents).mockImplementation(() => new Promise(() => {}))
     const screen = await renderWithQuery(
-      <AgentSelector onChange={vi.fn()} value='legacy-agent' />
+      <AgentSelector workflowId="00000000-0000-4000-8000-000000000001" nodeId="agent_node" onChange={vi.fn()} value='legacy-agent' />
     )
     await expect
       .element(screen.getByText('正在加载 Agent 目录…'))
@@ -46,7 +46,7 @@ describe('AgentSelector', () => {
     )
     const onChange = vi.fn()
     const screen = await renderWithQuery(
-      <AgentSelector onChange={onChange} value='existing-agent' />
+      <AgentSelector workflowId="00000000-0000-4000-8000-000000000001" nodeId="agent_node" onChange={onChange} value='existing-agent' />
     )
     await expect
       .element(
@@ -63,7 +63,7 @@ describe('AgentSelector', () => {
   it('无权限（403）或登录过期（401）时展示业务引导并保留已有配置', async () => {
     vi.mocked(listAgents).mockRejectedValue(new ApiError('无权限', 403))
     const screen = await renderWithQuery(
-      <AgentSelector onChange={vi.fn()} value='reviewer-agent' />
+      <AgentSelector workflowId="00000000-0000-4000-8000-000000000001" nodeId="agent_node" onChange={vi.fn()} value='reviewer-agent' />
     )
     await expect
       .element(screen.getByText('当前账号无权访问该资源，请联系管理员开通权限'))
@@ -78,7 +78,7 @@ describe('AgentSelector', () => {
         { code: 'calc-agent', name: '计算 Agent', role: '定价', description: '' },
       ])
     const screen = await renderWithQuery(
-      <AgentSelector onChange={vi.fn()} value='' />
+      <AgentSelector workflowId="00000000-0000-4000-8000-000000000001" nodeId="agent_node" onChange={vi.fn()} value='' />
     )
     await expect.element(screen.getByText('请求过于频繁，请稍后再试')).toBeVisible()
     await screen.getByRole('button', { name: '重试' }).click()
@@ -89,7 +89,7 @@ describe('AgentSelector', () => {
   it('空状态时展示暂无可用 Agent 与刷新按钮并保留已有配置', async () => {
     vi.mocked(listAgents).mockResolvedValue([])
     const screen = await renderWithQuery(
-      <AgentSelector onChange={vi.fn()} value='saved-agent' />
+      <AgentSelector workflowId="00000000-0000-4000-8000-000000000001" nodeId="agent_node" onChange={vi.fn()} value='saved-agent' />
     )
     await expect.element(screen.getByText('暂无可用 Agent')).toBeVisible()
     await expect.element(screen.getByRole('button', { name: '刷新' })).toBeVisible()

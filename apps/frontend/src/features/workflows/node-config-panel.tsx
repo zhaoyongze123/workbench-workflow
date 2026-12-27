@@ -284,9 +284,11 @@ function CodeBlock({ title, data }: { title: string; data: unknown }) {
  * 按业务心智顺排「执行智能体 → 任务指令 → 输入配置 → 输出结果」，仅把运行治理项（会话、重试、超时）收入折叠高级设置。
  */
 function AgentPrimaryEditor({
+  workflowId,
   nodeId,
   config,
 }: {
+  workflowId: string
   nodeId: string
   config: AgentConfig
 }) {
@@ -302,6 +304,8 @@ function AgentPrimaryEditor({
         <AgentSelector
           onChange={(agentCode) => updateAgentConfig(nodeId, { agentCode })}
           value={config.agentCode}
+          workflowId={workflowId}
+          nodeId={nodeId}
         />
 
         <Field className='gap-1.5'>
@@ -658,7 +662,13 @@ export function NodeConfigPanel({
         )
       }
       case 'agent':
-        return <AgentPrimaryEditor config={config} nodeId={nodeId} />
+        return (
+          <AgentPrimaryEditor
+            config={config}
+            nodeId={nodeId}
+            workflowId={workflowId}
+          />
+        )
       case 'condition':
         return (
           <ConditionBranchesEditor
@@ -687,7 +697,13 @@ export function NodeConfigPanel({
       case 'loop':
         return <LoopNodeEditor config={config} nodeId={nodeId} />
       case 'supervisor':
-        return <SupervisorNodeEditor config={config} nodeId={nodeId} />
+        return (
+          <SupervisorNodeEditor
+            config={config}
+            nodeId={nodeId}
+            workflowId={workflowId}
+          />
+        )
       case 'human':
         return <HumanNodeEditor config={config} nodeId={nodeId} />
       case 'end':

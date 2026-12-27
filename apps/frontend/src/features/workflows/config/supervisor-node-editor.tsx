@@ -28,6 +28,7 @@ import { cn } from '@/lib/utils'
 import { SchemaBuilder } from '../components/schema-builder'
 import { TemplateBadgeTextarea } from '../components/template-badge-textarea'
 import { useWorkflowEditorStore } from '../store/workflow-editor-store'
+import { AgentReferenceList } from '../components/agent-reference-list'
 
 type SupervisorConfig = Extract<BusinessNodeConfig, { kind: 'supervisor' }>
 
@@ -39,9 +40,11 @@ type SupervisorConfig = Extract<BusinessNodeConfig, { kind: 'supervisor' }>
  * - 输出结果（与 Agent 节点一致，直接位于主配置区）
  */
 export function SupervisorNodeEditor({
+  workflowId,
   nodeId,
   config,
 }: {
+  workflowId: string
   nodeId: string
   config: SupervisorConfig
 }) {
@@ -179,6 +182,11 @@ export function SupervisorNodeEditor({
             })}
           </div>
         )}
+        <AgentReferenceList
+          agentCodes={selectedCodes}
+          nodeId={nodeId}
+          workflowId={workflowId}
+        />
       </Field>
 
       <Field className='gap-1.5'>

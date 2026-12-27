@@ -187,6 +187,28 @@ export function listTriggers(workflowId?: string): Promise<TriggerView[]> {
   return apiRequest<TriggerView[]>(`/api/triggers${query}`)
 }
 
+export interface SchedulePreviewResponse {
+  cronExpression: string
+  zoneId: string
+  occurrences: Array<{
+    at: string
+    localDateTime: string
+    weekday: string
+  }>
+}
+
+export function previewSchedule(
+  cronExpression: string,
+  zoneId: string,
+  signal?: AbortSignal
+): Promise<SchedulePreviewResponse> {
+  return apiRequest<SchedulePreviewResponse>('/api/triggers/schedule-preview', {
+    method: 'POST',
+    body: JSON.stringify({ cronExpression, zoneId }),
+    signal,
+  })
+}
+
 export function createTrigger(
   workflowId: string,
   payload: {

@@ -25,6 +25,7 @@ import {
 import { ExecutionsService } from '../executions/executions.service.js';
 import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.port.js';
 import { WorkflowsService } from '../workflows/workflows.service.js';
+import { cronMatches, parseCronExpression, previewSchedule } from './cron-schedule.js';
 
 import {
   assertTriggerCompatible,
@@ -494,8 +495,7 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     }
     if (type === 'schedule') {
       const scheduleConfig = config as ScheduleConfig;
-      validateCronExpression(scheduleConfig.cronExpression);
-      validateTimeZone(scheduleConfig.zoneId ?? 'UTC');
+      parseCronExpression(scheduleConfig.cronExpression, scheduleConfig.zoneId ?? 'UTC');
       if (scheduleConfig.inputMapping) {
         for (const entry of Object.values(scheduleConfig.inputMapping)) {
           if (entry.source === 'payload') {
@@ -552,6 +552,30 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     if (!parsed.success) throw new BadRequestException('无效的触发器 ID');
     return parsed.data;
   }
+
+  previewSchedule(body: unknown) {
+    const parsed = z
+      .object({
+        cronExpression: z.string().trim().min(1).max(200),
+        zoneId: z.string().trim().min(1).max(100).default('UTC'),
+      })
+      .strict()
+      .safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        code: 'INVALID_SCHEDULE_PREVIEW',
+        message: '请提供 5 段 Cron 表达式和有效时区',
+      });
+    }
+    return {
+      cronExpression: parsed.data.cronExpression,
+      zoneId: parsed.data.zoneId,
+      occurrences: previewSchedule(
+        parsed.data.cronExpression,
+        parsed.data.zoneId,
+      ),
+    };
+  }
 }
 
 function parseTriggerConfig(
@@ -603,190 +627,4 @@ function readPath(
     current = (current as Record<string, JsonValue>)[segment];
   }
   return current;
-}
-
-interface CronField {
-  values: Set<number>;
-  wildcard: boolean;
-}
-
-function parseCronField(field: string, min: number, max: number): CronField {
-  const values = new Set<number>();
-  let wildcard = false;
-  for (const part of field.split(',')) {
-    const [rangePart, stepPart] = part.split('/');
-    const step = stepPart ? Number(stepPart) : 1;
-    if (!Number.isInteger(step) || step <= 0) {
-      throw new BadRequestException({
-        code: 'INVALID_CRON_EXPRESSION',
-        message: `Cron 步长不合法: ${field}`,
-      });
-    }
-    let start: number;
-    let end: number;
-    if (rangePart === '*') {
-      start = min;
-      end = max;
-      if (!stepPart) wildcard = true;
-    } else if (rangePart.includes('-')) {
-      const [startText, endText] = rangePart.split('-');
-      start = Number(startText);
-      end = Number(endText);
-    } else {
-      start = Number(rangePart);
-      end = Number(rangePart);
-    }
-    if (
-      !Number.isInteger(start) ||
-      !Number.isInteger(end) ||
-      start < min ||
-      end > max ||
-      start > end
-    ) {
-      throw new BadRequestException({
-        code: 'INVALID_CRON_EXPRESSION',
-        message: `Cron 字段超出范围: ${part}`,
-      });
-    }
-    for (let value = start; value <= end; value += step) {
-      values.add(value);
-    }
-  }
-  if (values.size === 0) {
-    throw new BadRequestException({
-      code: 'INVALID_CRON_EXPRESSION',
-      message: `Cron 字段为空: ${field}`,
-    });
-  }
-  return { values, wildcard };
-}
-
-function validateCronExpression(expression: string): void {
-  const fields = expression.trim().split(/\s+/);
-  if (fields.length !== 5) {
-    throw new BadRequestException({
-      code: 'INVALID_CRON_EXPRESSION',
-      message: 'Cron 表达式必须是 5 段：分 时 日 月 周',
-    });
-  }
-  parseCronField(fields[0], 0, 59);
-  parseCronField(fields[1], 0, 23);
-  parseCronField(fields[2], 1, 31);
-  parseCronField(fields[3], 1, 12);
-  parseCronField(fields[4], 0, 7);
-}
-
-function validateTimeZone(zoneId: string): void {
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: zoneId }).format(new Date());
-  } catch {
-    throw new BadRequestException({
-      code: 'INVALID_TIME_ZONE',
-      message: `无效的时区: ${zoneId}`,
-    });
-  }
-}
-
-interface ParsedCron {
-  minute: CronField;
-  hour: CronField;
-  day: CronField;
-  month: CronField;
-  weekday: CronField;
-}
-
-const MAX_CRON_CACHE = 512;
-const MAX_FORMATTER_CACHE = 128;
-const parsedCronCache = new Map<string, ParsedCron | null>();
-const dateFormatterCache = new Map<string, Intl.DateTimeFormat>();
-
-function getParsedCron(expression: string): ParsedCron | null {
-  const key = expression.trim();
-  if (parsedCronCache.has(key)) {
-    return parsedCronCache.get(key) ?? null;
-  }
-  const fields = key.split(/\s+/);
-  let parsed: ParsedCron | null = null;
-  if (fields.length === 5) {
-    try {
-      parsed = {
-        minute: parseCronField(fields[0], 0, 59),
-        hour: parseCronField(fields[1], 0, 23),
-        day: parseCronField(fields[2], 1, 31),
-        month: parseCronField(fields[3], 1, 12),
-        weekday: parseCronField(fields[4], 0, 7),
-      };
-    } catch {
-      parsed = null;
-    }
-  }
-  if (parsedCronCache.size >= MAX_CRON_CACHE) {
-    const oldest = parsedCronCache.keys().next().value;
-    if (oldest !== undefined) parsedCronCache.delete(oldest);
-  }
-  parsedCronCache.set(key, parsed);
-  return parsed;
-}
-
-function getZoneFormatter(zoneId: string): Intl.DateTimeFormat {
-  const existing = dateFormatterCache.get(zoneId);
-  if (existing) return existing;
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: zoneId,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    weekday: 'short',
-    hourCycle: 'h23',
-  });
-  if (dateFormatterCache.size >= MAX_FORMATTER_CACHE) {
-    const oldest = dateFormatterCache.keys().next().value;
-    if (oldest !== undefined) dateFormatterCache.delete(oldest);
-  }
-  dateFormatterCache.set(zoneId, formatter);
-  return formatter;
-}
-
-function cronMatches(expression: string, date: Date, zoneId: string): boolean {
-  const parsed = getParsedCron(expression);
-  if (!parsed) return false;
-  const { minute, hour, day, month, weekday } = parsed;
-  const formatter = getZoneFormatter(zoneId);
-  const parts = Object.fromEntries(
-    formatter
-      .formatToParts(date)
-      .filter((part) => part.type !== 'literal')
-      .map((part) => [part.type, part.value]),
-  );
-  const minuteValue = Number(parts.minute);
-  const hourValue = Number(parts.hour);
-  const dayValue = Number(parts.day);
-  const monthValue = Number(parts.month);
-  const weekdayValue = [
-    'Sun',
-    'Mon',
-    'Tue',
-    'Wed',
-    'Thu',
-    'Fri',
-    'Sat',
-  ].indexOf(parts.weekday ?? '');
-  if (
-    !minute.values.has(minuteValue) ||
-    !hour.values.has(hourValue) ||
-    !month.values.has(monthValue)
-  ) {
-    return false;
-  }
-  const weekdayMatches =
-    weekday.values.has(weekdayValue) ||
-    (weekdayValue === 0 && weekday.values.has(7));
-  if (!day.wildcard && !weekday.wildcard) {
-    return day.values.has(dayValue) || weekdayMatches;
-  }
-  if (!day.wildcard) return day.values.has(dayValue);
-  if (!weekday.wildcard) return weekdayMatches;
-  return true;
 }

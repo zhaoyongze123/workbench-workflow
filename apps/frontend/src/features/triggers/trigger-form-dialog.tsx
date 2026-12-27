@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import type { JsonValue, SchemaField } from '@workbench-workflow/contracts'
 import { ChevronDown } from 'lucide-react'
 import { toast } from 'sonner'
@@ -133,6 +134,18 @@ export function TriggerFormDialog({
     setScheduleMapping(null)
     setFieldStates(initialInputStates(startSchema, next))
   }
+
+  const scheduleCron = formType === 'schedule' ? buildCron(schedule) : ''
+  const scheduleValidationError =
+    formType === 'schedule' ? validateScheduleState(schedule) : null
+  const schedulePreviewQuery = useQuery({
+    queryKey: ['schedule-preview', scheduleCron, schedule.zoneId],
+    queryFn: ({ signal }) =>
+      opsApi.previewSchedule(scheduleCron, schedule.zoneId, signal),
+    enabled: formType === 'schedule' && scheduleValidationError === null,
+    retry: false,
+    staleTime: 0,
+  })
 
   /** 把表单汇总为后端配置，同时返回字段与整体校验错误 */
   const collectConfig = (): {
@@ -503,18 +516,42 @@ export function TriggerFormDialog({
                 </Field>
               </div>
 
-              {validateScheduleState(schedule) === null ? (
+              {scheduleValidationError === null ? (
                 <Alert>
                   <AlertTitle>运行时间预览</AlertTitle>
-                  <AlertDescription>
-                    {describeSchedule(buildCron(schedule), schedule.zoneId)}
+                  <AlertDescription aria-live='polite'>
+                    <p>{describeSchedule(scheduleCron, schedule.zoneId)}</p>
+                    {schedulePreviewQuery.isPending && (
+                      <p className='mt-2 flex items-center gap-2 text-muted-foreground'>
+                        <Spinner className='size-3.5' /> 正在按服务端调度规则计算…
+                      </p>
+                    )}
+                    {schedulePreviewQuery.isSuccess && (
+                      <ol className='mt-2 grid gap-1 tabular-nums text-foreground'>
+                        {schedulePreviewQuery.data.occurrences.map((occurrence, index) => (
+                          <li className='flex flex-wrap gap-x-2' key={occurrence.at}>
+                            <span className='text-muted-foreground'>第 {index + 1} 次</span>
+                            <span>{occurrence.weekday}</span>
+                            <time dateTime={occurrence.at}>{occurrence.localDateTime}</time>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                    {schedulePreviewQuery.isError && (
+                      <p className='mt-2 text-destructive' role='alert'>
+                        预览失败：
+                        {schedulePreviewQuery.error instanceof Error
+                          ? schedulePreviewQuery.error.message
+                          : '暂时无法计算预计触发时间'}
+                      </p>
+                    )}
                   </AlertDescription>
                 </Alert>
               ) : (
                 <Alert variant='destructive'>
                   <AlertTitle>时间设置需要修正</AlertTitle>
                   <AlertDescription>
-                    {validateScheduleState(schedule)}
+                    {scheduleValidationError}
                   </AlertDescription>
                 </Alert>
               )}

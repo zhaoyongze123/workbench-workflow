@@ -3,15 +3,21 @@ import {
   Get,
   Inject,
   NotImplementedException,
+  Query,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { WorkbenchAuthGuard } from '../integrations/workbench/workbench-auth.guard.js';
+import {
+  WorkbenchAuthGuard,
+  type WorkbenchAuthenticatedRequest,
+} from '../integrations/workbench/workbench-auth.guard.js';
 import {
   UnsupportedCapabilityError,
   WORKBENCH_PORT,
   type WorkbenchPort,
 } from '../integrations/workbench/workbench.port.js';
+import { AgentReferencesService } from './agent-references.service.js';
 
 @ApiTags('agents')
 @UseGuards(WorkbenchAuthGuard)
@@ -19,6 +25,7 @@ import {
 export class AgentsController {
   constructor(
     @Inject(WORKBENCH_PORT) private readonly workbench: WorkbenchPort,
+    private readonly references: AgentReferencesService,
   ) {}
 
   @Get()
@@ -41,5 +48,14 @@ export class AgentsController {
       }
       throw error;
     }
+  }
+
+  @Get('references')
+  @ApiOperation({ summary: '查询可见工作流中 Agent 的草稿及发布引用' })
+  listReferences(
+    @Query('agentCode') agentCode: string | undefined,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.references.list(agentCode, req.workbenchUser);
   }
 }

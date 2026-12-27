@@ -33,6 +33,13 @@ export class TriggersController {
     return this.triggers.listGlobal(workflowId || undefined, req.workbenchUser);
   }
 
+  @Post('triggers/schedule-preview')
+  @UseGuards(WorkbenchAuthGuard)
+  @ApiOperation({ summary: '按实际调度规则预览后续三次定时触发' })
+  previewSchedule(@Body() body: unknown) {
+    return this.triggers.previewSchedule(body);
+  }
+
   @Get('workflows/:workflowId/triggers')
   @UseGuards(WorkbenchAuthGuard)
   @ApiOperation({ summary: '列出工作流触发器' })

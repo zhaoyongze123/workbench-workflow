@@ -243,6 +243,30 @@ export function listAgents(): Promise<WorkbenchAgentSummary[]> {
   return request<WorkbenchAgentSummary[]>('/api/agents')
 }
 
+export interface AgentReferenceView {
+  agentCode: string
+  workflowId: string
+  workflowName: string
+  nodeId: string
+  nodeLabel: string
+  source: 'draft' | 'published'
+  version: number | null
+  workflowEnabled: boolean
+}
+
+export interface AgentReferencesResponse {
+  agentCode: string | null
+  ownerScope: 'current-user' | 'unowned'
+  references: AgentReferenceView[]
+}
+
+export function listAgentReferences(
+  agentCode?: string
+): Promise<AgentReferencesResponse> {
+  const query = agentCode ? `?agentCode=${encodeURIComponent(agentCode)}` : ''
+  return request<AgentReferencesResponse>(`/api/agents/references${query}`)
+}
+
 export function saveWorkflowDraft(
   id: string,
   payload: {
