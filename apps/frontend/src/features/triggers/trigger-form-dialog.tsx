@@ -309,11 +309,11 @@ export function TriggerFormDialog({
       }}
       open
     >
-      <DialogContent className='max-h-[88vh] overflow-y-auto sm:max-w-xl'>
+      <DialogContent className='flex max-h-[88dvh] flex-col overflow-hidden sm:max-w-xl'>
         <DialogHeader>
           <DialogTitle>{editing ? '编辑触发器' : '添加触发方式'}</DialogTitle>
         </DialogHeader>
-        <FieldGroup className='gap-4'>
+        <FieldGroup className='-mx-1 min-h-0 gap-4 overflow-y-auto px-1 pb-1'>
           <Field data-invalid={nameError !== null || undefined}>
             <FieldLabel htmlFor='trigger-name'>
               名称
@@ -385,7 +385,7 @@ export function TriggerFormDialog({
                   variant='outline'
                 >
                   {SCHEDULE_MODE_OPTIONS.map((option) => (
-                    <ToggleGroupItem key={option.value} value={option.value}>
+                    <ToggleGroupItem className='max-sm:px-1.5 max-sm:text-xs' key={option.value} value={option.value}>
                       {option.label}
                     </ToggleGroupItem>
                   ))}
@@ -795,7 +795,7 @@ export function TriggerFormDialog({
             <AlertDescription>{formError}</AlertDescription>
           </Alert>
         )}
-        <DialogFooter>
+        <DialogFooter className='shrink-0'>
           <Button
             disabled={saving}
             onClick={() => onOpenChange(false)}

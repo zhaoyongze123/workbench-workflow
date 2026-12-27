@@ -25,7 +25,11 @@ import {
 import { ExecutionsService } from '../executions/executions.service.js';
 import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.port.js';
 import { WorkflowsService } from '../workflows/workflows.service.js';
-import { cronMatches, parseCronExpression, previewSchedule } from './cron-schedule.js';
+import {
+  cronMatches,
+  parseCronExpression,
+  previewSchedule,
+} from './cron-schedule.js';
 
 import {
   assertTriggerCompatible,
@@ -421,7 +425,17 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
           this.logger.warn(`定时触发器配置无效 ${row.id}`);
           return false;
         }
-        return cronMatches(parsed.data.cronExpression, now, parsed.data.zoneId);
+        try {
+          return cronMatches(
+            parsed.data.cronExpression,
+            now,
+            parsed.data.zoneId,
+          );
+        } catch (error) {
+          if (!(error instanceof BadRequestException)) throw error;
+          this.logger.warn(`定时触发器 ${row.id} 无效：${error.message}`);
+          return false;
+        }
       });
       for (let i = 0; i < due.length; i += 5) {
         await Promise.all(
@@ -495,7 +509,10 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     }
     if (type === 'schedule') {
       const scheduleConfig = config as ScheduleConfig;
-      parseCronExpression(scheduleConfig.cronExpression, scheduleConfig.zoneId ?? 'UTC');
+      parseCronExpression(
+        scheduleConfig.cronExpression,
+        scheduleConfig.zoneId ?? 'UTC',
+      );
       if (scheduleConfig.inputMapping) {
         for (const entry of Object.values(scheduleConfig.inputMapping)) {
           if (entry.source === 'payload') {
