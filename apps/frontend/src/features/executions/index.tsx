@@ -135,6 +135,7 @@ import {
   sourceLabel,
 } from '@/features/operations/run-status'
 import { getStartSchema } from '@/features/operations/start-input-form'
+import { useRerun, type StartRerun } from '@/features/operations/use-rerun'
 import { useRunStream } from '@/features/operations/use-run-stream'
 import * as workflowsApi from '@/features/workflows/api/workflows-api'
 import {
@@ -328,6 +329,7 @@ export function ExecutionsPage({
 
   const workflowsQuery = useWorkflowsQuery()
   const workflows = workflowsQuery.data ?? []
+  const { request: requestRerun, confirmation } = useRerun(workflows)
 
   const filters = useMemo<opsApi.GlobalRunFilters>(
     () => ({
@@ -442,35 +444,41 @@ export function ExecutionsPage({
     ) => {
       const runId = targetRunId ?? detail?.runId
       if (!runId) return
-      const targetRun = items.find((run) => run.runId === runId) ?? detail
-      if (action === 'rerun' && targetRun?.kind === 'test') {
-        toast.error('草稿测试记录不能重新执行')
+      if (action === 'rerun') {
+        const run = items.find((item) => item.runId === runId) ?? detail
+        if (!run || run.runId !== runId || run.kind !== 'production') return
+        requestRerun(run, async (start) => {
+          setActing('rerun')
+          try {
+            const result = await start(runId)
+            await invalidateRunData(queryClient, result.runId)
+            toast.success('已启动新的运行', {
+              action: {
+                label: '查看新运行',
+                onClick: () => openDetail(result.runId),
+              },
+            })
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : String(err))
+          } finally {
+            setActing(null)
+          }
+        })
         return
       }
       setActing(action)
       try {
-        if (action === 'rerun') {
-          const result = await opsApi.rerunRun(runId)
-          await invalidateRunData(queryClient, result.runId)
-          toast.success('已启动新的运行', {
-            action: {
-              label: '查看新运行',
-              onClick: () => openDetail(result.runId),
-            },
-          })
-        } else {
-          await opsApi.controlRun(runId, action)
-          await invalidateRunData(queryClient, runId)
-          toast.success(
-            action === 'cancel'
-              ? '已请求取消运行'
-              : action === 'pause'
-                ? '已暂停运行'
-                : action === 'resume'
-                  ? '已恢复运行'
-                  : '已请求重试失败任务'
-          )
-        }
+        await opsApi.controlRun(runId, action)
+        await invalidateRunData(queryClient, runId)
+        toast.success(
+          action === 'cancel'
+            ? '已请求取消运行'
+            : action === 'pause'
+              ? '已暂停运行'
+              : action === 'resume'
+                ? '已恢复运行'
+                : '已请求在原运行中重试失败步骤'
+        )
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err))
       } finally {
@@ -478,7 +486,7 @@ export function ExecutionsPage({
         setCancelOpen(false)
       }
     },
-    [detail, items, openDetail, queryClient]
+    [detail, items, openDetail, queryClient, requestRerun]
   )
 
   const resolveNodeLabel = (nodeId: string): string => {
@@ -587,8 +595,11 @@ export function ExecutionsPage({
                   v{run.versionLabel ?? run.workflowVersion}
                 </Badge>
               </div>
-              <span className='font-mono text-xs text-muted-foreground'>
-                {run.runId.slice(0, 12)}
+              <span
+                className='max-w-60 truncate text-xs text-muted-foreground'
+                title={run.businessIdentifier ?? run.runId}
+              >
+                {run.businessIdentifier || run.runId.slice(0, 12)}
               </span>
             </div>
           )
@@ -710,10 +721,11 @@ export function ExecutionsPage({
                   </DropdownMenuItem>
                   {run.kind === 'production' && (
                     <DropdownMenuItem
+                      disabled={acting !== null || bulkActing}
                       onClick={() => void handleAction('rerun', run.runId)}
                     >
                       <RotateCcw className='size-4' />
-                      重新执行
+                      按当前正式版重新执行
                     </DropdownMenuItem>
                   )}
                   {active && (
@@ -742,7 +754,7 @@ export function ExecutionsPage({
         },
       },
     ],
-    [handleAction, openDetail]
+    [acting, bulkActing, handleAction, openDetail]
   )
 
   const table = useReactTable({
@@ -789,7 +801,9 @@ export function ExecutionsPage({
     (run) => run.kind === 'production'
   )
 
-  const handleBulkRerun = async () => {
+  const handleBulkRerun = async (
+    start: StartRerun
+  ) => {
     if (selectedProductionRuns.length === 0) return
     const initialResults = selectedRuns.map((run) => ({
       runId: run.runId,
@@ -810,7 +824,7 @@ export function ExecutionsPage({
           )
         )
         try {
-          const result = await opsApi.rerunRun(run.runId)
+          const result = await start(run.runId)
           setRerunResults((current) =>
             current.map((item) =>
               item.runId === run.runId
@@ -941,7 +955,7 @@ export function ExecutionsPage({
             aria-label='搜索运行记录'
             className='h-8 w-full sm:w-56'
             onChange={(event) => setKeyword(event.target.value)}
-            placeholder='搜索工作流或 Run ID...'
+            placeholder='搜索业务标识、工作流或运行 ID'
             value={keyword}
           />
           {(search.from || search.to) && (
@@ -1128,6 +1142,11 @@ export function ExecutionsPage({
                         <CardTitle className='text-base'>
                           {run.workflowName ?? run.workflowId}
                         </CardTitle>
+                        {run.businessIdentifier && (
+                          <span className='text-xs break-all'>
+                            {run.businessIdentifier}
+                          </span>
+                        )}
                         <CardDescription className='text-xs tabular-nums'>
                           v{run.versionLabel ?? run.workflowVersion} ·{' '}
                           {run.kind === 'test' ? '草稿测试' : '正式运行'} ·{' '}
@@ -1177,7 +1196,9 @@ export function ExecutionsPage({
         <AnimatedIconTrigger asChild state={bulkActing ? 'loading' : 'idle'}>
           <Button
             disabled={bulkActing || selectedProductionRuns.length === 0}
-            onClick={() => void handleBulkRerun()}
+            onClick={() =>
+              requestRerun(selectedProductionRuns, handleBulkRerun)
+            }
             size='sm'
             variant='outline'
           >
@@ -1203,6 +1224,7 @@ export function ExecutionsPage({
         )}
       </DataTableBulkActions>
 
+      {confirmation}
       <ExecutionDetailSheet
         acting={acting}
         detail={detail}

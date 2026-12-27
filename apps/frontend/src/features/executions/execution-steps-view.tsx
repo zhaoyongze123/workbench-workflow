@@ -24,6 +24,13 @@ import { StatusIndicator } from '@/components/status-indicator'
 import { durationBetween, formatDuration } from '@/features/operations/run-status'
 import type { RunTaskView } from '@/features/workflows/api/workflows-api'
 import { cn } from '@/lib/utils'
+import { failedTask, normalizeBaseNodeId } from './execution-failure'
+
+function focusStep(element: HTMLDivElement | null) {
+  if (!element) return
+  element.focus({ preventScroll: true })
+  element.scrollIntoView({ block: 'center' })
+}
 
 export interface ExecutionStepsViewProps {
   runId?: string
@@ -84,20 +91,6 @@ function taskTypeLabel(type: string | null, refName?: string | null): string {
     default:
       return type ?? '步骤'
   }
-}
-
-function normalizeBaseNodeId(refName: string | null): string {
-  if (!refName) return ''
-  const withoutIter = refName.replace(/(__\d+)+$/, '')
-  return withoutIter
-    .replace(
-      /(__init_vars|__eval_exit|__update_vars|__max_guard|__max_exceeded|__outputs)$/,
-      ''
-    )
-    .replace(
-      /^(loop_init_|loop_eval_|loop_update_|loop_guard_|loop_exceeded_)/,
-      ''
-    )
 }
 
 /** 从 Conductor 内部变量名解析出人类可读的变量标识 */
@@ -459,7 +452,7 @@ function TaskRowItem({
   runId,
   task,
   resolveNodeLabel,
-  focusedNodeId,
+  focusedTask,
   fieldLabels,
   onCompleteHuman,
   nested = false,
@@ -467,7 +460,7 @@ function TaskRowItem({
   runId?: string
   task: RunTaskView
   resolveNodeLabel: (nodeId: string) => string
-  focusedNodeId?: string | null
+  focusedTask?: RunTaskView
   fieldLabels?: Record<string, string>
   onCompleteHuman?: ExecutionStepsViewProps['onCompleteHuman']
   nested?: boolean
@@ -476,7 +469,7 @@ function TaskRowItem({
   const pendingHuman = isPendingHumanTask(task)
   const nodeId = normalizeBaseNodeId(task.referenceTaskName)
   const displayName = nodeId ? resolveNodeLabel(nodeId) : '步骤'
-  const isFocused = Boolean(focusedNodeId && nodeId === focusedNodeId)
+  const isFocused = task === focusedTask
   const [detailsOpen, setDetailsOpen] = useState(isFocused)
   const isAgentTask =
     Boolean(runId && task.taskId) &&
@@ -501,6 +494,8 @@ function TaskRowItem({
         nested ? 'p-2.5' : 'p-3',
         isFocused && 'bg-primary/5'
       )}
+      ref={isFocused ? focusStep : undefined}
+      tabIndex={isFocused ? -1 : undefined}
       data-testid={`execution-task-${nodeId || 'step'}`}
     >
       <div className='flex flex-wrap items-center justify-between gap-2'>
@@ -612,7 +607,7 @@ function LoopExecutionCard({
   business,
   fieldLabels,
   resolveNodeLabel,
-  focusedNodeId,
+  focusedTask,
   onCompleteHuman,
 }: {
   runId?: string
@@ -620,9 +615,10 @@ function LoopExecutionCard({
   business?: WorkbenchBusinessConfig | null
   fieldLabels?: Record<string, string>
   resolveNodeLabel: (nodeId: string) => string
-  focusedNodeId?: string | null
+  focusedTask?: RunTaskView
   onCompleteHuman?: ExecutionStepsViewProps['onCompleteHuman']
 }) {
+  const focusLoop = focusedTask && normalizeBaseNodeId(focusedTask.referenceTaskName) === block.loopId
   const loopLabel = resolveNodeLabel(block.loopId)
   const doWhileOut = asRecord(block.doWhileTask?.outputData)
   const totalRounds =
@@ -661,6 +657,8 @@ function LoopExecutionCard({
   return (
     <div
       className='flex flex-col gap-3 p-3 text-xs'
+      ref={focusLoop ? focusStep : undefined}
+      tabIndex={focusLoop ? -1 : undefined}
       data-testid={`loop-execution-block-${block.loopId}`}
     >
       {/* 循环概览头 */}
@@ -804,7 +802,7 @@ function LoopExecutionCard({
                   {round.agentTasks.map((task, idx) => (
                     <TaskRowItem
                       fieldLabels={fieldLabels}
-                      focusedNodeId={focusedNodeId}
+                      focusedTask={focusedTask}
                       key={task.taskId ?? `${task.referenceTaskName}-${idx}`}
                       nested
                       onCompleteHuman={onCompleteHuman}
@@ -892,6 +890,10 @@ export function ExecutionStepsView({
     return node?.label ?? nodeId
   }
 
+  const matches = focusedNodeId
+    ? tasks.filter((task) => normalizeBaseNodeId(task.referenceTaskName, canvas) === focusedNodeId)
+    : []
+  const focusedTask = failedTask(matches) ?? matches[matches.length - 1]
   const blocks = useMemo(
     () => buildExecutionBlocks(tasks, canvas),
     [tasks, canvas]
@@ -916,7 +918,7 @@ export function ExecutionStepsView({
             block={block}
             business={business}
             fieldLabels={fieldLabels}
-            focusedNodeId={focusedNodeId}
+            focusedTask={focusedTask}
             key={`loop-${block.loopId}`}
             onCompleteHuman={onCompleteHuman}
             resolveNodeLabel={resolveNodeLabel}
@@ -925,7 +927,7 @@ export function ExecutionStepsView({
         ) : (
           <TaskRowItem
             fieldLabels={fieldLabels}
-            focusedNodeId={focusedNodeId}
+            focusedTask={focusedTask}
             key={
               block.task.taskId ??
               `${block.task.referenceTaskName}-${block.index}`

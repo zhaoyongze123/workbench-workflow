@@ -14,6 +14,7 @@ import {
   WorkflowNodeCard,
   type WorkflowFlowNodeData,
 } from '@/features/workflows/components/workflow-node'
+import { normalizeBaseNodeId } from './execution-failure'
 import type { NodeRunStatus } from '@/features/workflows/store/workflow-editor-store'
 
 const nodeTypes: NodeTypes = {
@@ -33,7 +34,7 @@ function resolveNodeStatuses(run: RunView): Record<string, NodeRunStatus> {
   }
   for (const task of run.tasks) {
     if (!task.referenceTaskName) continue
-    const nodeId = task.referenceTaskName.replace(/(__\d+)+$/, '')
+    const nodeId = normalizeBaseNodeId(task.referenceTaskName, run.definitionSnapshot?.canvas)
     let next: NodeRunStatus = 'pending'
     if (task.status === 'COMPLETED') next = 'success'
     else if (

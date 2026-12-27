@@ -32,6 +32,7 @@ export interface DashboardSummary {
     workflowId: string
     workflowName: string | null
     workflowVersion: number
+    versionLabel?: string | null
     status: string
     createdAt: string
     errorMessage: string | null
@@ -101,7 +102,7 @@ export function controlRun(
   })
 }
 
-export function rerunRun(runId: string): Promise<{
+export function rerunRun(runId: string, expectedVersion: number): Promise<{
   runId: string
   workflowId: string
   workflowVersion: number
@@ -109,6 +110,7 @@ export function rerunRun(runId: string): Promise<{
 }> {
   return apiRequest(`/api/runs/${runId}/rerun`, {
     method: 'POST',
+    body: JSON.stringify({ expectedVersion }),
   })
 }
 

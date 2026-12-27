@@ -58,7 +58,7 @@ import {
   MotionSpotlightCard,
 } from '@/components/motion'
 import { StatusIndicator } from '@/components/status-indicator'
-import * as opsApi from '@/features/operations/api'
+import { useRerun, type StartRerun } from '@/features/operations/use-rerun'
 import {
   invalidateRunData,
   useDashboardQuery,
@@ -148,6 +148,7 @@ export function Dashboard() {
   )
 
   const workflows = workflowsQuery.data ?? []
+  const rerun = useRerun(workflows)
   const failedList = summary?.recentFailedRuns ?? []
   const isInitialLoading = dashboardQuery.isLoading && !summary
   const isRefreshing = dashboardQuery.isFetching || workflowsQuery.isFetching
@@ -166,10 +167,10 @@ export function Dashboard() {
       ? 'done'
       : 'idle'
 
-  const handleQuickRerun = async (runId: string) => {
+  const handleQuickRerun = async (runId: string, start: StartRerun) => {
     setRerunningId(runId)
     try {
-      const next = await opsApi.rerunRun(runId)
+      const next = await start(runId)
       toast.success('已重新发起运行', {
         description: `新运行 ID：${next.runId.slice(0, 8)}`,
       })
@@ -184,6 +185,7 @@ export function Dashboard() {
 
   return (
     <Main>
+      {rerun.confirmation}
       <div className='mb-6 flex flex-wrap items-center justify-between gap-3'>
         <h1 className='text-xl font-semibold tracking-tight'>概览</h1>
         <div className='flex items-center gap-2'>
@@ -530,7 +532,7 @@ export function Dashboard() {
                                   {item.workflowName ?? item.workflowId}
                                 </span>
                                 <span className='text-xs text-muted-foreground tabular-nums'>
-                                  v{item.workflowVersion} ·{' '}
+                                  v{item.versionLabel ?? item.workflowVersion} ·{' '}
                                   {formatRelativeTime(item.createdAt)}
                                 </span>
                               </div>
@@ -558,15 +560,16 @@ export function Dashboard() {
                                 }
                               >
                                 <Button
-                                  disabled={rerunningId === item.runId}
+                                  disabled={rerunningId !== null}
+                                  title='使用原输入，按当前正式版从头执行'
                                   onClick={() =>
-                                    void handleQuickRerun(item.runId)
+                                    rerun.request(item, (start) => void handleQuickRerun(item.runId, start))
                                   }
                                   size='sm'
                                   variant='secondary'
                                 >
                                   <AnimatedRotateCcwIcon className='size-3.5' />
-                                  重跑
+                                  重新执行
                                 </Button>
                               </AnimatedIconTrigger>
                             </div>

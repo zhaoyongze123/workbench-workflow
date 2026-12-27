@@ -40,6 +40,7 @@ import {
   sourceLabel,
 } from '@/features/operations/run-status'
 import type * as workflowsApi from '@/features/workflows/api/workflows-api'
+import { failedTask, normalizeBaseNodeId } from './execution-failure'
 import { ExecutionStepsView } from './execution-steps-view'
 
 const LazyExecutionTopology = lazy(() =>
@@ -107,6 +108,18 @@ export function ExecutionDetailSheet({
   outputLabels,
 }: ExecutionDetailSheetProps) {
   const definitionSnapshot = detail?.definitionSnapshot ?? null
+  const failed =
+    detail && ['FAILED', 'TIMED_OUT', 'TERMINATED'].includes(detail.status)
+      ? failedTask(detail.tasks)
+      : undefined
+  const failureId = normalizeBaseNodeId(
+    failed?.referenceTaskName ?? null,
+    definitionSnapshot?.canvas
+  )
+  const failedNode = definitionSnapshot?.canvas.nodes.find(
+    (node) => node.id === failureId
+  )
+  const reason = failed?.reasonForIncompletion || detail?.reasonForIncompletion
   return (
     <Sheet onOpenChange={onOpenChange} open={open}>
       <SheetContent
@@ -131,6 +144,11 @@ export function ExecutionDetailSheet({
                 ? `${detail.workflowName ?? detail.workflowId} · v${detail.versionLabel ?? detail.workflowVersion} · ${detail.kind === 'test' ? '草稿测试' : '正式运行'} · ${sourceLabel(detail.source)}`
                 : '正在读取运行详情…'}
             </SheetDescription>
+            {detail?.businessIdentifier && (
+              <span className='text-xs break-all'>
+                业务标识 · {detail.businessIdentifier}
+              </span>
+            )}
           </SheetHeader>
 
           {detail && (
@@ -193,6 +211,7 @@ export function ExecutionDetailSheet({
                   <Button
                     disabled={acting !== null}
                     onClick={() => onAction('retry')}
+                    title='在原运行中重试失败步骤，沿用当时的工作流版本'
                     size='sm'
                     variant='outline'
                   >
@@ -207,11 +226,12 @@ export function ExecutionDetailSheet({
                     <Button
                       disabled={acting !== null}
                       onClick={() => onAction('rerun')}
+                      title='使用原输入，按当前正式版从头执行'
                       size='sm'
                       variant='outline'
                     >
                       <AnimatedRotateCcwIcon className='size-3.5' />
-                      重新执行
+                      重新执行正式版
                     </Button>
                   </AnimatedIconTrigger>
                 )}
@@ -265,16 +285,42 @@ export function ExecutionDetailSheet({
               </Alert>
             )}
 
-            {detail.reasonForIncompletion && (
+            {(reason || failed) && (
               <Alert variant='destructive'>
-                <AlertTitle>运行异常</AlertTitle>
+                <AlertTitle>
+                  {failedNode ? `失败节点 · ${failedNode.label}` : '运行异常'}
+                </AlertTitle>
                 <AlertDescription className='flex flex-col gap-1'>
-                  <span className='whitespace-pre-wrap'>
-                    {readableReason(detail.reasonForIncompletion)}
-                  </span>
-                  <span className='text-xs'>
-                    可在「步骤」页签查看失败节点详情，或点击「重试失败步骤」。
-                  </span>
+                  {reason && (
+                    <span className='[overflow-wrap:anywhere] whitespace-pre-wrap'>
+                      {readableReason(reason)}
+                    </span>
+                  )}
+                  <div className='flex flex-wrap gap-2'>
+                    {detail.tasks.length > 0 && (
+                      <Button
+                        size='sm'
+                        variant='outline'
+                        onClick={() => {
+                          onFocusedNodeIdChange(failureId || null)
+                          onDetailTabChange('tasks')
+                        }}
+                      >
+                        {failed ? '查看失败步骤' : '查看步骤'}
+                      </Button>
+                    )}
+                    {failedNode && (
+                      <Button asChild size='sm' variant='outline'>
+                        <Link
+                          to='/workflows/$workflowId'
+                          params={{ workflowId: detail.workflowId }}
+                          search={{ nodeId: failedNode.id }}
+                        >
+                          定位到画布
+                        </Link>
+                      </Button>
+                    )}
+                  </div>
                 </AlertDescription>
               </Alert>
             )}
@@ -336,7 +382,18 @@ export function ExecutionDetailSheet({
                   ) : null}
 
                   <div className='flex flex-col gap-2'>
-                    <span className='text-sm font-medium'>启动输入</span>
+                    <div className='flex flex-wrap items-center justify-between gap-1'>
+                      <span className='text-sm font-medium'>启动输入</span>
+                      <Button asChild size='sm' variant='ghost'>
+                        <Link
+                          to='/workflows/$workflowId'
+                          params={{ workflowId: detail.workflowId }}
+                          search={{ testRunId: detail.runId }}
+                        >
+                          使用此输入测试草稿
+                        </Link>
+                      </Button>
+                    </div>
                     <RichResultView
                       compact
                       data={detail.input}
@@ -348,6 +405,7 @@ export function ExecutionDetailSheet({
                   <div className='flex flex-col gap-2'>
                     <span className='text-sm font-medium'>最终输出</span>
                     <RichResultView
+                      allowExport
                       data={detail.output}
                       emptyText='运行尚未产出结果'
                       labels={outputLabels}

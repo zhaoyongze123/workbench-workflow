@@ -215,6 +215,28 @@ describe.skipIf(!url)('运行一致性（独立 PostgreSQL）', () => {
     ).toBe('agent');
   });
 
+  it('重新执行固定确认的正式版，拒绝旧确认或替换原运行输入', async () => {
+    const { id, user } = await create();
+    const run = await executions.startRun(id, { input }, {}, user);
+    const next = structuredClone(draft);
+    next.canvas.nodes[1].label = '升级审核';
+    await service.saveDraft(id, { ...next, expectedDraftRevision: 1 }, user);
+    await service.publish(id, user);
+    engine.startWorkflow.mockClear();
+    for (const body of [undefined, { expectedVersion: 1 }]) {
+      await expect(executions.rerunRun(run.runId, user, body)).rejects.toMatchObject({
+        response: { code: 'PUBLISHED_VERSION_CHANGED' },
+      });
+    }
+    await expect(executions.rerunRun(run.runId, user, {
+      expectedVersion: 2, input: { ids: [8] },
+    })).rejects.toThrow('版本参数不合法');
+    expect(engine.startWorkflow).not.toHaveBeenCalled();
+    await executions.rerunRun(run.runId, user, { expectedVersion: 2 });
+    expect(engine.startWorkflow).toHaveBeenCalledTimes(1);
+    expect(engine.startWorkflow.mock.calls[0].slice(1, 3)).toEqual([2, input]);
+  });
+
   it('连接池中并发启动只受理一次，拒绝后可继续请求，固定版本和重跑也遵守并发规则', async () => {
     const { id, snapshot } = await create();
     await service.updateSettings(id, { concurrencyPolicy: 'reject' });

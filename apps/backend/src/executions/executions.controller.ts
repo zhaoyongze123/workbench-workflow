@@ -150,8 +150,9 @@ export class ExecutionsController {
   rerunRun(
     @Param('runId') runId: string,
     @Req() req: WorkbenchAuthenticatedRequest,
+    @Body() body: unknown,
   ) {
-    return this.executions.rerunRun(runId, req.workbenchUser);
+    return this.executions.rerunRun(runId, req.workbenchUser, body);
   }
 
   @Get('runs/:runId/events')

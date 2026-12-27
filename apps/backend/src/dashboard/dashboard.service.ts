@@ -44,6 +44,7 @@ export interface DashboardSummary {
     workflowId: string;
     workflowName: string | null;
     workflowVersion: number;
+    versionLabel?: string | null;
     status: string;
     createdAt: Date;
     errorMessage: string | null;
@@ -246,6 +247,7 @@ export class DashboardService {
         workflowId: view.workflowId,
         workflowName: view.workflowName,
         workflowVersion: view.workflowVersion,
+        versionLabel: view.versionLabel,
         status: view.status,
         createdAt: view.createdAt,
         errorMessage:

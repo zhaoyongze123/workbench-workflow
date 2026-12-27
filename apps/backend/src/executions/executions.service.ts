@@ -387,6 +387,7 @@ export class ExecutionsService {
   async rerunRun(
     runId: string,
     currentUser?: WorkbenchUserIdentity,
+    body?: unknown,
   ): Promise<{
     runId: string;
     workflowId: string;
@@ -401,9 +402,15 @@ export class ExecutionsService {
         message: '测试记录不能重新执行为正式流程，请在编辑器中重新测试',
       });
     }
+    const parsed = startRunSchema.pick({ expectedVersion: true }).safeParse(body ?? {});
+    if (!parsed.success) throw new BadRequestException('重新执行的版本参数不合法');
+    // 未确认新版本的旧客户端只能重跑同版，输入始终来自原运行。
     return this.startRun(
       row.run.workflowId,
-      { input: row.run.input },
+      {
+        input: row.run.input,
+        expectedVersion: parsed.data.expectedVersion ?? row.run.workflowVersion,
+      },
       { source: 'rerun' },
       currentUser,
     );
