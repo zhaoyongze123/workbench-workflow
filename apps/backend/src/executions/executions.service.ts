@@ -32,6 +32,7 @@ import { ExecutionProjectionService } from './execution-projection.service.js';
 import { resolveRunBusinessIdentifier } from './business-identifier.js';
 import {
   buildNodeTestDraft,
+  rerunSchema,
   startRunSchema,
   testRunSchema,
   toTestWorkflowName,
@@ -408,7 +409,7 @@ export class ExecutionsService {
         message: '测试记录不能重新执行为正式流程，请在编辑器中重新测试',
       });
     }
-    const parsed = startRunSchema.pick({ expectedVersion: true }).safeParse(body ?? {});
+    const parsed = rerunSchema.safeParse(body ?? {});
     if (!parsed.success) throw new BadRequestException('重新执行的版本参数不合法');
     // 未确认新版本的旧客户端只能重跑同版，输入始终来自原运行。
     return this.startRun(

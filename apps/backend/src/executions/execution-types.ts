@@ -24,6 +24,8 @@ export const startRunSchema = z
   })
   .strict();
 
+export const rerunSchema = startRunSchema.pick({ expectedVersion: true });
+
 export const completeHumanTaskSchema = z
   .object({
     output: z.record(z.string(), jsonValueSchema).default({}),

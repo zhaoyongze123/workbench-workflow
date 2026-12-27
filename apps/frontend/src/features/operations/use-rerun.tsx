@@ -46,7 +46,10 @@ export function useRerun(workflows: WorkflowSummary[]) {
     submit: () => void
   } | null>(null)
   const request = useCallback(
-    (source: SourceRun | SourceRun[], onSubmit: (start: StartRerun) => void) => {
+    (
+      source: SourceRun | SourceRun[],
+      onSubmit: (start: StartRerun) => void
+    ) => {
       const plan = planRerun(source, workflows)
       if (!plan) {
         toast.error('无法确认当前正式版本，请刷新流程列表后重试')

@@ -145,7 +145,7 @@ export function ExecutionDetailSheet({
                 : '正在读取运行详情…'}
             </SheetDescription>
             {detail?.businessIdentifier && (
-              <span className='text-xs break-all'>
+              <span className='line-clamp-2 text-xs break-all' title={detail.businessIdentifier}>
                 业务标识 · {detail.businessIdentifier}
               </span>
             )}

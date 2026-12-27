@@ -70,6 +70,7 @@ type ExecutionLog = {
 
 type WorkflowExecution = {
   id: string
+  businessIdentifier?: string | null
   conductorWorkflowId: string
   version: number | string
   missingDefinition: boolean
@@ -150,6 +151,7 @@ function mapTaskToLog(task: RunTaskView, index: number): ExecutionLog {
 function mapRunToExecution(run: RunView): WorkflowExecution {
   return {
     id: run.runId,
+    businessIdentifier: run.businessIdentifier,
     conductorWorkflowId: run.conductorWorkflowId,
     version: run.versionLabel ?? run.workflowVersion,
     missingDefinition: !run.definitionSnapshot,
@@ -768,8 +770,8 @@ export function WorkflowRuns({
                 type='button'
               >
                 <div className='mb-1 flex flex-wrap items-center gap-2'>
-                  <span className='text-sm font-semibold'>
-                    Run #{runNumber}
+                  <span className='max-w-full truncate text-sm font-semibold' title={execution.businessIdentifier || undefined}>
+                    {execution.businessIdentifier || `Run #${runNumber}`}
                   </span>
                   <Badge variant='outline'>
                     {execution.kind === 'test'

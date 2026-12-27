@@ -17,6 +17,7 @@ export function resolveRunBusinessIdentifier(
   if (!fieldName) return null;
   const value = input[fieldName];
   if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (typeof value === 'number' || typeof value === 'boolean')
+    return String(value);
   return null;
 }

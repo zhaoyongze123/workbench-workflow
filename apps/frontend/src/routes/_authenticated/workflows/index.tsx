@@ -1040,7 +1040,7 @@ function WorkflowsListPage() {
                         </span>
                         {workflow.lastProductionRun ? (
                           <Link
-                            className='inline-flex min-w-0 items-center gap-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+                            className='inline-flex min-w-0 flex-wrap items-center gap-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
                             onClick={(event) => event.stopPropagation()}
                             search={{
                               workflowId: workflow.id,
@@ -1048,6 +1048,7 @@ function WorkflowsListPage() {
                             }}
                             to='/executions'
                           >
+                            <span>最近正式运行</span>
                             {workflow.lastProductionRun.status ? (
                               <StatusIndicator
                                 status={workflow.lastProductionRun.status}

@@ -92,13 +92,11 @@ export class ExecutionAdmission {
         input,
       };
       const reject = async (code: string, message: string) => {
-        await tx
-          .insert(triggerRecords)
-          .values({
-            ...base,
-            status: 'rejected',
-            reason: `${code}: ${message}`.slice(0, 1000),
-          });
+        await tx.insert(triggerRecords).values({
+          ...base,
+          status: 'rejected',
+          reason: `${code}: ${message}`.slice(0, 1000),
+        });
         return { error: { code, message } };
       };
       if (triggerId) {
@@ -178,14 +176,14 @@ export class ExecutionAdmission {
           input: validation.value,
         })
         .returning();
-      return { ticket };
+      return { ticket, snapshot };
     });
     // 业务拒绝在审计提交后才抛出，没有异步解锁期间的悬空 rejection。
     if (result.error) throw new BadRequestException(result.error);
-    return this.dispatch(result.ticket);
+    return this.dispatch(result.ticket, result.snapshot);
   }
 
-  private async dispatch(ticket: Ticket) {
+  private async dispatch(ticket: Ticket, snapshot?: PublishedWorkflowSnapshot) {
     // 即使进程在提交后退出，也只有成功标记首次派发的实例可以发出请求。
     const [claimed] = await this.db
       .update(triggerRecords)
@@ -224,7 +222,7 @@ export class ExecutionAdmission {
         );
       }
       received = true;
-      return await this.accept(ticket.id, id);
+      return await this.accept(ticket.id, id, snapshot);
     } catch (error) {
       const refused =
         !received &&
@@ -254,7 +252,11 @@ export class ExecutionAdmission {
     }
   }
 
-  private async accept(recordId: string, conductorWorkflowId: string) {
+  private async accept(
+    recordId: string,
+    conductorWorkflowId: string,
+    snapshot?: PublishedWorkflowSnapshot,
+  ) {
     return this.db.transaction(async (tx) => {
       const [ticket] = await tx
         .select()
@@ -277,16 +279,20 @@ export class ExecutionAdmission {
       } = ticket;
       const runId = ticket.runId ?? ticket.id;
       if (!ticket.runId) {
-        const [version] = await tx
-          .select({ snapshot: workflowVersions.snapshot })
-          .from(workflowVersions)
-          .where(
-            and(
-              eq(workflowVersions.workflowId, workflowId),
-              eq(workflowVersions.version, workflowVersion),
-            ),
-          )
-          .limit(1);
+        // 正常派发沿用受理时已锁定的快照。只有进程恢复后才按受理版本读取定义。
+        if (!snapshot) {
+          const [version] = await tx
+            .select({ snapshot: workflowVersions.snapshot })
+            .from(workflowVersions)
+            .where(
+              and(
+                eq(workflowVersions.workflowId, workflowId),
+                eq(workflowVersions.version, workflowVersion),
+              ),
+            )
+            .limit(1);
+          snapshot = version?.snapshot;
+        }
         await tx.insert(workflowRuns).values({
           id: runId,
           workflowId,
@@ -295,8 +301,8 @@ export class ExecutionAdmission {
           triggerId,
           input,
           businessIdentifier: resolveRunBusinessIdentifier(
-            version?.snapshot.canvas,
-            version?.snapshot.business,
+            snapshot?.canvas,
+            snapshot?.business,
             input,
           ),
           conductorWorkflowId,

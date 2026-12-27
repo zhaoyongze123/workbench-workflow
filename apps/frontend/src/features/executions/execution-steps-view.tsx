@@ -1,3 +1,8 @@
+import { useMemo, useState } from 'react'
+import type {
+  EditorCanvasDocument,
+  WorkbenchBusinessConfig,
+} from '@workbench-workflow/contracts'
 import {
   AlertCircle,
   ArrowRight,
@@ -7,12 +12,7 @@ import {
   UserCheck,
   XCircle,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
-import type {
-  EditorCanvasDocument,
-  WorkbenchBusinessConfig,
-} from '@workbench-workflow/contracts'
-import { AgentSessionInspector } from '@/features/agent-session/agent-session-inspector'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import {
   Collapsible,
@@ -21,9 +21,12 @@ import {
 } from '@/components/ui/collapsible'
 import { RichResultView } from '@/components/rich-result-view'
 import { StatusIndicator } from '@/components/status-indicator'
-import { durationBetween, formatDuration } from '@/features/operations/run-status'
+import { AgentSessionInspector } from '@/features/agent-session/agent-session-inspector'
+import {
+  durationBetween,
+  formatDuration,
+} from '@/features/operations/run-status'
 import type { RunTaskView } from '@/features/workflows/api/workflows-api'
-import { cn } from '@/lib/utils'
 import { failedTask, normalizeBaseNodeId } from './execution-failure'
 
 function focusStep(element: HTMLDivElement | null) {
@@ -100,7 +103,10 @@ function parseInternalVariableName(
   business?: WorkbenchBusinessConfig | null
 ): { name: string; label: string; isInternalMeta: boolean } {
   const safeLoopId = loopId.replace(/[^a-zA-Z0-9_]/g, '_')
-  if (rawKey.endsWith('_exit_met') || rawKey === `__loop_${safeLoopId}_exit_met`) {
+  if (
+    rawKey.endsWith('_exit_met') ||
+    rawKey === `__loop_${safeLoopId}_exit_met`
+  ) {
     return { name: rawKey, label: '退出条件满足', isInternalMeta: true }
   }
   const varPrefix = `__loop_${safeLoopId}_var_`
@@ -289,7 +295,7 @@ function buildExecutionBlocks(
         if (knownLoopIds.has(base)) return base
       }
     }
-    const baseNode = normalizeBaseNodeId(ref)
+    const baseNode = normalizeBaseNodeId(ref, canvas)
     const parentLoop = loopChildToLoopId.get(baseNode)
     if (parentLoop && knownLoopIds.has(parentLoop)) {
       return parentLoop
@@ -363,7 +369,10 @@ function buildExecutionBlocks(
       block.maxGuardTask = task
       return
     }
-    if (ref === `${loopId}__max_exceeded` || ref === `loop_exceeded_${loopId}`) {
+    if (
+      ref === `${loopId}__max_exceeded` ||
+      ref === `loop_exceeded_${loopId}`
+    ) {
       block.maxExceededTask = task
       return
     }
@@ -376,7 +385,10 @@ function buildExecutionBlocks(
 
     if (ref === `${loopId}__eval_exit` || ref === `loop_eval_${loopId}`) {
       round.evalTask = task
-    } else if (ref === `${loopId}__update_vars` || ref === `loop_update_${loopId}`) {
+    } else if (
+      ref === `${loopId}__update_vars` ||
+      ref === `loop_update_${loopId}`
+    ) {
       round.updateVarsTask = task
     } else {
       round.agentTasks.push(task)
@@ -451,7 +463,7 @@ function AgentStepHighlight({ outputData }: { outputData: unknown }) {
 function TaskRowItem({
   runId,
   task,
-  resolveNodeLabel,
+  canvas,
   focusedTask,
   fieldLabels,
   onCompleteHuman,
@@ -459,7 +471,7 @@ function TaskRowItem({
 }: {
   runId?: string
   task: RunTaskView
-  resolveNodeLabel: (nodeId: string) => string
+  canvas?: EditorCanvasDocument | null
   focusedTask?: RunTaskView
   fieldLabels?: Record<string, string>
   onCompleteHuman?: ExecutionStepsViewProps['onCompleteHuman']
@@ -467,8 +479,10 @@ function TaskRowItem({
 }) {
   const taskDuration = durationBetween(task.startTime, task.endTime)
   const pendingHuman = isPendingHumanTask(task)
-  const nodeId = normalizeBaseNodeId(task.referenceTaskName)
-  const displayName = nodeId ? resolveNodeLabel(nodeId) : '步骤'
+  const nodeId = normalizeBaseNodeId(task.referenceTaskName, canvas)
+  const displayName =
+    canvas?.nodes.find((item) => item.id === nodeId)?.label ??
+    (nodeId || '步骤')
   const isFocused = task === focusedTask
   const [detailsOpen, setDetailsOpen] = useState(isFocused)
   const isAgentTask =
@@ -539,7 +553,9 @@ function TaskRowItem({
 
       {feedbackInInput && (
         <div className='rounded-md border border-dashed bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground'>
-          <span className='font-medium text-foreground'>本轮收到上轮审核意见：</span>
+          <span className='font-medium text-foreground'>
+            本轮收到上轮审核意见：
+          </span>
           {feedbackInInput}
         </div>
       )}
@@ -606,7 +622,7 @@ function LoopExecutionCard({
   block,
   business,
   fieldLabels,
-  resolveNodeLabel,
+  canvas,
   focusedTask,
   onCompleteHuman,
 }: {
@@ -614,12 +630,16 @@ function LoopExecutionCard({
   block: LoopExecutionBlock
   business?: WorkbenchBusinessConfig | null
   fieldLabels?: Record<string, string>
-  resolveNodeLabel: (nodeId: string) => string
+  canvas?: EditorCanvasDocument | null
   focusedTask?: RunTaskView
   onCompleteHuman?: ExecutionStepsViewProps['onCompleteHuman']
 }) {
-  const focusLoop = focusedTask && normalizeBaseNodeId(focusedTask.referenceTaskName) === block.loopId
-  const loopLabel = resolveNodeLabel(block.loopId)
+  const focusLoop =
+    focusedTask &&
+    normalizeBaseNodeId(focusedTask.referenceTaskName, canvas) === block.loopId
+  const loopLabel =
+    canvas?.nodes.find((item) => item.id === block.loopId)?.label ??
+    block.loopId
   const doWhileOut = asRecord(block.doWhileTask?.outputData)
   const totalRounds =
     typeof doWhileOut.iteration === 'number'
@@ -806,7 +826,7 @@ function LoopExecutionCard({
                       key={task.taskId ?? `${task.referenceTaskName}-${idx}`}
                       nested
                       onCompleteHuman={onCompleteHuman}
-                      resolveNodeLabel={resolveNodeLabel}
+                      canvas={canvas}
                       runId={runId}
                       task={task}
                     />
@@ -885,13 +905,11 @@ export function ExecutionStepsView({
   focusedNodeId,
   onCompleteHuman,
 }: ExecutionStepsViewProps) {
-  const resolveNodeLabel = (nodeId: string): string => {
-    const node = canvas?.nodes.find((item) => item.id === nodeId)
-    return node?.label ?? nodeId
-  }
-
   const matches = focusedNodeId
-    ? tasks.filter((task) => normalizeBaseNodeId(task.referenceTaskName, canvas) === focusedNodeId)
+    ? tasks.filter(
+        (task) =>
+          normalizeBaseNodeId(task.referenceTaskName, canvas) === focusedNodeId
+      )
     : []
   const focusedTask = failedTask(matches) ?? matches[matches.length - 1]
   const blocks = useMemo(
@@ -921,7 +939,7 @@ export function ExecutionStepsView({
             focusedTask={focusedTask}
             key={`loop-${block.loopId}`}
             onCompleteHuman={onCompleteHuman}
-            resolveNodeLabel={resolveNodeLabel}
+            canvas={canvas}
             runId={runId}
           />
         ) : (
@@ -933,7 +951,7 @@ export function ExecutionStepsView({
               `${block.task.referenceTaskName}-${block.index}`
             }
             onCompleteHuman={onCompleteHuman}
-            resolveNodeLabel={resolveNodeLabel}
+            canvas={canvas}
             runId={runId}
             task={block.task}
           />
