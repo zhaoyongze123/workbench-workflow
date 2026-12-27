@@ -27,8 +27,6 @@ export interface WorkflowSummary {
   agentCount?: number
   nodePreview?: string[]
   triggerCount?: number
-  lastRunStatus?: string | null
-  lastRunAt?: string | null
   lastProductionRun?: {
     runId: string
     status: string | null

@@ -58,7 +58,7 @@ import {
   type WorkflowValidationResult,
 } from './workflow-validation.js';
 import { assertTriggerCompatible } from './trigger-compatibility.js';
-import { refreshStatuses } from '../executions/execution-status.js';
+import { refreshStatuses, terminalStatuses } from '../executions/execution-status.js';
 
 const workflowIdSchema = z.string().uuid();
 
@@ -253,7 +253,9 @@ export class WorkflowsService {
           .orderBy(desc(workflows.updatedAt))
       : await baseQuery.orderBy(desc(workflows.updatedAt));
     const latestRunIds = rows.flatMap((row) =>
-      row.lastProductionRunId ? [row.lastProductionRunId] : [],
+      row.lastProductionRunId && !terminalStatuses.includes(row.lastProductionRunStatus ?? '')
+        ? [row.lastProductionRunId]
+        : [],
     );
     if (latestRunIds.length > 0) {
       await refreshStatuses(

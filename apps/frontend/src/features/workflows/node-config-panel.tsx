@@ -20,11 +20,12 @@ import {
 import { lazy, Suspense, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { toast } from 'sonner'
 import type { EditorProps } from '@monaco-editor/react'
-import type {
-  BusinessNodeConfig,
-  ConductorWorkflowDef,
-  SchemaField,
-  WorkflowNodeKind,
+import {
+  isBusinessIdentifierField,
+  type BusinessNodeConfig,
+  type ConductorWorkflowDef,
+  type SchemaField,
+  type WorkflowNodeKind,
 } from '@workbench-workflow/contracts'
 import {
   Accordion,
@@ -54,6 +55,13 @@ import { SPRING_SNAPPY } from '@/components/motion'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
@@ -586,7 +594,10 @@ export function NodeConfigPanel({
     config: BusinessNodeConfig
   ) => {
     switch (config.kind) {
-      case 'start':
+      case 'start': {
+        const identifiers = config.inputSchema.filter(
+          (field) => field.name && isBusinessIdentifierField(field)
+        )
         return (
           <div className='flex flex-col gap-4' data-testid='start-node-editor'>
             <div className='flex flex-col gap-1.5'>
@@ -604,6 +615,37 @@ export function NodeConfigPanel({
                 schema={config.inputSchema}
               />
             </div>
+            {identifiers.length > 0 && (
+              <Field className='gap-1.5'>
+                <FieldLabel className='text-xs' htmlFor='business-identifier'>
+                  业务标识（可选）
+                </FieldLabel>
+                <Select
+                  value={config.businessIdentifierField ?? '@none'}
+                  onValueChange={(value) =>
+                    updateNodeConfig(nodeId, {
+                      ...config,
+                      businessIdentifierField: value === '@none' ? undefined : value,
+                    })
+                  }
+                >
+                  <SelectTrigger className='w-full text-xs' id='business-identifier' size='sm'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value='@none'>不设置</SelectItem>
+                    {identifiers.map((field) => (
+                      <SelectItem key={field.id ?? field.name} value={field.name}>
+                        {field.label || field.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className='text-xs text-muted-foreground'>
+                  运行列表会显示该字段的值，方便按订单号等信息搜索。请勿选择敏感字段。
+                </p>
+              </Field>
+            )}
             <Separator />
             <StartTriggerSection
               publishedVersion={publishedVersion}
@@ -614,6 +656,7 @@ export function NodeConfigPanel({
             />
           </div>
         )
+      }
       case 'agent':
         return <AgentPrimaryEditor config={config} nodeId={nodeId} />
       case 'condition':

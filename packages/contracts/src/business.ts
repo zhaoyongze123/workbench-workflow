@@ -28,6 +28,10 @@ const SUPERVISOR_NODE_CONFIG_KIND = 'supervisor';
 const HUMAN_NODE_CONFIG_KIND = 'human';
 const END_NODE_CONFIG_KIND = 'end';
 
+export function isBusinessIdentifierField(field: SchemaField): boolean {
+  return ['string', 'number', 'boolean'].includes(field.type);
+}
+
 export const startNodeConfigSchema = z
   .object({
     kind: z.literal(START_NODE_CONFIG_KIND),
@@ -50,7 +54,7 @@ export const startNodeConfigSchema = z
       });
       return;
     }
-    if (!['string', 'number', 'boolean'].includes(field.type)) {
+    if (!isBusinessIdentifierField(field)) {
       ctx.addIssue({
         code: 'custom',
         path: ['businessIdentifierField'],

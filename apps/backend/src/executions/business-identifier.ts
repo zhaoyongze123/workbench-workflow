@@ -13,9 +13,8 @@ export function resolveRunBusinessIdentifier(
   const start = canvas?.nodes.find((node) => node.kind === 'start');
   const config = start && business?.nodes[start.id];
   if (!config || config.kind !== 'start') return null;
-  if (!('businessIdentifierField' in config)) return null;
   const fieldName = config.businessIdentifierField;
-  if (typeof fieldName !== 'string' || !fieldName) return null;
+  if (!fieldName) return null;
   const value = input[fieldName];
   if (typeof value === 'string') return value;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);

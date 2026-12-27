@@ -13,6 +13,7 @@ import {
   getConditionBranchVariables,
   getJoinBranchVariables,
   getLoopBodyVariables,
+  isBusinessIdentifierField,
   validateWorkflowDraft,
   type BusinessNodeConfig,
   type EditorCanvasDocument,
@@ -1177,12 +1178,24 @@ export function WorkflowEditorProvider({
       commit((draft) => {
         const config = draft.business.nodes[nodeId]
         if (!config || config.kind !== 'start') return null
+        // 新字段按稳定 ID 跟随改名。旧字段没有 ID，删除时不能把标识转给后一项。
+        const index = config.inputSchema.findIndex(
+          (field) => field.name === config.businessIdentifierField
+        )
+        const previous = config.inputSchema[index]
+        const current = previous?.id
+          ? schema.find((field) => field.id === previous.id)
+          : schema.length === config.inputSchema.length
+            ? schema[index]
+            : schema.find((field) => field.name === config.businessIdentifierField)
+        const businessIdentifierField =
+          current && isBusinessIdentifierField(current) ? current.name : undefined
         return {
           ...draft,
           business: {
             nodes: {
               ...draft.business.nodes,
-              [nodeId]: { ...config, inputSchema: schema },
+              [nodeId]: { ...config, inputSchema: schema, businessIdentifierField },
             },
           },
         }
