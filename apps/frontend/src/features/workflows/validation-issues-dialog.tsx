@@ -1,15 +1,18 @@
 import { AlertTriangle, CheckCircle2, Info, Loader2 } from 'lucide-react'
-import { InfoTooltip } from '@/components/info-tooltip'
-import type { WorkflowValidationIssue, WorkflowValidationResponse } from './api/workflows-api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import type {
+  WorkflowValidationIssue,
+  WorkflowValidationResponse,
+} from './api/workflows-api'
 import { useWorkflowEditorStore } from './store/workflow-editor-store'
 
 interface ValidationIssuesDialogProps {
@@ -32,7 +35,7 @@ export function ValidationIssuesDialog({
   onLocateIssue,
 }: ValidationIssuesDialogProps) {
   const { canvas, focusNode, selectEdge } = useWorkflowEditorStore()
-  const issues = [...(result?.issues ?? []), ...additionalIssues]
+  const issues = [...additionalIssues, ...(result?.issues ?? [])]
   const errors = issues.filter((issue) => issue.severity === 'error')
   const warnings = issues.filter((issue) => issue.severity === 'warning')
 
@@ -61,17 +64,19 @@ export function ValidationIssuesDialog({
         <DialogHeader>
           <DialogTitle className='flex items-center gap-1.5'>
             <span>问题与待配置项</span>
-            <InfoTooltip content='阻断问题修复后才能发布；风险提示不阻止发布。' />
           </DialogTitle>
+          <DialogDescription>
+            修复阻断问题后即可发布。风险提示供核对，不会阻止发布。
+          </DialogDescription>
         </DialogHeader>
 
         {loading ? (
-          <div className='text-muted-foreground flex items-center justify-center gap-2 py-10 text-sm'>
+          <div className='flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground'>
             <Loader2 className='size-4 animate-spin' />
             正在校验草稿…
           </div>
         ) : result === null && issues.length === 0 ? (
-          <div className='text-muted-foreground py-10 text-center text-sm'>
+          <div className='py-10 text-center text-sm text-muted-foreground'>
             尚未执行校验
           </div>
         ) : issues.length === 0 ? (
@@ -96,7 +101,7 @@ export function ValidationIssuesDialog({
                 </div>
                 {errors.map((issue, index) => (
                   <button
-                    className='hover:bg-muted/60 flex w-full items-start gap-2 rounded-md border border-red-500/20 bg-red-500/5 p-2.5 text-left transition-colors disabled:cursor-default'
+                    className='flex w-full items-start gap-2 rounded-md border border-red-500/20 bg-red-500/5 p-2.5 text-left transition-colors hover:bg-muted/60 disabled:cursor-default'
                     data-testid='validation-issue-error'
                     disabled={!issue.nodeId && !issue.edgeId}
                     key={`error-${index}`}
@@ -109,7 +114,7 @@ export function ValidationIssuesDialog({
                         {issue.message}
                       </p>
                       {(issue.nodeId || issue.edgeId) && (
-                        <p className='text-muted-foreground mt-1 font-mono text-[11px]'>
+                        <p className='mt-1 font-mono text-[11px] text-muted-foreground'>
                           {issue.nodeId
                             ? `定位节点：${nodeLabel(issue.nodeId)}`
                             : `定位连线：${issue.edgeId}`}
@@ -123,13 +128,13 @@ export function ValidationIssuesDialog({
 
             {warnings.length > 0 && (
               <div className='space-y-2'>
-                <div className='text-muted-foreground flex items-center gap-1.5 text-xs font-medium'>
+                <div className='flex items-center gap-1.5 text-xs font-medium text-muted-foreground'>
                   <Info className='size-3.5' />
                   风险提示
                 </div>
                 {warnings.map((issue, index) => (
                   <button
-                    className='hover:bg-muted/60 flex w-full items-start gap-2 rounded-md border bg-amber-500/5 p-2.5 text-left transition-colors disabled:cursor-default'
+                    className='flex w-full items-start gap-2 rounded-md border bg-amber-500/5 p-2.5 text-left transition-colors hover:bg-muted/60 disabled:cursor-default'
                     data-testid='validation-issue-warning'
                     disabled={!issue.nodeId}
                     key={`warning-${index}`}
@@ -140,7 +145,7 @@ export function ValidationIssuesDialog({
                     <div className='min-w-0 flex-1'>
                       <p className='text-xs leading-relaxed'>{issue.message}</p>
                       {issue.nodeId && (
-                        <p className='text-muted-foreground mt-1 font-mono text-[11px]'>
+                        <p className='mt-1 font-mono text-[11px] text-muted-foreground'>
                           定位节点：{nodeLabel(issue.nodeId)}
                         </p>
                       )}

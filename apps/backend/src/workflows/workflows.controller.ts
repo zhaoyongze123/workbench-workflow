@@ -35,7 +35,9 @@ export class WorkflowsController {
   }
 
   @Post('import')
-  @ApiOperation({ summary: '导入工作流定义 JSON 为独立新工作流（触发器默认停用）' })
+  @ApiOperation({
+    summary: '导入工作流定义 JSON 为独立新工作流（触发器默认停用）',
+  })
   importDefinition(
     @Body() body: unknown,
     @Req() req: WorkbenchAuthenticatedRequest,
@@ -51,7 +53,10 @@ export class WorkflowsController {
 
   @Get(':id/test-input-history')
   @ApiOperation({ summary: '读取当前工作流最近运行输入供草稿测试复用' })
-  testInputHistory(@Param('id') id: string, @Req() req: WorkbenchAuthenticatedRequest) {
+  testInputHistory(
+    @Param('id') id: string,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
     return this.workflows.listTestInputHistory(id, req.workbenchUser);
   }
 

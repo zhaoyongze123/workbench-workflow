@@ -11,21 +11,24 @@ import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.
 
 @Injectable()
 export class AgentReferencesService {
-  constructor(
-    @Inject(DATABASE) private readonly db: Database,
-  ) {}
+  constructor(@Inject(DATABASE) private readonly db: Database) {}
 
-  async list(agentCode: string | undefined, currentUser?: WorkbenchUserIdentity) {
+  async list(
+    agentCode: string | undefined,
+    currentUser?: WorkbenchUserIdentity,
+  ) {
     // 批量读取当前用户可见的工作流，避免逐 Agent 或逐工作流查询产生 N+1。
-    const query = this.db.select({
-          id: workflows.id,
-          name: workflows.name,
-          canvas: workflows.canvas,
-          business: workflows.businessConfig,
-          publishedSnapshot: workflows.publishedSnapshot,
-          publishedVersion: workflows.publishedVersion,
-          enabled: workflows.enabled,
-        })
+    const query = this.db
+      .select({
+        id: workflows.id,
+        name: workflows.name,
+        canvas: workflows.canvas,
+        business: workflows.businessConfig,
+        publishedSnapshot: workflows.publishedSnapshot,
+        publishedVersion: workflows.publishedVersion,
+        versionLabel: workflows.publishedVersionLabel,
+        enabled: workflows.enabled,
+      })
       .from(workflows);
     const rows = currentUser
       ? await query.where(eq(workflows.ownerUserId, currentUser.userId))
@@ -59,7 +62,9 @@ export class AgentReferencesService {
           stage.canvas.nodes.map((node) => [node.id, node.label]),
         );
         return collectReferencedAgentCodes(stage.business)
-          .filter((reference) => !agentCode || reference.agentCode === agentCode)
+          .filter(
+            (reference) => !agentCode || reference.agentCode === agentCode,
+          )
           .map((reference) => ({
             agentCode: reference.agentCode,
             workflowId: workflow.id,
@@ -68,6 +73,8 @@ export class AgentReferencesService {
             nodeLabel: nodeLabels.get(reference.nodeId) ?? '未命名节点',
             source: stage.source,
             version: stage.version,
+            versionLabel:
+              stage.source === 'published' ? workflow.versionLabel : null,
             workflowEnabled: workflow.enabled,
           }));
       });

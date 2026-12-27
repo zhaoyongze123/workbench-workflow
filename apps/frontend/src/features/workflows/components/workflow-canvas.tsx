@@ -12,6 +12,7 @@ import {
   Controls,
   MiniMap,
   ReactFlow,
+  useNodesInitialized,
   useReactFlow,
   type Edge as FlowEdge,
   type EdgeTypes,
@@ -466,7 +467,7 @@ function toFlowNodes(
  * 完整编辑器画布：支持拖拽添加、连线拖出空白处快捷添加节点、连线中点「+」插入节点、
  * 循环可视化子画布容器、Dagre 自动规整排版与实时状态回显。
  */
-export function WorkflowCanvas() {
+export function WorkflowCanvas({ nodeId }: { nodeId?: string }) {
   const {
     canvas,
     business,
@@ -475,6 +476,7 @@ export function WorkflowCanvas() {
     nodeRunStatuses,
     pinnedSamples,
     liveValidation,
+    focusNode,
     focusRequest,
     fitViewNonce,
     canUndo,
@@ -767,6 +769,19 @@ export function WorkflowCanvas() {
     },
     [addNode, screenToFlowPosition]
   )
+
+  // 从详情跳入时要等 React Flow 完成初始选区同步，否则空选区会覆盖要定位的节点。
+  const initialized = useNodesInitialized()
+  const handledNodeIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!initialized || !nodeId || handledNodeIdRef.current === nodeId) return
+    handledNodeIdRef.current = nodeId
+    if (!canvas.nodes.some((node) => node.id === nodeId)) {
+      toast.error(`当前草稿已找不到该节点，请检查版本变化`)
+      return
+    }
+    focusNode(nodeId)
+  }, [initialized, nodeId, canvas.nodes, focusNode])
 
   useEffect(() => {
     if (!focusRequest || focusRequest.nonce === handledFocusNonce.current) {

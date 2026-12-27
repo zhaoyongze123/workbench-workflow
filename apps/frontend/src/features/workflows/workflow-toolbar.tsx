@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import type { JsonValue, SchemaField } from '@workbench-workflow/contracts'
 import {
@@ -60,11 +61,19 @@ import {
   FieldLabel,
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
 import { SidebarTrigger } from '@/components/ui/sidebar'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { ThemeSwitch } from '@/components/theme-switch'
+import { queryKeys } from '@/features/operations/queries'
 import {
   initialRawValues,
   rawToStartInput,
@@ -75,20 +84,14 @@ import {
   bumpSemverLabel,
   formatWorkflowVersion,
   listWorkflowRunInputHistory,
+  getWorkflowRun,
   type PublishWorkflowOptions,
   type WorkflowDraftResponse,
   type WorkflowRunInputHistoryItem,
   type WorkflowSummary,
 } from './api/workflows-api'
-import { useWorkflowEditorStore } from './store/workflow-editor-store'
 import { summarizePublishChanges } from './lib/publish-change-summary'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { useWorkflowEditorStore } from './store/workflow-editor-store'
 
 export type AutoSaveStatus = 'idle' | 'saving' | 'saved' | 'error'
 
@@ -124,7 +127,6 @@ interface WorkflowToolbarProps {
   onSwitchWorkflow: (workflowId: string) => void
   onBackToList: () => void
   onOpenPanel: () => void
-  initialTestInput?: Record<string, JsonValue> | null
   initialTestRunId?: string
 }
 
@@ -163,7 +165,9 @@ function RunDialog({
   const [raw, setRaw] = useState<StartInputRaw>(() =>
     initialRawValues(inputSchema, initialInput)
   )
-  const [jsonText, setJsonText] = useState(() => JSON.stringify(initialInput ?? {}, null, 2))
+  const [jsonText, setJsonText] = useState(() =>
+    JSON.stringify(initialInput ?? {}, null, 2)
+  )
   const [showErrors, setShowErrors] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [running, setRunning] = useState(false)
@@ -213,7 +217,7 @@ function RunDialog({
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogContent className='sm:max-w-lg'>
+      <DialogContent className='max-h-[85dvh] overflow-y-auto sm:max-w-lg'>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
@@ -221,6 +225,54 @@ function RunDialog({
           className='flex flex-col gap-4'
           onSubmit={(event) => void handleSubmit(event)}
         >
+          {(history.length > 0 || historyLoading || Boolean(historyError)) && (
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor='test-history-input'>
+                  复用历史输入（可选）
+                </FieldLabel>
+                <Select
+                  disabled={historyLoading || !history.length || running}
+                  onValueChange={(runId) => {
+                    const selected = history.find((run) => run.runId === runId)
+                    if (!selected) return
+                    setRaw(initialRawValues(inputSchema, selected.input))
+                    setJsonText(JSON.stringify(selected.input, null, 2))
+                    setShowErrors(false)
+                    setError(null)
+                  }}
+                >
+                  <SelectTrigger
+                    id='test-history-input'
+                    className='h-8 w-full min-w-0'
+                  >
+                    <SelectValue placeholder='选择本流程的历史运行' />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {history.map((run) => (
+                      <SelectItem key={run.runId} value={run.runId}>
+                        {run.businessIdentifier && (
+                          <span className='inline-block max-w-24 truncate align-middle'>
+                            {run.businessIdentifier} ·{' '}
+                          </span>
+                        )}
+                        {run.kind === 'test' ? '草稿测试' : '正式运行'} ·{' '}
+                        {new Date(run.createdAt).toLocaleString('zh-CN')}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {historyLoading && (
+                  <p className='text-xs text-muted-foreground'>
+                    正在读取本流程历史输入…
+                  </p>
+                )}
+                {historyError && (
+                  <p className='text-xs text-destructive'>{historyError}</p>
+                )}
+              </Field>
+            </FieldGroup>
+          )}
           {inputSchema.length > 0 ? (
             <StartInputFields
               errors={conversion.errors}
@@ -244,37 +296,6 @@ function RunDialog({
                   rows={5}
                   value={jsonText}
                 />
-              </Field>
-            </FieldGroup>
-          )}
-          {(history.length > 0 || historyLoading || Boolean(historyError)) && (
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor='test-history-input'>从本流程历史运行带入输入</FieldLabel>
-                <Select
-                  onValueChange={(runId) => {
-                    const selected = history.find((run) => run.runId === runId)
-                    if (!selected) return
-                    setRaw(initialRawValues(inputSchema, selected.input))
-                    setJsonText(JSON.stringify(selected.input, null, 2))
-                    setShowErrors(false)
-                    setError(null)
-                  }}
-                >
-                  <SelectTrigger id='test-history-input' className='h-8'>
-                    <SelectValue placeholder='选择一次历史运行' />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {history.map((run) => (
-                      <SelectItem key={run.runId} value={run.runId}>
-                        {run.kind === 'test' ? '草稿测试' : '正式运行'} · {new Date(run.createdAt).toLocaleString('zh-CN')}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {historyLoading && <p className='text-muted-foreground text-xs'>正在读取本流程历史输入…</p>}
-                {historyError && <p className='text-destructive text-xs'>{historyError}</p>}
-                {!historyLoading && !historyError && history.length === 0 && <p className='text-muted-foreground text-xs'>暂无可复用的历史运行输入</p>}
               </Field>
             </FieldGroup>
           )}
@@ -337,7 +358,6 @@ export function WorkflowToolbar({
   onDelete,
   onRun,
   onTestRun,
-  initialTestInput = null,
   initialTestRunId,
   onSwitchWorkflow,
   onBackToList,
@@ -391,30 +411,50 @@ export function WorkflowToolbar({
     expectedLabel?: string | null
     initialInput?: Record<string, JsonValue>
   }>({ open: false, mode: 'test-draft' })
-  const [testInputHistory, setTestInputHistory] = useState<WorkflowRunInputHistoryItem[]>([])
-  const [testHistoryLoading, setTestHistoryLoading] = useState(false)
-  const [testHistoryError, setTestHistoryError] = useState<string | null>(null)
+  const queryClient = useQueryClient()
+  const showHistory = runDialog.open && runDialog.mode !== 'formal'
+  const historyQuery = useQuery({
+    queryKey: ['test-input-history', workflowId],
+    queryFn: () => listWorkflowRunInputHistory(workflowId),
+    enabled: showHistory,
+    gcTime: 0,
+    retry: false,
+  })
 
   useEffect(() => {
-    if (!initialTestRunId || initialTestInput === null) return
-    setRunDialog({ open: true, mode: 'test-draft', initialInput: initialTestInput })
-  }, [initialTestRunId, initialTestInput])
-
-  useEffect(() => {
-    if (!runDialog.open || runDialog.mode === 'formal') return
+    if (!initialTestRunId) return
     let cancelled = false
-    setTestInputHistory([])
-    setTestHistoryLoading(true)
-    setTestHistoryError(null)
-    void listWorkflowRunInputHistory(workflowId).then((history) => {
-      if (!cancelled) setTestInputHistory(history)
-    }).catch((error: unknown) => {
-      if (!cancelled) setTestHistoryError(error instanceof Error ? error.message : String(error))
-    }).finally(() => {
-      if (!cancelled) setTestHistoryLoading(false)
-    })
-    return () => { cancelled = true }
-  }, [runDialog.open, runDialog.mode, workflowId])
+    // 从运行详情跳入只预填草稿测试，既不直接派发，也不覆盖已打开的表单。
+    void queryClient
+      .fetchQuery({
+        queryKey: queryKeys.run(initialTestRunId),
+        queryFn: () => getWorkflowRun(initialTestRunId),
+        staleTime: 30_000,
+        retry: false,
+      })
+      .then((run) => {
+        if (cancelled) return
+        if (run.workflowId !== workflowId) {
+          toast.error('这次运行不属于当前工作流，未载入输入')
+          return
+        }
+        setRunDialog((current) =>
+          current.open
+            ? current
+            : {
+                open: true,
+                mode: 'test-draft',
+                initialInput: run.input,
+              }
+        )
+      })
+      .catch(() => {
+        if (!cancelled) toast.error('无法读取历史运行输入，请稍后重试')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [initialTestRunId, workflowId, queryClient])
 
   const selectionCount = selectedNodeIds.length + selectedEdgeIds.length
   const inputSchema = getStartInputSchema(business)
@@ -849,9 +889,13 @@ export function WorkflowToolbar({
       </header>
 
       <RunDialog
-        history={runDialog.mode !== 'formal' ? testInputHistory : []}
-        historyError={testHistoryError}
-        historyLoading={testHistoryLoading}
+        history={showHistory ? (historyQuery.data ?? []) : []}
+        historyError={
+          showHistory && historyQuery.isError
+            ? '无法读取历史输入，仍可手动填写'
+            : null
+        }
+        historyLoading={showHistory && historyQuery.isPending}
         initialInput={runDialog.initialInput}
         inputSchema={
           runDialog.mode === 'formal'
@@ -899,24 +943,11 @@ export function WorkflowToolbar({
             data-testid='publish-change-summary'
           >
             <p className='font-medium'>发布内容摘要</p>
-            {publishChanges?.majorChanges.map((change) => (
-              <p className='text-muted-foreground' key={change}>{change}</p>
-            ))}
-            {publishChanges && !publishChanges.firstPublish && (
-              <div className='grid grid-cols-2 gap-x-3 gap-y-1 text-muted-foreground'>
-                <span>节点：+{publishChanges.nodes.added.length} / −{publishChanges.nodes.removed.length} / 改{publishChanges.nodes.changed.length}</span>
-                <span>连线：+{publishChanges.edges.added.length} / −{publishChanges.edges.removed.length} / 改{publishChanges.edges.changed.length}</span>
-              </div>
-            )}
-            {publishChanges && (publishChanges.nodes.added.length > 0 || publishChanges.nodes.removed.length > 0 || publishChanges.nodes.changed.length > 0) && (
-              <p className='text-muted-foreground'>
-                {[
-                  ...publishChanges.nodes.added.map((label) => `新增「${label}」`),
-                  ...publishChanges.nodes.removed.map((label) => `删除「${label}」`),
-                  ...publishChanges.nodes.changed.map(({ label, details }) => `修改「${label}」的${details.join('、')}`),
-                ].join('；')}
+            {publishChanges?.map((change, index) => (
+              <p className='break-words text-muted-foreground' key={index}>
+                {change}
               </p>
-            )}
+            ))}
           </section>
           <form
             className='flex min-h-0 flex-1 flex-col gap-3'
@@ -937,72 +968,72 @@ export function WorkflowToolbar({
             }}
           >
             <div className='min-h-0 flex-1 overflow-y-auto'>
-            <FieldGroup>
-              <Field>
-                <div className='flex items-center justify-between gap-2'>
-                  <FieldLabel className='text-xs' htmlFor='publish-semver'>
-                    发布版本号（3 位）
-                  </FieldLabel>
-                  {currentSemver && (
-                    <span className='font-mono text-[11px] text-muted-foreground'>
-                      当前线上：v{currentSemver}
-                    </span>
+              <FieldGroup>
+                <Field>
+                  <div className='flex items-center justify-between gap-2'>
+                    <FieldLabel className='text-xs' htmlFor='publish-semver'>
+                      发布版本号（3 位）
+                    </FieldLabel>
+                    {currentSemver && (
+                      <span className='font-mono text-[11px] text-muted-foreground'>
+                        当前线上：v{currentSemver}
+                      </span>
+                    )}
+                  </div>
+                  <Input
+                    className='h-8 font-mono text-xs'
+                    id='publish-semver'
+                    onChange={(event) => {
+                      setPublishVersionInput(event.target.value)
+                      setPublishVersionError(null)
+                    }}
+                    placeholder='1.0.0'
+                    value={publishVersionInput}
+                  />
+                  <div className='flex flex-wrap gap-1.5 pt-1'>
+                    {(
+                      [
+                        ['patch', '修订 +0.0.1'],
+                        ['minor', '次版本 +0.1.0'],
+                        ['major', '主版本 +1.0.0'],
+                      ] as const
+                    ).map(([bump, label]) => (
+                      <Button
+                        className='h-6 px-2 text-[11px]'
+                        key={bump}
+                        onClick={() => {
+                          setPublishVersionInput(
+                            bumpSemverLabel(currentSemver, bump)
+                          )
+                          setPublishVersionError(null)
+                        }}
+                        size='sm'
+                        type='button'
+                        variant='outline'
+                      >
+                        {label}
+                      </Button>
+                    ))}
+                  </div>
+                  {publishVersionError && (
+                    <FieldError>{publishVersionError}</FieldError>
                   )}
-                </div>
-                <Input
-                  className='h-8 font-mono text-xs'
-                  id='publish-semver'
-                  onChange={(event) => {
-                    setPublishVersionInput(event.target.value)
-                    setPublishVersionError(null)
-                  }}
-                  placeholder='1.0.0'
-                  value={publishVersionInput}
-                />
-                <div className='flex flex-wrap gap-1.5 pt-1'>
-                  {(
-                    [
-                      ['patch', '修订 +0.0.1'],
-                      ['minor', '次版本 +0.1.0'],
-                      ['major', '主版本 +1.0.0'],
-                    ] as const
-                  ).map(([bump, label]) => (
-                    <Button
-                      className='h-6 px-2 text-[11px]'
-                      key={bump}
-                      onClick={() => {
-                        setPublishVersionInput(
-                          bumpSemverLabel(currentSemver, bump)
-                        )
-                        setPublishVersionError(null)
-                      }}
-                      size='sm'
-                      type='button'
-                      variant='outline'
-                    >
-                      {label}
-                    </Button>
-                  ))}
-                </div>
-                {publishVersionError && (
-                  <FieldError>{publishVersionError}</FieldError>
-                )}
-              </Field>
-              <Field>
-                <FieldLabel className='text-xs' htmlFor='publish-notes'>
-                  发布说明（可选）
-                </FieldLabel>
-                <Textarea
-                  className='min-h-16 text-xs'
-                  id='publish-notes'
-                  onChange={(event) =>
-                    setPublishReleaseNotes(event.target.value)
-                  }
-                  placeholder='简要记录本次改动内容，便于版本回溯'
-                  value={publishReleaseNotes}
-                />
-              </Field>
-            </FieldGroup>
+                </Field>
+                <Field>
+                  <FieldLabel className='text-xs' htmlFor='publish-notes'>
+                    发布说明（可选）
+                  </FieldLabel>
+                  <Textarea
+                    className='min-h-16 text-xs'
+                    id='publish-notes'
+                    onChange={(event) =>
+                      setPublishReleaseNotes(event.target.value)
+                    }
+                    placeholder='简要记录本次改动内容，便于版本回溯'
+                    value={publishReleaseNotes}
+                  />
+                </Field>
+              </FieldGroup>
             </div>
             <DialogFooter>
               <Button

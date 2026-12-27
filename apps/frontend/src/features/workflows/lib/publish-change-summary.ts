@@ -4,99 +4,75 @@ import type {
   WorkbenchBusinessConfig,
 } from '@workbench-workflow/contracts'
 
-export interface PublishChangeSummary {
-  firstPublish: boolean
-  nodes: { added: string[]; removed: string[]; changed: Array<{ label: string; details: string[] }> }
-  edges: { added: string[]; removed: string[]; changed: string[] }
-  majorChanges: string[]
-  unchanged: boolean
+type Definition = {
+  canvas: EditorCanvasDocument
+  business: WorkbenchBusinessConfig
 }
 
-function same(a: unknown, b: unknown): boolean {
-  return hashKey([a]) === hashKey([b])
-}
-
-function describeNodes(
-  draft: EditorCanvasDocument,
-  published: EditorCanvasDocument,
-  draftBusiness: WorkbenchBusinessConfig,
-  publishedBusiness: WorkbenchBusinessConfig
-) {
-  const before = new Map(published.nodes.map((node) => [node.id, node]))
-  const after = new Map(draft.nodes.map((node) => [node.id, node]))
-  const added: string[] = []
-  const removed: string[] = []
-  const changed: Array<{ label: string; details: string[] }> = []
-  for (const [id, node] of after) {
-    const old = before.get(id)
-    if (!old) {
-      added.push(node.label)
-      continue
-    }
-    const details: string[] = []
-    if (node.label !== old.label) details.push('名称')
-    if (node.kind !== old.kind || node.parentId !== old.parentId) details.push('节点类型或层级')
-    const currentConfig = draftBusiness.nodes[id]
-    const previousConfig = publishedBusiness.nodes[id]
-    if (!same(currentConfig, previousConfig)) {
-      if (node.kind === 'start') details.push('开始输入字段')
-      else if (node.kind === 'agent' && currentConfig?.kind === 'agent' && previousConfig?.kind === 'agent') {
-        const configDetails: string[] = []
-        if (currentConfig.agentCode !== previousConfig.agentCode) configDetails.push('智能体引用')
-        if (currentConfig.instruction !== previousConfig.instruction) configDetails.push('指令')
-        if (!same(currentConfig.outputSchema, previousConfig.outputSchema)) configDetails.push('输出字段')
-        details.push(...(configDetails.length > 0 ? configDetails : ['节点配置']))
-      } else details.push('节点配置')
-    }
-    if (details.length > 0) changed.push({ label: node.label, details })
-  }
-  for (const [id, node] of before) if (!after.has(id)) removed.push(node.label)
-  return { added, removed, changed }
-}
-
-function describeEdges(draft: EditorCanvasDocument, published: EditorCanvasDocument) {
-  const shape = (edge: EditorCanvasDocument['edges'][number]) => ({
-    source: edge.source,
-    target: edge.target,
-    sourceHandle: edge.sourceHandle,
-  })
-  const before = new Map(published.edges.map((edge) => [edge.id, edge]))
-  const after = new Map(draft.edges.map((edge) => [edge.id, edge]))
-  const added: string[] = []
-  const removed: string[] = []
-  const changed: string[] = []
-  for (const [id, edge] of after) {
-    const old = before.get(id)
-    if (!old) added.push(`${edge.source} → ${edge.target}`)
-    else if (!same(shape(edge), shape(old))) {
-      changed.push(`${old.source} → ${old.target} 调整为 ${edge.source} → ${edge.target}`)
-    }
-  }
-  for (const [id, edge] of before) if (!after.has(id)) removed.push(`${edge.source} → ${edge.target}`)
-  return { added, removed, changed }
-}
+// 使用已有的稳定序列化，忽略数据库 JSON 对象键顺序以及编辑器位置、缩放等布局信息。
+const same = (a: unknown, b: unknown) => hashKey([a]) === hashKey([b])
 
 export function summarizePublishChanges(
-  draft: { canvas: EditorCanvasDocument; business: WorkbenchBusinessConfig },
-  published: { canvas: EditorCanvasDocument; business: WorkbenchBusinessConfig } | null
-): PublishChangeSummary {
-  if (!published) {
-    return {
-      firstPublish: true,
-      nodes: { added: draft.canvas.nodes.map((node) => node.label), removed: [], changed: [] },
-      edges: { added: draft.canvas.edges.map((edge) => `${edge.source} → ${edge.target}`), removed: [], changed: [] },
-      majorChanges: ['首次发布，将创建第一个正式版本'],
-      unchanged: false,
+  draft: Definition,
+  published: Definition | null
+): string[] {
+  if (!published) return ['首次发布，将创建第一个正式版本']
+  const changes: string[] = []
+  const before = new Map(published.canvas.nodes.map((node) => [node.id, node]))
+  for (const node of draft.canvas.nodes) {
+    const old = before.get(node.id)
+    if (!old) {
+      changes.push(`新增节点「${node.label}」`)
+      continue
     }
+    before.delete(node.id)
+    if (node.label !== old.label)
+      changes.push(`「${old.label}」改名为「${node.label}」`)
+    const details: string[] = []
+    if (old.kind !== node.kind || old.parentId !== node.parentId)
+      details.push('类型或层级')
+    const original = published.business.nodes[node.id]
+    const current = draft.business.nodes[node.id]
+    if (current?.kind === 'start' && original?.kind === 'start') {
+      if (!same(original.inputSchema, current.inputSchema))
+        details.push('开始输入字段')
+      if (original.businessIdentifierField !== current.businessIdentifierField)
+        details.push('业务标识')
+    } else if (current?.kind === 'agent' && original?.kind === 'agent') {
+      const { agentCode, instruction, outputSchema, ...rest } = current
+      const {
+        agentCode: code,
+        instruction: text,
+        outputSchema: schema,
+        ...prev
+      } = original
+      if (agentCode !== code) details.push('智能体引用')
+      if (instruction !== text) details.push('指令')
+      if (!same(outputSchema, schema)) details.push('输出字段')
+      if (!same(rest, prev)) details.push('节点配置')
+    } else if (!same(original, current)) details.push('节点配置')
+    if (details.length)
+      changes.push(`「${node.label}」修改了${details.join('、')}`)
   }
-  const nodes = describeNodes(draft.canvas, published.canvas, draft.business, published.business)
-  const edges = describeEdges(draft.canvas, published.canvas)
-  const majorChanges: string[] = []
-  if (nodes.added.length) majorChanges.push(`新增 ${nodes.added.length} 个节点`)
-  if (nodes.removed.length) majorChanges.push(`删除 ${nodes.removed.length} 个节点`)
-  majorChanges.push(...nodes.changed.map((node) => `「${node.label}」修改了${node.details.join('、')}`))
-  if (edges.added.length) majorChanges.push(`新增 ${edges.added.length} 条连线`)
-  if (edges.removed.length || edges.changed.length) majorChanges.push(`调整 ${edges.removed.length + edges.changed.length} 条连线`)
-  const unchanged = majorChanges.length === 0
-  return { firstPublish: false, nodes, edges, majorChanges: unchanged ? ['与当前正式版本无变化'] : majorChanges, unchanged }
+  for (const removed of before.values())
+    changes.push(`删除节点「${removed.label}」`)
+
+  const edges = new Map(published.canvas.edges.map((edge) => [edge.id, edge]))
+  let added = 0
+  let changed = 0
+  for (const edge of draft.canvas.edges) {
+    const old = edges.get(edge.id)
+    if (!old) added++
+    else if (
+      old.source !== edge.source ||
+      old.target !== edge.target ||
+      old.sourceHandle !== edge.sourceHandle
+    )
+      changed++
+    edges.delete(edge.id)
+  }
+  if (added) changes.push(`新增 ${added} 条连线`)
+  if (changed) changes.push(`调整 ${changed} 条连线`)
+  if (edges.size) changes.push(`删除 ${edges.size} 条连线`)
+  return changes.length ? changes : ['与当前正式版本无变化']
 }

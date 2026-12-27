@@ -26,13 +26,10 @@ import {
 import { presentApiError } from '@/lib/error-presenter'
 import { cn } from '@/lib/utils'
 import { useAgentsQuery } from '@/features/operations/queries'
-import { AgentReferenceList } from './agent-reference-list'
 
 interface AgentSelectorProps {
   value: string
   onChange: (agentCode: string) => void
-  workflowId: string
-  nodeId: string
   id?: string
 }
 
@@ -43,8 +40,6 @@ interface AgentSelectorProps {
 export function AgentSelector({
   value,
   onChange,
-  workflowId,
-  nodeId,
   id = 'agent-selector',
 }: AgentSelectorProps) {
   const agentsQuery = useAgentsQuery()
@@ -244,11 +239,6 @@ export function AgentSelector({
           </PopoverContent>
         </Popover>
       )}
-      <AgentReferenceList
-        agentCodes={value ? [value] : []}
-        nodeId={nodeId}
-        workflowId={workflowId}
-      />
     </Field>
   )
 }

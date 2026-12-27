@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useBlocker, useNavigate } from '@tanstack/react-router'
-import type { JsonValue } from '@workbench-workflow/contracts'
+import type {
+  JsonValue,
+  WorkflowImportWarning,
+} from '@workbench-workflow/contracts'
 import { ReactFlowProvider } from '@xyflow/react'
 import { toast } from 'sonner'
 import {
@@ -124,14 +127,17 @@ export function WorkflowEditorWorkspace({
 }: WorkflowEditorWorkspaceProps) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const [importWarnings] = useState(() => {
-    const warnings = queryClient.getQueryData<import('@workbench-workflow/contracts').WorkflowImportWarning[]>(
-      api.workflowImportWarningsKey(initialWorkflow.id)
-    ) ?? []
-    return warnings
-  })
+  const [importWarnings, setImportWarnings] = useState(
+    () =>
+      queryClient.getQueryData<WorkflowImportWarning[]>(
+        api.workflowImportWarningsKey(initialWorkflow.id)
+      ) ?? []
+  )
   useEffect(() => {
-    queryClient.removeQueries({ queryKey: api.workflowImportWarningsKey(initialWorkflow.id), exact: true })
+    queryClient.removeQueries({
+      queryKey: api.workflowImportWarningsKey(initialWorkflow.id),
+      exact: true,
+    })
   }, [initialWorkflow.id, queryClient])
   const [workflow, setWorkflow] = useState(initialWorkflow)
   const [activeTab, setActiveTab] = useState<NodeConfigPanelTab>('properties')
@@ -144,14 +150,16 @@ export function WorkflowEditorWorkspace({
   const [activeRunId, setActiveRunId] = useState<string | null>(null)
   const [validationResult, setValidationResult] =
     useState<api.WorkflowValidationResponse | null>(null)
-  const [validationOpen, setValidationOpen] = useState(() => importWarnings.length > 0)
+  const [validationOpen, setValidationOpen] = useState(
+    () => importWarnings.length > 0
+  )
   const [validating, setValidating] = useState(false)
   const [isDesktopPanel, setIsDesktopPanel] = useState(
     () => window.matchMedia('(min-width: 768px)').matches
   )
-  const [mobilePanelOpen, setMobilePanelOpen] = useState(false)
-  const [prefillTestInput, setPrefillTestInput] = useState<Record<string, JsonValue> | null>(null)
-  const [prefillTestRunId, setPrefillTestRunId] = useState<string | undefined>()
+  const [mobilePanelOpen, setMobilePanelOpen] = useState(
+    Boolean(nodeId) && !isDesktopPanel
+  )
   const runsRefreshRef = useRef<(() => Promise<void>) | null>(null)
   const deletedRef = useRef(false)
   const savingPromiseRef = useRef<Promise<boolean> | null>(null)
@@ -161,7 +169,6 @@ export function WorkflowEditorWorkspace({
     business: initialWorkflow.business,
   })
   const persistedNameRef = useRef(initialWorkflow.name)
-  const handledNodeIdRef = useRef<string | null>(null)
 
   useEffect(() => {
     const query = window.matchMedia('(min-width: 768px)')
@@ -179,55 +186,21 @@ export function WorkflowEditorWorkspace({
     dirty,
     liveValidation,
     markSaved,
-    focusNode,
     setNodeRunStatuses,
   } = useWorkflowEditorStore()
-  const validationDraftRef = useRef({ canvas, business })
-
-  useEffect(() => {
-    if (!nodeId || handledNodeIdRef.current === nodeId) return
-    handledNodeIdRef.current = nodeId
-    if (!canvas.nodes.some((node) => node.id === nodeId)) {
-      toast.error(`找不到节点「${nodeId}」，当前流程草稿可能已变化`)
-      return
-    }
-    focusNode(nodeId)
-    setActiveTab('properties')
-    if (!isDesktopPanel) setMobilePanelOpen(true)
-  }, [nodeId, canvas.nodes, focusNode, isDesktopPanel])
-
-  useEffect(() => {
-    if (!testRunId) return
-    let cancelled = false
-    void api.getWorkflowRun(testRunId).then((run) => {
-      if (cancelled) return
-      if (run.workflowId !== workflow.id) {
-        toast.error('这次运行不属于当前工作流，未载入输入')
-        return
-      }
-      setPrefillTestInput(run.input)
-      setPrefillTestRunId(run.runId)
-    }).catch((error) => {
-      if (!cancelled) toast.error(`无法读取历史运行输入：${formatError(error)}`)
-    })
-    return () => { cancelled = true }
-  }, [testRunId, workflow.id])
 
   // 保存时用于比对当前草稿引用，防止保存请求返回前用户继续编辑而被误标为 clean
   const latestDraftRef = useRef({ canvas, business })
   useEffect(() => {
-    latestDraftRef.current = { canvas, business }
-  }, [canvas, business])
-
-  useEffect(() => {
     if (
-      validationDraftRef.current.canvas === canvas &&
-      validationDraftRef.current.business === business
-    ) return
-    validationDraftRef.current = { canvas, business }
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+      latestDraftRef.current.canvas === canvas &&
+      latestDraftRef.current.business === business
+    )
+      return
+    latestDraftRef.current = { canvas, business }
     setValidationResult(null)
     setValidationOpen(false)
+    setImportWarnings([])
   }, [canvas, business])
 
   const persistDraft = useCallback(
@@ -276,6 +249,7 @@ export function WorkflowEditorWorkspace({
               publishedInputSchema: saved.publishedInputSchema,
               publishedVersionLabel: saved.publishedVersionLabel,
               publishedDefinition: saved.publishedDefinition,
+              publishedSnapshot: saved.publishedSnapshot,
               hasUnpublishedChanges: saved.hasUnpublishedChanges,
               ...(saved.name ? { name: saved.name } : {}),
               draftRevision: saved.draftRevision,
@@ -348,6 +322,7 @@ export function WorkflowEditorWorkspace({
         business,
       })
       setValidationResult(result)
+      setImportWarnings([])
       return result
     } catch (error) {
       toast.error(`校验失败：${formatError(error)}`)
@@ -608,16 +583,18 @@ export function WorkflowEditorWorkspace({
     />
   )
 
-  const importedIssues: api.WorkflowValidationIssue[] = importWarnings.map((warning) => ({
-    severity: 'warning',
-    code: warning.code,
-    message: warning.message,
-    ...(warning.nodeId
-      ? { nodeId: warning.nodeId }
-      : warning.code.startsWith('TRIGGER_')
-        ? { nodeId: canvas.nodes.find((node) => node.kind === 'start')?.id }
-        : {}),
-  }))
+  const importedIssues: api.WorkflowValidationIssue[] = importWarnings
+    .filter(({ code }) => code !== 'DRAFT_VALIDATION_ISSUE')
+    .map((warning) => ({
+      severity: 'warning',
+      code: warning.code,
+      message: warning.message,
+      ...(warning.nodeId
+        ? { nodeId: warning.nodeId }
+        : warning.code.startsWith('TRIGGER_')
+          ? { nodeId: canvas.nodes.find((node) => node.kind === 'start')?.id }
+          : {}),
+    }))
 
   return (
     <div className='flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-background'>
@@ -625,8 +602,7 @@ export function WorkflowEditorWorkspace({
         <WorkflowToolbar
           autoSaveStatus={autoSaveStatus}
           hasUnpublishedChanges={workflow.hasUnpublishedChanges}
-          initialTestInput={prefillTestInput}
-          initialTestRunId={prefillTestRunId}
+          initialTestRunId={testRunId}
           publishedSnapshot={workflow.publishedSnapshot}
           isExporting={exporting}
           isPublishing={publishing}
@@ -647,7 +623,11 @@ export function WorkflowEditorWorkspace({
             })
           }
           onTestRun={handleTestRun}
-          onValidate={() => void runValidation(true)}
+          onValidate={() =>
+            importWarnings.length
+              ? setValidationOpen(true)
+              : void runValidation(true)
+          }
           publishedVersion={workflow.publishedVersion}
           publishedVersionLabel={workflow.publishedVersionLabel}
           publishedInputSchema={workflow.publishedInputSchema}
@@ -656,9 +636,10 @@ export function WorkflowEditorWorkspace({
             const errors = activeValidation.issues.filter(
               (issue) => issue.severity === 'error'
             ).length
-            const warnings = activeValidation.issues.filter(
-              (issue) => issue.severity === 'warning'
-            ).length + importedIssues.length
+            const warnings =
+              activeValidation.issues.filter(
+                (issue) => issue.severity === 'warning'
+              ).length + importedIssues.length
             return errors > 0 || warnings > 0 ? { errors, warnings } : null
           })()}
           workflowId={workflow.id}
@@ -672,7 +653,7 @@ export function WorkflowEditorWorkspace({
               <ResizablePanel minSize='45%'>
                 <div className='relative h-full w-full'>
                   <div className='absolute inset-0'>
-                    <WorkflowCanvas />
+                    <WorkflowCanvas nodeId={nodeId} />
                   </div>
                 </div>
               </ResizablePanel>
@@ -703,7 +684,7 @@ export function WorkflowEditorWorkspace({
             <>
               <div className='relative min-w-0 flex-1'>
                 <div className='absolute inset-0'>
-                  <WorkflowCanvas />
+                  <WorkflowCanvas nodeId={nodeId} />
                 </div>
               </div>
               <Sheet onOpenChange={setMobilePanelOpen} open={mobilePanelOpen}>

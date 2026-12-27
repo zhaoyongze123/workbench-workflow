@@ -67,6 +67,7 @@ export interface WorkflowImportWarning {
     | 'TRIGGER_DISABLED_BY_DEFAULT'
     | 'TRIGGER_SECRET_REQUIRED'
     | 'MISSING_AGENT_REFERENCE'
+    | 'UNVERIFIED_AGENT_REFERENCE'
     | 'DRAFT_VALIDATION_ISSUE';
   message: string;
   nodeId?: string;

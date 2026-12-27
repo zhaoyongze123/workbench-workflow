@@ -55,8 +55,6 @@ export interface WorkflowDraftResponse {
   publishedSnapshot?: {
     canvas: EditorCanvasDocument
     business: WorkbenchBusinessConfig
-    workflowDef: ConductorWorkflowDef
-    taskDef: ConductorTaskDef
   } | null
   enabled: boolean
   concurrencyPolicy: 'allow' | 'reject'
@@ -251,6 +249,7 @@ export interface AgentReferenceView {
   nodeLabel: string
   source: 'draft' | 'published'
   version: number | null
+  versionLabel: string | null
   workflowEnabled: boolean
 }
 
@@ -391,7 +390,10 @@ export function listWorkflowRuns(workflowId: string): Promise<RunView[]> {
   return request<RunView[]>(`/api/workflows/${workflowId}/runs`)
 }
 
-export type WorkflowRunInputHistoryItem = Pick<RunView, 'runId' | 'kind' | 'input' | 'createdAt'>
+export type WorkflowRunInputHistoryItem = Pick<
+  RunView,
+  'runId' | 'kind' | 'input' | 'businessIdentifier' | 'createdAt'
+>
 
 export function listWorkflowRunInputHistory(
   workflowId: string

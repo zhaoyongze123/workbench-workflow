@@ -58,7 +58,10 @@ import {
   type WorkflowValidationResult,
 } from './workflow-validation.js';
 import { assertTriggerCompatible } from './trigger-compatibility.js';
-import { refreshStatuses, terminalStatuses } from '../executions/execution-status.js';
+import {
+  refreshStatuses,
+  terminalStatuses,
+} from '../executions/execution-status.js';
 
 const workflowIdSchema = z.string().uuid();
 
@@ -127,7 +130,10 @@ export interface WorkflowDraftView {
   hasUnpublishedChanges: boolean;
   publishedInputSchema: SchemaField[] | null;
   publishedDefinition: ConductorWorkflowDef | null;
-  publishedSnapshot: PublishedWorkflowSnapshot | null;
+  publishedSnapshot: Pick<
+    PublishedWorkflowSnapshot,
+    'canvas' | 'business'
+  > | null;
   enabled: boolean;
   concurrencyPolicy: WorkflowConcurrencyPolicy;
   updatedAt: Date;
@@ -152,7 +158,7 @@ export interface PublishResult {
   taskDef: ConductorTaskDef;
   publishedInputSchema: SchemaField[] | null;
   hasUnpublishedChanges: boolean;
-  publishedSnapshot: PublishedWorkflowSnapshot;
+  publishedSnapshot: NonNullable<WorkflowDraftView['publishedSnapshot']>;
 }
 
 export interface WorkflowVersionView {
@@ -255,7 +261,8 @@ export class WorkflowsService {
           .orderBy(desc(workflows.updatedAt))
       : await baseQuery.orderBy(desc(workflows.updatedAt));
     const latestRunIds = rows.flatMap((row) =>
-      row.lastProductionRunId && !terminalStatuses.includes(row.lastProductionRunStatus ?? '')
+      row.lastProductionRunId &&
+      !terminalStatuses.includes(row.lastProductionRunStatus ?? '')
         ? [row.lastProductionRunId]
         : [],
     );
@@ -266,7 +273,9 @@ export class WorkflowsService {
         and(
           inArray(workflowRuns.id, latestRunIds),
           eq(workflowRuns.kind, 'production'),
-          currentUser ? eq(workflows.ownerUserId, currentUser.userId) : undefined,
+          currentUser
+            ? eq(workflows.ownerUserId, currentUser.userId)
+            : undefined,
         ),
       );
     }
@@ -274,7 +283,10 @@ export class WorkflowsService {
       ? new Map(
           (
             await this.db
-              .select({ id: workflowRuns.id, status: workflowRuns.engineStatus })
+              .select({
+                id: workflowRuns.id,
+                status: workflowRuns.engineStatus,
+              })
               .from(workflowRuns)
               .where(inArray(workflowRuns.id, latestRunIds))
           ).map((run) => [run.id, run.status]),
@@ -339,10 +351,19 @@ export class WorkflowsService {
     return this.toView(row);
   }
 
-  async listTestInputHistory(workflowId: string, currentUser?: WorkbenchUserIdentity) {
+  async listTestInputHistory(
+    workflowId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ) {
     const row = await this.requireRow(workflowId, currentUser);
     return this.db
-      .select({ runId: workflowRuns.id, kind: workflowRuns.kind, input: workflowRuns.input, createdAt: workflowRuns.createdAt })
+      .select({
+        runId: workflowRuns.id,
+        kind: workflowRuns.kind,
+        input: workflowRuns.input,
+        businessIdentifier: workflowRuns.businessIdentifier,
+        createdAt: workflowRuns.createdAt,
+      })
       .from(workflowRuns)
       .where(eq(workflowRuns.workflowId, row.id))
       .orderBy(desc(workflowRuns.createdAt))
@@ -426,38 +447,30 @@ export class WorkflowsService {
     const referencedAgents = collectReferencedAgentCodes(
       definition.workflow.business,
     );
-    if (referencedAgents.length > 0 && this.workbench) {
-      try {
-        const availableAgents = await this.workbench.listAgents();
-        const availableIds = new Set(availableAgents.map((agent) => agent.id));
-        const seenMissing = new Set<string>();
-        for (const ref of referencedAgents) {
-          const dedupKey = `${ref.nodeId}:${ref.agentCode}`;
-          if (!availableIds.has(ref.agentCode) && !seenMissing.has(dedupKey)) {
-            seenMissing.add(dedupKey);
-            warnings.push({
-              code: 'MISSING_AGENT_REFERENCE',
-              nodeId: ref.nodeId,
-              message: `节点引用的智能体「${ref.agentCode}」在当前环境中不存在，请重新选择`,
-            });
-          }
+    if (referencedAgents.length > 0) {
+      let availableIds: Set<string> | undefined;
+      let unavailable = '当前环境未开放智能体目录查询';
+      if (this.workbench) {
+        try {
+          const agents = await this.workbench.listAgents();
+          availableIds = new Set(agents.map((agent) => agent.id));
+        } catch (error) {
+          if (!(error instanceof UnsupportedCapabilityError))
+            unavailable = '当前无法查询智能体目录';
         }
-      } catch (error) {
-        const detail = error instanceof UnsupportedCapabilityError
-          ? '当前环境未开放智能体目录查询'
-          : '当前无法查询智能体目录';
+      }
+      for (const { nodeId, agentCode } of referencedAgents) {
+        if (availableIds?.has(agentCode)) continue;
         warnings.push({
-          code: 'DRAFT_VALIDATION_ISSUE',
-          ...(referencedAgents[0] ? { nodeId: referencedAgents[0].nodeId } : {}),
-          message: `${detail}，导入的智能体引用未核验，请在对应节点确认`,
+          code: availableIds
+            ? 'MISSING_AGENT_REFERENCE'
+            : 'UNVERIFIED_AGENT_REFERENCE',
+          nodeId,
+          message: availableIds
+            ? `智能体「${agentCode}」不在当前可用目录中，请重新选择`
+            : `${unavailable}，智能体「${agentCode}」未核验，请在对应节点确认`,
         });
       }
-    } else if (referencedAgents.length > 0) {
-      warnings.push({
-        code: 'DRAFT_VALIDATION_ISSUE',
-        ...(referencedAgents[0] ? { nodeId: referencedAgents[0].nodeId } : {}),
-        message: '当前环境未开放智能体目录查询，导入的智能体引用未核验，请在对应节点确认',
-      });
     }
 
     const created = await this.create(
@@ -788,7 +801,10 @@ export class WorkflowsService {
         ...compiled,
         publishedInputSchema: getPublishedInputSchema(publishedSnapshot),
         hasUnpublishedChanges: false,
-        publishedSnapshot,
+        publishedSnapshot: {
+          canvas: publishedSnapshot.canvas,
+          business: publishedSnapshot.business,
+        },
       };
     });
   }
@@ -853,7 +869,7 @@ export class WorkflowsService {
     workflowDef: ConductorWorkflowDef;
     publishedInputSchema: SchemaField[] | null;
     hasUnpublishedChanges: boolean;
-    publishedSnapshot: PublishedWorkflowSnapshot;
+    publishedSnapshot: NonNullable<WorkflowDraftView['publishedSnapshot']>;
   }> {
     const row = await this.requireRow(workflowId, currentUser);
     const versionResult = z.coerce
@@ -959,7 +975,10 @@ export class WorkflowsService {
           publishedSnapshot: target.snapshot,
           publishedVersion: version,
         }),
-        publishedSnapshot: target.snapshot,
+        publishedSnapshot: {
+          canvas: target.snapshot.canvas,
+          business: target.snapshot.business,
+        },
       };
     });
   }
@@ -1140,7 +1159,12 @@ export class WorkflowsService {
       hasUnpublishedChanges: hasUnpublishedChanges(row),
       publishedInputSchema: getPublishedInputSchema(row.publishedSnapshot),
       publishedDefinition: row.publishedDefinition,
-      publishedSnapshot: row.publishedSnapshot,
+      publishedSnapshot: row.publishedSnapshot
+        ? {
+            canvas: row.publishedSnapshot.canvas,
+            business: row.publishedSnapshot.business,
+          }
+        : null,
       enabled: row.enabled,
       concurrencyPolicy: row.concurrencyPolicy,
       updatedAt: row.updatedAt,

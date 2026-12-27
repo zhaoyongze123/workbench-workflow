@@ -67,6 +67,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { StartTriggerSection } from '@/features/triggers/start-trigger-section'
 import type { RunView } from './api/workflows-api'
+import { AgentReferenceList } from './components/agent-reference-list'
 import { AgentSelector } from './components/agent-selector'
 import { NodeDataFlowBar } from './components/node-data-flow-bar'
 import { NodePinPanel } from './components/node-pin-panel'
@@ -304,6 +305,9 @@ function AgentPrimaryEditor({
         <AgentSelector
           onChange={(agentCode) => updateAgentConfig(nodeId, { agentCode })}
           value={config.agentCode}
+        />
+        <AgentReferenceList
+          agentCodes={[config.agentCode]}
           workflowId={workflowId}
           nodeId={nodeId}
         />

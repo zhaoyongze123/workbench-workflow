@@ -1,19 +1,19 @@
+import { z } from 'zod'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { AuthenticatedLayout } from '@/components/layout/authenticated-layout'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
+import { AuthenticatedLayout } from '@/components/layout/authenticated-layout'
 import {
   useWorkflowDetailQuery,
   useWorkflowsQuery,
 } from '@/features/operations/queries'
 import { WorkflowEditorProvider } from '@/features/workflows/store/workflow-editor-store'
 import { WorkflowEditorWorkspace } from '@/features/workflows/workflow-editor-workspace'
-import { z } from 'zod'
 
 export const Route = createFileRoute('/workflows/$workflowId')({
   validateSearch: z.object({
     nodeId: z.string().optional(),
-    testRunId: z.string().optional(),
+    testRunId: z.string().uuid().optional().catch(undefined),
   }),
   component: WorkflowEditorRoute,
 })
