@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
@@ -10,11 +11,7 @@ import {
 } from '@nestjs/common';
 import { and, desc, eq, lt } from 'drizzle-orm';
 import { z } from 'zod';
-import {
-  jsonValueSchema,
-  validateStartInput,
-  type JsonValue,
-} from '@workbench-workflow/contracts';
+import { jsonValueSchema, type JsonValue } from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
   triggerRecords,
@@ -29,37 +26,14 @@ import { ExecutionsService } from '../executions/executions.service.js';
 import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.port.js';
 import { WorkflowsService } from '../workflows/workflows.service.js';
 
+import {
+  assertTriggerCompatible,
+  manualConfigSchema,
+  webhookConfigSchema,
+  scheduleConfigSchema,
+} from '../workflows/trigger-compatibility.js';
+
 const triggerIdSchema = z.string().uuid();
-
-const inputMappingSchema = z.record(
-  z.string().min(1),
-  z.discriminatedUnion('source', [
-    z.object({ source: z.literal('payload'), path: z.string().min(1) }).strict(),
-    z.object({ source: z.literal('literal'), value: jsonValueSchema }).strict(),
-  ]),
-);
-
-const manualConfigSchema = z
-  .object({
-    inputMapping: inputMappingSchema.optional(),
-  })
-  .strict();
-
-const webhookConfigSchema = z
-  .object({
-    inputMapping: inputMappingSchema.optional(),
-    secret: z.string().min(8).optional(),
-  })
-  .strict();
-
-const scheduleConfigSchema = z
-  .object({
-    cronExpression: z.string().min(1),
-    zoneId: z.string().min(1).default('UTC'),
-    inputMapping: inputMappingSchema.optional(),
-    staticInput: z.record(z.string(), jsonValueSchema).default({}),
-  })
-  .strict();
 
 type ManualConfig = z.infer<typeof manualConfigSchema>;
 type WebhookConfig = z.infer<typeof webhookConfigSchema>;
@@ -85,6 +59,7 @@ const updateTriggerSchema = z
 
 const fireTriggerSchema = z
   .object({
+    expectedVersion: z.number().int().positive().optional(),
     input: z.record(z.string(), jsonValueSchema).default({}),
   })
   .strict();
@@ -109,7 +84,7 @@ export interface TriggerRecordView {
   triggerName: string | null;
   runId: string | null;
   source: WorkflowRunSource;
-  status: 'accepted' | 'rejected';
+  status: typeof triggerRecords.$inferSelect.status;
   reason: string | null;
   input: Record<string, JsonValue> | null;
   createdAt: Date;
@@ -121,6 +96,7 @@ export interface TriggerRecordView {
  */
 @Injectable()
 export class TriggersService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(TriggersService.name);
   private timer?: NodeJS.Timeout;
   private ticking = false;
 
@@ -196,22 +172,30 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
         ),
       });
     }
-    const config = this.validateConfig(
-      parsed.data.type,
-      parsed.data.config,
-      workflow,
-    );
-    const [row] = await this.db
-      .insert(workflowTriggers)
-      .values({
-        workflowId: workflow.id,
-        name: parsed.data.name,
-        type: parsed.data.type,
-        config: config as unknown as Record<string, JsonValue>,
-        enabled: parsed.data.enabled,
-      })
-      .returning();
-    return { ...row, workflowName: workflow.name };
+    const config = this.validateConfig(parsed.data.type, parsed.data.config);
+    return this.db.transaction(async (tx) => {
+      const [locked] = await tx
+        .select()
+        .from(workflows)
+        .where(eq(workflows.id, workflow.id))
+        .for('update');
+      if (!locked) throw new NotFoundException('工作流不存在');
+      if (parsed.data.enabled)
+        assertTriggerCompatible(
+          parsed.data.type,
+          config,
+          locked.publishedSnapshot,
+        );
+      const [row] = await tx
+        .insert(workflowTriggers)
+        .values({
+          workflowId: locked.id,
+          ...parsed.data,
+          config,
+        })
+        .returning();
+      return { ...row, workflowName: locked.name };
+    });
   }
 
   async update(
@@ -230,29 +214,39 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
         ),
       });
     }
-    const workflow = await this.workflows.requireRow(
-      existing.trigger.workflowId,
-      currentUser,
-    );
-    const config =
-      parsed.data.config !== undefined
-        ? this.validateConfig(existing.trigger.type, parsed.data.config, workflow)
-        : existing.trigger.config;
-    const [row] = await this.db
-      .update(workflowTriggers)
-      .set({
-        ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
-        ...(parsed.data.config !== undefined
-          ? { config: config as unknown as Record<string, JsonValue> }
-          : {}),
-        ...(parsed.data.enabled !== undefined
-          ? { enabled: parsed.data.enabled }
-          : {}),
-        updatedAt: new Date(),
-      })
-      .where(eq(workflowTriggers.id, existing.trigger.id))
-      .returning();
-    return { ...row, workflowName: workflow.name };
+    return this.db.transaction(async (tx) => {
+      const [workflow] = await tx
+        .select()
+        .from(workflows)
+        .where(eq(workflows.id, existing.trigger.workflowId))
+        .for('update');
+      const [trigger] = await tx
+        .select()
+        .from(workflowTriggers)
+        .where(eq(workflowTriggers.id, existing.trigger.id))
+        .for('update');
+      if (!workflow || !trigger) throw new NotFoundException('触发器不存在');
+      const enabled = parsed.data.enabled ?? trigger.enabled;
+      const config =
+        parsed.data.config || enabled
+          ? this.validateConfig(
+              trigger.type,
+              parsed.data.config ?? trigger.config,
+            )
+          : trigger.config;
+      if (enabled)
+        assertTriggerCompatible(
+          trigger.type,
+          config,
+          workflow.publishedSnapshot,
+        );
+      const [row] = await tx
+        .update(workflowTriggers)
+        .set({ ...parsed.data, config, enabled, updatedAt: new Date() })
+        .where(eq(workflowTriggers.id, trigger.id))
+        .returning();
+      return { ...row, workflowName: workflow.name };
+    });
   }
 
   async setEnabled(
@@ -260,13 +254,7 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     enabled: boolean,
     currentUser?: WorkbenchUserIdentity,
   ): Promise<TriggerView> {
-    const existing = await this.requireTrigger(triggerId, currentUser);
-    const [row] = await this.db
-      .update(workflowTriggers)
-      .set({ enabled, updatedAt: new Date() })
-      .where(eq(workflowTriggers.id, existing.trigger.id))
-      .returning();
-    return { ...row, workflowName: existing.workflowName };
+    return this.update(triggerId, { enabled }, currentUser);
   }
 
   async remove(
@@ -285,7 +273,7 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     body: unknown,
     currentUser?: WorkbenchUserIdentity,
   ) {
-    await this.requireTrigger(triggerId, currentUser);
+    const existing = await this.requireTrigger(triggerId, currentUser);
     const parsed = fireTriggerSchema.safeParse(body ?? {});
     if (!parsed.success) {
       throw new BadRequestException({
@@ -293,7 +281,13 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
         message: '触发输入必须是 JSON 对象',
       });
     }
-    return this.fireTrigger(triggerId, parsed.data.input, 'trigger');
+    return this.fireTrigger(
+      existing.trigger,
+      parsed.data.input,
+      'trigger',
+      undefined,
+      parsed.data.expectedVersion,
+    );
   }
 
   /** Webhook 触发入口：校验密钥后以原始 payload 作为输入映射来源 */
@@ -327,7 +321,7 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
       });
     }
     return this.fireTrigger(
-      triggerId,
+      existing.trigger,
       payload as Record<string, JsonValue>,
       'webhook',
     );
@@ -379,60 +373,38 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async fireTrigger(
-    triggerId: string,
+    trigger: typeof workflowTriggers.$inferSelect,
     payload: Record<string, JsonValue>,
     source: WorkflowRunSource,
+    slotMinute?: number,
+    expectedVersion?: number,
   ) {
-    const existing = await this.requireTrigger(triggerId);
-    const workflow = await this.workflows.requireRow(
-      existing.trigger.workflowId,
-    );
-    if (!existing.trigger.enabled) {
-      await this.recordRejected(
-        workflow.id,
-        existing.trigger.id,
-        source,
-        'TRIGGER_DISABLED: 触发器已停用',
-        payload,
-      );
-      throw new BadRequestException({
-        code: 'TRIGGER_DISABLED',
-        message: '触发器已停用，请先启用',
-      });
-    }
-    let input: Record<string, JsonValue>;
+    let input = payload;
+    let mappingError: string | undefined;
     try {
-      input = this.applyInputMapping(
-        existing.trigger.type,
-        existing.trigger.config,
-        payload,
-      );
+      input = this.applyInputMapping(trigger.type, trigger.config, payload);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      await this.recordRejected(
-        workflow.id,
-        existing.trigger.id,
-        source,
-        `TRIGGER_INPUT_MAPPING_FAILED: ${message}`,
-        payload,
-      );
-      throw new BadRequestException({
-        code: 'TRIGGER_INPUT_MAPPING_FAILED',
-        message,
-      });
+      mappingError = error instanceof Error ? error.message : '输入映射失败';
     }
     return this.executions.startRun(
-      workflow.id,
-      { input },
-      { source, triggerId: existing.trigger.id },
+      trigger.workflowId,
+      { input, expectedVersion },
+      {
+        source,
+        triggerId: trigger.id,
+        triggerUpdatedAt: trigger.updatedAt,
+        slotMinute,
+        mappingError,
+      },
     );
   }
 
-  /** 定时调度循环：通过 PostgreSQL 唯一槽位去重，防止多实例或重启重复触发 */
   private async tickSchedules(): Promise<void> {
     if (this.ticking) return;
     this.ticking = true;
     try {
+      const now = new Date();
+      const minute = Math.floor(now.getTime() / 60000);
       const rows = await this.db
         .select()
         .from(workflowTriggers)
@@ -442,50 +414,43 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
             eq(workflowTriggers.enabled, true),
           ),
         );
-      const now = new Date();
-      const currentMinute = Math.floor(now.getTime() / 60000);
-      const dueTriggerIds: string[] = [];
-
-      for (const row of rows) {
-        let config: ScheduleConfig;
-        try {
-          config = scheduleConfigSchema.parse(row.config);
-        } catch {
-          continue;
+      const due = rows.filter((row) => {
+        const parsed = scheduleConfigSchema.safeParse(row.config);
+        if (!parsed.success) {
+          this.logger.warn(`定时触发器配置无效 ${row.id}`);
+          return false;
         }
-        if (
-          !cronMatches(config.cronExpression, now, config.zoneId ?? 'UTC')
-        ) {
-          continue;
-        }
-        const inserted = await this.db
-          .insert(triggerScheduleSlots)
-          .values({
-            triggerId: row.id,
-            slotMinute: currentMinute,
-          })
-          .onConflictDoNothing()
-          .returning({ triggerId: triggerScheduleSlots.triggerId });
-        if (inserted.length > 0) {
-          dueTriggerIds.push(row.id);
-        }
-      }
-
-      // 分批并发触发，避免某一个慢工作流阻塞后续全部定时任务
-      const batchSize = 5;
-      for (let i = 0; i < dueTriggerIds.length; i += batchSize) {
-        const batch = dueTriggerIds.slice(i, i + batchSize);
-        await Promise.allSettled(
-          batch.map((triggerId) => this.fireTrigger(triggerId, {}, 'schedule')),
+        return cronMatches(parsed.data.cronExpression, now, parsed.data.zoneId);
+      });
+      for (let i = 0; i < due.length; i += 5) {
+        await Promise.all(
+          due.slice(i, i + 5).map(async (trigger) => {
+            try {
+              await this.fireTrigger(trigger, {}, 'schedule', minute);
+            } catch (error) {
+              const response =
+                error instanceof BadRequestException
+                  ? error.getResponse()
+                  : null;
+              if (
+                response &&
+                typeof response === 'object' &&
+                'code' in response &&
+                response.code === 'SCHEDULE_ALREADY_CLAIMED'
+              )
+                return;
+              this.logger.warn(
+                `定时触发未完成，触发器 ${trigger.id}，计划分钟 ${minute}`,
+              );
+            }
+          }),
         );
       }
-
-      // 清理 24 小时以前的过期槽位记录
       await this.db
         .delete(triggerScheduleSlots)
-        .where(lt(triggerScheduleSlots.slotMinute, currentMinute - 1440));
+        .where(lt(triggerScheduleSlots.slotMinute, minute - 1440));
     } catch {
-      // 数据库暂不可用时等待下一轮调度
+      this.logger.error('定时触发扫描失败，请检查数据库与触发器配置');
     } finally {
       this.ticking = false;
     }
@@ -512,7 +477,6 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
   private validateConfig(
     type: TriggerType,
     rawConfig: Record<string, JsonValue>,
-    workflow: Awaited<ReturnType<WorkflowsService['requireRow']>>,
   ): TriggerConfig {
     let config: TriggerConfig;
     try {
@@ -537,80 +501,14 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
           if (entry.source === 'payload') {
             throw new BadRequestException({
               code: 'INVALID_TRIGGER_CONFIG',
-              message: '定时触发没有运行时 payload，inputMapping 只能使用 literal',
+              message:
+                '定时触发没有运行时 payload，inputMapping 只能使用 literal',
             });
           }
         }
       }
     }
-    this.checkWorkflowInputCompatibility(type, config, workflow);
     return config;
-  }
-
-  /** 触发器映射目标字段必须存在于开始节点输入定义，定时触发还需产出完整合法输入 */
-  private checkWorkflowInputCompatibility(
-    type: TriggerType,
-    config: TriggerConfig,
-    workflow: Awaited<ReturnType<WorkflowsService['requireRow']>>,
-  ): void {
-    const snapshot = workflow.publishedSnapshot;
-    if (!snapshot) return;
-    const startNode = snapshot.canvas.nodes.find((node) => node.kind === 'start');
-    const startConfig = startNode
-      ? snapshot.business.nodes[startNode.id]
-      : undefined;
-    if (!startConfig || startConfig.kind !== 'start') return;
-    const schemaNames = new Set(startConfig.inputSchema.map((field) => field.name));
-    const mapping = 'inputMapping' in config ? config.inputMapping : undefined;
-    const keys = new Set([
-      ...Object.keys(mapping ?? {}),
-      ...(type === 'schedule' && 'staticInput' in config
-        ? Object.keys(config.staticInput ?? {})
-        : []),
-    ]);
-    const unknownKeys = [...keys].filter((key) => !schemaNames.has(key));
-    if (unknownKeys.length > 0) {
-      throw new BadRequestException({
-        code: 'TRIGGER_INPUT_INCOMPATIBLE',
-        message: `触发器输入映射包含开始节点未声明字段: ${unknownKeys.join(', ')}`,
-      });
-    }
-    if (type === 'schedule' && 'staticInput' in config) {
-      const sample: Record<string, JsonValue> = { ...(config.staticInput ?? {}) };
-      if (mapping) {
-        for (const [key, entry] of Object.entries(mapping)) {
-          if (entry.source === 'literal') sample[key] = entry.value;
-        }
-      }
-      const validation = validateStartInput(sample, startConfig.inputSchema);
-      if (!validation.ok) {
-        throw new BadRequestException({
-          code: 'TRIGGER_INPUT_INCOMPATIBLE',
-          message: `定时触发静态输入不满足开始节点输入约束：${validation.message}`,
-        });
-      }
-    }
-  }
-
-  private async recordRejected(
-    workflowId: string,
-    triggerId: string,
-    source: WorkflowRunSource,
-    reason: string,
-    input: Record<string, JsonValue> | null,
-  ): Promise<void> {
-    try {
-      await this.db.insert(triggerRecords).values({
-        workflowId,
-        triggerId,
-        source,
-        status: 'rejected',
-        reason: reason.slice(0, 1000),
-        input,
-      });
-    } catch {
-      // 触发记录失败不覆盖主要错误
-    }
   }
 
   private async requireTrigger(
@@ -679,7 +577,9 @@ function resolveInputMapping(
     }
     const value = readPath(payload, entry.path);
     if (value === undefined) {
-      throw new Error(`输入映射字段 ${targetKey} 引用的路径 ${entry.path} 不存在`);
+      throw new Error(
+        `输入映射字段 ${targetKey} 引用的路径 ${entry.path} 不存在`,
+      );
     }
     result[targetKey] = value;
   }
@@ -710,11 +610,7 @@ interface CronField {
   wildcard: boolean;
 }
 
-function parseCronField(
-  field: string,
-  min: number,
-  max: number,
-): CronField {
+function parseCronField(field: string, min: number, max: number): CronField {
   const values = new Set<number>();
   let wildcard = false;
   for (const part of field.split(',')) {
@@ -853,11 +749,7 @@ function getZoneFormatter(zoneId: string): Intl.DateTimeFormat {
   return formatter;
 }
 
-function cronMatches(
-  expression: string,
-  date: Date,
-  zoneId: string,
-): boolean {
+function cronMatches(expression: string, date: Date, zoneId: string): boolean {
   const parsed = getParsedCron(expression);
   if (!parsed) return false;
   const { minute, hour, day, month, weekday } = parsed;
@@ -872,9 +764,15 @@ function cronMatches(
   const hourValue = Number(parts.hour);
   const dayValue = Number(parts.day);
   const monthValue = Number(parts.month);
-  const weekdayValue = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(
-    parts.weekday ?? '',
-  );
+  const weekdayValue = [
+    'Sun',
+    'Mon',
+    'Tue',
+    'Wed',
+    'Thu',
+    'Fri',
+    'Sat',
+  ].indexOf(parts.weekday ?? '');
   if (
     !minute.values.has(minuteValue) ||
     !hour.values.has(hourValue) ||

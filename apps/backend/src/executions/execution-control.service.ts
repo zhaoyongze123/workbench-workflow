@@ -1,13 +1,18 @@
 import {
   BadGatewayException,
+  BadRequestException,
   Inject,
   Injectable,
   Logger,
   Optional,
 } from '@nestjs/common';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { DATABASE, type Database } from '../common/database/database.module.js';
-import { agentExecutions } from '../common/database/schema.js';
+import {
+  agentExecutions,
+  workflows,
+  workflowRuns,
+} from '../common/database/schema.js';
 import {
   ConductorAdapter,
   ConductorRequestError,
@@ -18,6 +23,10 @@ import {
   type WorkbenchPort,
   type WorkbenchUserIdentity,
 } from '../integrations/workbench/workbench.port.js';
+import {
+  hasOutstandingProductionRun,
+  refreshStatuses,
+} from './execution-status.js';
 import { ExecutionProjectionService } from './execution-projection.service.js';
 import type { RunEventView, RunView } from './execution-types.js';
 
@@ -118,6 +127,7 @@ export class ExecutionControlService {
       '重试失败任务',
       (workflowId) => this.conductor.retryWorkflow(workflowId),
       currentUser,
+      true,
     );
   }
 
@@ -184,10 +194,50 @@ export class ExecutionControlService {
     actionLabel: string,
     action: (conductorWorkflowId: string) => Promise<void>,
     currentUser?: WorkbenchUserIdentity,
+    retry = false,
   ): Promise<RunView> {
-    const row = await this.projection.requireRunRow(runId, currentUser);
+    const { run } = await this.projection.requireRunRow(runId, currentUser);
     try {
-      await action(row.run.conductorWorkflowId);
+      if (retry && run.kind === 'production') {
+        await refreshStatuses(
+          this.db,
+          this.conductor,
+          and(
+            eq(workflowRuns.workflowId, run.workflowId),
+            eq(workflowRuns.kind, 'production'),
+          ),
+        );
+        // 原生重试可以重新激活已失败的 Run，和新运行按同一工作流互斥。
+        const outcome = await this.db.transaction(async (tx) => {
+          const [workflow] = await tx
+            .select()
+            .from(workflows)
+            .where(eq(workflows.id, run.workflowId))
+            .for('update');
+          if (!workflow?.enabled) throw new BadRequestException('工作流已停用');
+          if (
+            workflow.concurrencyPolicy === 'reject' &&
+            (await hasOutstandingProductionRun(tx, run.workflowId, run.id))
+          ) {
+            throw new BadRequestException({
+              code: 'CONCURRENT_RUN_REJECTED',
+              message: '存在其他进行中或待核对的正式运行',
+            });
+          }
+          await this.invalidateStatus(tx, run.id);
+          try {
+            await action(run.conductorWorkflowId);
+            return { ok: true as const };
+          } catch (error) {
+            // 网络失败也需要提交失效标记，不能继续按重试前的失败终态查询。
+            return { ok: false as const, error };
+          }
+        });
+        if (!outcome.ok) throw outcome.error;
+      } else {
+        await this.invalidateStatus(this.db, run.id);
+        await action(run.conductorWorkflowId);
+      }
     } catch (error) {
       if (error instanceof ConductorRequestError) {
         throw new BadGatewayException({
@@ -197,6 +247,16 @@ export class ExecutionControlService {
       }
       throw error;
     }
-    return this.projection.buildRunView(row.run, row.workflowName);
+    return this.projection.getRun(run.id, currentUser);
+  }
+
+  private async invalidateStatus(db: Database, runId: string) {
+    await db
+      .update(workflowRuns)
+      .set({
+        engineStatus: null,
+        statusRevision: sql`${workflowRuns.statusRevision} + 1`,
+      })
+      .where(eq(workflowRuns.id, runId));
   }
 }

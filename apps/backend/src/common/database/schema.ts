@@ -146,15 +146,21 @@ export const triggerRecords = pgTable(
       onDelete: 'set null',
     }),
     runId: uuid('run_id'),
+    workflowVersion: integer('workflow_version'),
+    slotMinute: bigint('slot_minute', { mode: 'number' }),
+    dispatchStartedAt: timestamp('dispatch_started_at', { withTimezone: true }),
+    checkedAt: timestamp('checked_at', { withTimezone: true }).notNull().defaultNow(),
     source: varchar('source', { length: 24 }).$type<WorkflowRunSource>().notNull(),
     status: varchar('status', { length: 16 })
-      .$type<'accepted' | 'rejected'>()
+      .$type<'pending' | 'unknown' | 'accepted' | 'rejected'>()
       .notNull(),
     reason: varchar('reason', { length: 1000 }),
     input: jsonb('input').$type<Record<string, JsonValue>>(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
+    index('trigger_records_recovery_idx').on(table.status, table.checkedAt),
+    index('trigger_records_admission_idx').on(table.workflowId, table.status),
     index('trigger_records_created_at_idx').on(table.createdAt),
     index('trigger_records_workflow_created_idx').on(
       table.workflowId,
@@ -168,8 +174,8 @@ export const triggerRecords = pgTable(
 );
 
 /**
- * 运行元数据投影：只保存业务关联与 Conductor workflowId，
- * 运行状态与任务输入输出以 Conductor 为唯一事实源，实时查询不落库竞争状态。
+ * 正式记录关联不可变发布版本，测试记录保存实际编译范围。
+ * engineStatus 仅供索引与筛选，按引擎回执刷新，控制操作使旧查询失效。
  * kind/testNodeId 用于区分正式运行与草稿测试（测试使用独立 Conductor 定义，不影响发布版本）。
  */
 export const workflowRuns = pgTable(
@@ -184,6 +190,9 @@ export const workflowRuns = pgTable(
       .$type<WorkflowRunKind>()
       .notNull()
       .default('production'),
+    definitionSnapshot: jsonb('definition_snapshot').$type<Pick<PublishedWorkflowSnapshot, 'canvas' | 'business'>>(),
+    engineStatus: varchar('engine_status', { length: 32 }),
+    statusRevision: integer('status_revision').notNull().default(0),
     testNodeId: varchar('test_node_id', { length: 120 }),
     source: varchar('source', { length: 24 })
       .$type<WorkflowRunSource>()
@@ -197,6 +206,7 @@ export const workflowRuns = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
+    index('workflow_runs_engine_status_idx').on(table.engineStatus, table.createdAt, table.id),
     index('workflow_runs_created_at_idx').on(table.createdAt),
     index('workflow_runs_workflow_created_idx').on(
       table.workflowId,

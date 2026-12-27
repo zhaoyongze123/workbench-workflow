@@ -9,12 +9,22 @@ import {
 import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import type { JsonValue } from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
-import { workflowRuns, workflows } from '../common/database/schema.js';
+import {
+  workflowRuns,
+  workflows,
+  workflowVersions,
+} from '../common/database/schema.js';
 import {
   ConductorAdapter,
   ConductorRequestError,
 } from '../integrations/conductor/conductor.adapter.js';
 import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.port.js';
+import {
+  failedStatuses,
+  projectStatus,
+  readStatus,
+  refreshStatuses,
+} from './execution-status.js';
 import { WorkflowsService } from '../workflows/workflows.service.js';
 import {
   isRecord,
@@ -38,22 +48,15 @@ export class ExecutionProjectionService {
     private readonly workflows: WorkflowsService,
   ) {}
 
-  async getRunMeta(
-    runId: string,
-    currentUser?: WorkbenchUserIdentity,
-  ): Promise<{
-    run: typeof workflowRuns.$inferSelect;
-    workflowName: string | null;
-  }> {
-    const row = await this.requireRunRow(runId, currentUser);
-    return { run: row.run, workflowName: row.workflowName };
+  async getRunMeta(runId: string, currentUser?: WorkbenchUserIdentity) {
+    const { run, workflowName } = await this.requireRunRow(runId, currentUser);
+    return { run, workflowName, definition: await this.definitionFor(run) };
   }
 
-  async buildRunViewFromMeta(meta: {
-    run: typeof workflowRuns.$inferSelect;
-    workflowName: string | null;
-  }): Promise<RunView> {
-    return this.buildRunView(meta.run, meta.workflowName);
+  async buildRunViewFromMeta(
+    meta: Awaited<ReturnType<ExecutionProjectionService['getRunMeta']>>,
+  ): Promise<RunView> {
+    return this.buildRunView(meta.run, meta.workflowName, meta.definition);
   }
 
   async getRun(
@@ -70,14 +73,33 @@ export class ExecutionProjectionService {
   ): Promise<RunView[]> {
     const wf = await this.workflows.requireRow(workflowId, currentUser);
     const rows = await this.db
-      .select()
+      .select({
+        run: workflowRuns,
+        snapshot: workflowVersions.snapshot,
+        versionLabel: workflowVersions.versionLabel,
+      })
       .from(workflowRuns)
+      .leftJoin(workflowVersions, versionJoin)
       .where(eq(workflowRuns.workflowId, wf.id))
-      .orderBy(desc(workflowRuns.createdAt))
+      .orderBy(desc(workflowRuns.createdAt), desc(workflowRuns.id))
       .limit(50);
-
     return mapWithConcurrency(rows, 10, (row) =>
-      this.buildRunView(row, wf.name),
+      this.buildRunView(row.run, wf.name, definitionFromRow(row), true),
+    );
+  }
+
+  async refreshProductionStatuses(
+    from: Date,
+    currentUser?: WorkbenchUserIdentity,
+  ) {
+    await refreshStatuses(
+      this.db,
+      this.conductor,
+      and(
+        currentUser ? eq(workflows.ownerUserId, currentUser.userId) : undefined,
+        gte(workflowRuns.createdAt, from),
+        eq(workflowRuns.kind, 'production'),
+      ),
     );
   }
 
@@ -108,48 +130,54 @@ export class ExecutionProjectionService {
     if (query.to) {
       conditions.push(lte(workflowRuns.createdAt, query.to));
     }
-    const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
-
-    if (!query.status) {
-      const [countRow] = await this.db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(workflowRuns)
-        .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
-        .where(whereClause);
-      const total = countRow?.count ?? 0;
-
-      const rows = await this.db
-        .select({ run: workflowRuns, workflowName: workflows.name })
-        .from(workflowRuns)
-        .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
-        .where(whereClause)
-        .orderBy(desc(workflowRuns.createdAt))
-        .limit(limit)
-        .offset(offset);
-
-      const items = await mapWithConcurrency(rows, 10, (row) =>
-        this.buildRunView(row.run, row.workflowName),
+    const keyword = query.keyword?.trim();
+    if (keyword) {
+      conditions.push(
+        sql`strpos(lower(concat_ws(' ', ${workflows.name}, ${workflowRuns.workflowId}, ${workflowRuns.id})), lower(${keyword})) > 0`,
       );
-      return { items, total, limit, offset };
     }
-
-    const candidates = await this.db
-      .select({ run: workflowRuns, workflowName: workflows.name })
-      .from(workflowRuns)
-      .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
-      .where(whereClause)
-      .orderBy(desc(workflowRuns.createdAt))
-      .limit(200);
-    const views = await mapWithConcurrency(candidates, 12, (row) =>
-      this.buildRunView(row.run, row.workflowName),
+    if (query.status) {
+      await refreshStatuses(this.db, this.conductor, and(...conditions));
+      conditions.push(
+        query.status === 'UNSUCCESSFUL'
+          ? inArray(workflowRuns.engineStatus, failedStatuses)
+          : eq(workflowRuns.engineStatus, query.status),
+      );
+    }
+    const where = and(...conditions);
+    const { total, rows } = await this.db.transaction(
+      async (tx) => {
+        const [count] = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(workflowRuns)
+          .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
+          .where(where);
+        const rows = await tx
+          .select({
+            run: workflowRuns,
+            workflowName: workflows.name,
+            versionLabel: workflowVersions.versionLabel,
+          })
+          .from(workflowRuns)
+          .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
+          .leftJoin(workflowVersions, versionJoin)
+          .where(where)
+          .orderBy(desc(workflowRuns.createdAt), desc(workflowRuns.id))
+          .limit(limit)
+          .offset(offset);
+        return { total: count.count, rows };
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
     );
-    const matched = views.filter((item) => item.status === query.status);
-    return {
-      items: matched.slice(offset, offset + limit),
-      total: matched.length,
-      limit,
-      offset,
-    };
+    const items = await mapWithConcurrency(rows, 10, (row) =>
+      this.buildRunView(
+        row.run,
+        row.workflowName,
+        { versionLabel: row.versionLabel },
+        true,
+      ),
+    );
+    return { items, total, limit, offset };
   }
 
   /** 供 Dashboard / 人工任务中心复用的最近运行投影（限制上限且有界并发避免雪崩） */
@@ -162,14 +190,15 @@ export class ExecutionProjectionService {
       .select({ run: workflowRuns, workflowName: workflows.name })
       .from(workflowRuns)
       .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id));
-    const rows = await (currentUser
-      ? baseQuery.where(eq(workflows.ownerUserId, currentUser.userId))
-      : baseQuery
+    const rows = await (
+      currentUser
+        ? baseQuery.where(eq(workflows.ownerUserId, currentUser.userId))
+        : baseQuery
     )
       .orderBy(desc(workflowRuns.createdAt))
       .limit(safeLimit);
     return mapWithConcurrency(rows, 12, (row) =>
-      this.buildRunView(row.run, row.workflowName),
+      this.buildRunView(row.run, row.workflowName, {}, true),
     );
   }
 
@@ -211,9 +240,35 @@ export class ExecutionProjectionService {
     };
   }
 
+  private async definitionFor(run: typeof workflowRuns.$inferSelect) {
+    const [version] =
+      run.kind === 'production'
+        ? await this.db
+            .select({
+              snapshot: workflowVersions.snapshot,
+              versionLabel: workflowVersions.versionLabel,
+            })
+            .from(workflowVersions)
+            .where(
+              and(
+                eq(workflowVersions.workflowId, run.workflowId),
+                eq(workflowVersions.version, run.workflowVersion),
+              ),
+            )
+            .limit(1)
+        : [];
+    return definitionFromRow({
+      run,
+      snapshot: version?.snapshot ?? null,
+      versionLabel: version?.versionLabel ?? null,
+    });
+  }
+
   async buildRunView(
     run: typeof workflowRuns.$inferSelect,
     workflowName: string | null = null,
+    definition?: Pick<RunView, 'versionLabel' | 'definitionSnapshot'>,
+    tolerateUnavailable = false,
   ): Promise<RunView> {
     let execution: Record<string, unknown>;
     try {
@@ -221,20 +276,26 @@ export class ExecutionProjectionService {
         run.conductorWorkflowId,
       );
     } catch (error) {
-      if (error instanceof ConductorRequestError) {
-        throw new BadGatewayException({
-          code: 'CONDUCTOR_QUERY_FAILED',
-          message: `查询 Conductor 执行状态失败: ${error.message}`,
-        });
+      if (!tolerateUnavailable) {
+        if (error instanceof ConductorRequestError)
+          throw new BadGatewayException({
+            code: 'CONDUCTOR_QUERY_FAILED',
+            message: `查询 Conductor 执行状态失败: ${error.message}`,
+          });
+        throw error;
       }
-      throw error;
+      // 列表保留记录，任务和详情不可用时不伪造完成或失败。
+      execution = { status: run.engineStatus ?? 'UNKNOWN' };
     }
-
+    const status = readStatus(execution);
+    await projectStatus(this.db, run, status);
+    run.engineStatus = status;
     const rawTasks = Array.isArray(execution.tasks)
       ? (execution.tasks as Array<Record<string, unknown>>)
       : [];
 
     return {
+      ...(definition ?? (await this.definitionFor(run))),
       runId: run.id,
       workflowId: run.workflowId,
       workflowName,
@@ -244,7 +305,7 @@ export class ExecutionProjectionService {
       source: run.source,
       triggerId: run.triggerId,
       conductorWorkflowId: run.conductorWorkflowId,
-      status: typeof execution.status === 'string' ? execution.status : 'UNKNOWN',
+      status,
       input: run.input,
       output: isRecord(execution.output)
         ? (execution.output as Record<string, JsonValue>)
@@ -260,4 +321,28 @@ export class ExecutionProjectionService {
       tasks: rawTasks.map(mapTask),
     };
   }
+}
+
+export const versionJoin = and(
+  eq(workflowRuns.kind, 'production'),
+  eq(workflowRuns.workflowId, workflowVersions.workflowId),
+  eq(workflowRuns.workflowVersion, workflowVersions.version),
+);
+
+export function definitionFromRow({
+  run,
+  snapshot,
+  versionLabel,
+}: {
+  run: typeof workflowRuns.$inferSelect;
+  snapshot: typeof workflowVersions.$inferSelect.snapshot | null;
+  versionLabel: string | null;
+}) {
+  const definition = run.kind === 'test' ? run.definitionSnapshot : snapshot;
+  return {
+    versionLabel: run.kind === 'production' ? versionLabel : null,
+    definitionSnapshot: definition
+      ? { canvas: definition.canvas, business: definition.business }
+      : null,
+  };
 }

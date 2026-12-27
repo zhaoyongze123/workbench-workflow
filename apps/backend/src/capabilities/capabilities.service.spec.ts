@@ -3,7 +3,13 @@ import { CapabilitiesService } from './capabilities.service.js';
 
 function serviceFor(ownerUserId: string | null) {
   const row = {
-    capability: { key: 'orders-read', name: 'Orders', version: 1, enabled: true, manifest: { inputSchema: [], outputs: [] } },
+    capability: {
+      key: 'orders-read',
+      name: 'Orders',
+      version: 1,
+      enabled: true,
+      manifest: { inputSchema: [], outputs: [] },
+    },
     ownerUserId,
   };
   const query = {
@@ -16,7 +22,11 @@ function serviceFor(ownerUserId: string | null) {
   return new CapabilitiesService(db as never, {} as never, {} as never);
 }
 
-function actor(identityMode: 'application' | 'user_delegated', user: string | undefined, app = 'app-1') {
+function actor(
+  identityMode: 'application' | 'user_delegated',
+  user: string | undefined,
+  app = 'app-1',
+) {
   return {
     getIdentityMode: () => identityMode,
     userId: () => user,
@@ -41,7 +51,10 @@ function snapshot(inputSchema: unknown[]) {
   };
 }
 
-function compatibilityService(previousInputSchema: unknown[], latestInputSchema: unknown[]) {
+function compatibilityService(
+  previousInputSchema: unknown[],
+  latestInputSchema: unknown[],
+) {
   const capability = {
     id: '00000000-0000-4000-8000-000000000001',
     workflowId: '00000000-0000-4000-8000-000000000002',
@@ -58,7 +71,11 @@ function compatibilityService(previousInputSchema: unknown[], latestInputSchema:
     from: vi.fn().mockReturnThis(),
     innerJoin: vi.fn().mockReturnThis(),
     where: vi.fn().mockReturnThis(),
-    limit: vi.fn().mockResolvedValue([{ capability, workflowName: 'Orders', ownerUserId: 'owner-1' }]),
+    limit: vi
+      .fn()
+      .mockResolvedValue([
+        { capability, workflowName: 'Orders', ownerUserId: 'owner-1' },
+      ]),
   };
   const db = { select: vi.fn().mockReturnValue(query) };
   const workflows = {
@@ -77,13 +94,25 @@ describe('open capability authorization', () => {
 
   it('requires an actor and limits delegated users to the workflow owner', async () => {
     const service = serviceFor('owner-1');
-    await expect(service.getOpenCapability('orders-read')).rejects.toMatchObject({
+    await expect(
+      service.getOpenCapability('orders-read'),
+    ).rejects.toMatchObject({
       response: { code: 'CAPABILITY_ACTOR_REQUIRED' },
     });
-    await expect(service.getOpenCapability('orders-read', actor('user_delegated', 'other-user'))).rejects.toMatchObject({
+    await expect(
+      service.getOpenCapability(
+        'orders-read',
+        actor('user_delegated', 'other-user'),
+      ),
+    ).rejects.toMatchObject({
       response: { code: 'CAPABILITY_OWNER_REQUIRED' },
     });
-    await expect(service.getOpenCapability('orders-read', actor('user_delegated', 'owner-1'))).resolves.toMatchObject({
+    await expect(
+      service.getOpenCapability(
+        'orders-read',
+        actor('user_delegated', 'owner-1'),
+      ),
+    ).resolves.toMatchObject({
       key: 'orders-read',
     });
   });
@@ -92,18 +121,30 @@ describe('open capability authorization', () => {
     const service = serviceFor('owner-1');
     const appActor = actor('application', undefined);
     vi.stubEnv('WORKFLOW_CAPABILITY_APP_GRANTS', '[]');
-    await expect(service.getOpenCapability('orders-read', appActor)).rejects.toMatchObject({
+    await expect(
+      service.getOpenCapability('orders-read', appActor),
+    ).rejects.toMatchObject({
       response: { code: 'CAPABILITY_APPLICATION_NOT_GRANTED' },
     });
     vi.stubEnv('WORKFLOW_CAPABILITY_APP_GRANTS', '{bad json');
-    await expect(service.getOpenCapability('orders-read', appActor)).rejects.toMatchObject({
+    await expect(
+      service.getOpenCapability('orders-read', appActor),
+    ).rejects.toMatchObject({
       response: { code: 'CAPABILITY_APPLICATION_NOT_GRANTED' },
     });
     vi.stubEnv(
       'WORKFLOW_CAPABILITY_APP_GRANTS',
-      JSON.stringify([{ capabilityKey: 'orders-read', ownerUserId: 'owner-1', appId: 'app-1' }]),
+      JSON.stringify([
+        {
+          capabilityKey: 'orders-read',
+          ownerUserId: 'owner-1',
+          appId: 'app-1',
+        },
+      ]),
     );
-    await expect(service.getOpenCapability('orders-read', appActor)).resolves.toMatchObject({ key: 'orders-read' });
+    await expect(
+      service.getOpenCapability('orders-read', appActor),
+    ).resolves.toMatchObject({ key: 'orders-read' });
   });
 });
 
@@ -123,8 +164,10 @@ describe('capability input compatibility', () => {
     const latestSchema = [
       { name: 'orders', type: 'array', required: true, itemType: 'string' },
     ];
-    const compatibility = await compatibilityService(previousSchema, latestSchema)
-      .getCapabilityCompatibility(capabilityId);
+    const compatibility = await compatibilityService(
+      previousSchema,
+      latestSchema,
+    ).getCapabilityCompatibility(capabilityId);
     expect(compatibility.compatible).toBe(false);
     expect(compatibility.differences).toContain(
       '输入字段 orders 数组元素类型变化: object → string',
@@ -136,7 +179,14 @@ describe('capability input compatibility', () => {
           name: 'orders',
           type: 'array',
           itemType: 'object',
-          fields: [{ name: 'region', type: 'string', required: true, defaultValue: 'CN' }],
+          fields: [
+            {
+              name: 'region',
+              type: 'string',
+              required: true,
+              defaultValue: 'CN',
+            },
+          ],
         },
       ],
       [
@@ -175,8 +225,10 @@ describe('capability input compatibility', () => {
         ],
       },
     ];
-    const compatibility = await compatibilityService(previousSchema, latestSchema)
-      .getCapabilityCompatibility(capabilityId);
+    const compatibility = await compatibilityService(
+      previousSchema,
+      latestSchema,
+    ).getCapabilityCompatibility(capabilityId);
     expect(compatibility.compatible).toBe(false);
     expect(compatibility.differences).toContain(
       '输入字段 order 由可省略变为必填且无默认值',

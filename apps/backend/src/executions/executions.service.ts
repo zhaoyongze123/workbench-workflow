@@ -3,24 +3,21 @@ import {
   BadRequestException,
   Inject,
   Injectable,
+  Logger,
 } from '@nestjs/common';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { ExecutionAdmission } from './execution-admission.js';
 import {
   CompileValidationError,
   UnsupportedCompileFeatureError,
   compileWorkflowDraft,
   conductorWorkflowDefSchema,
-  toConductorWorkflowName,
   validateStartInput,
   type JsonValue,
 } from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
-  triggerRecords,
   workflowRuns,
   workflows,
-  type TriggerType,
-  type WorkflowRunKind,
   type WorkflowRunSource,
 } from '../common/database/schema.js';
 import {
@@ -33,9 +30,7 @@ import { ExecutionControlService } from './execution-control.service.js';
 import { ExecutionHumanTasksService } from './execution-human-tasks.service.js';
 import { ExecutionProjectionService } from './execution-projection.service.js';
 import {
-  ACTIVE_RUN_STATUSES,
   buildNodeTestDraft,
-  mapWithConcurrency,
   startRunSchema,
   testRunSchema,
   toTestWorkflowName,
@@ -67,318 +62,74 @@ export class ExecutionsService {
     private readonly projection: ExecutionProjectionService,
     private readonly humanTasks: ExecutionHumanTasksService,
     private readonly control: ExecutionControlService,
-  ) {}
+  ) {
+    this.admission = new ExecutionAdmission(db, conductor);
+  }
 
-  /**
-   * 启动正式运行：固定已发布版本，校验启停状态与输入，
-   * 按工作流并发策略决定受理或拒绝，并将受理/拒绝结果写入触发记录。
-   */
+  private readonly admission: ExecutionAdmission;
+
   async startRun(
     workflowId: string,
     body: unknown,
     meta: StartRunMeta = {},
     currentUser?: WorkbenchUserIdentity,
-  ): Promise<{
-    runId: string;
-    workflowId: string;
-    workflowVersion: number;
-    conductorWorkflowId: string;
-    source: WorkflowRunSource;
-  }> {
-    const source = meta.source ?? 'manual';
-    const triggerId = meta.triggerId ?? null;
+  ) {
     const parsed = startRunSchema.safeParse(body ?? {});
-    if (!parsed.success) {
+    if (!parsed.success)
       throw new BadRequestException({
         code: 'INVALID_RUN_REQUEST',
-        message: '运行输入必须是 JSON 对象',
+        message: '运行输入或版本不合法',
       });
-    }
-
     const workflow = await this.workflows.requireRow(workflowId, currentUser);
-    const reject = async (
-      code: string,
-      message: string,
-      input?: Record<string, JsonValue>,
-    ): Promise<never> => {
-      await this.recordTrigger(
-        workflow.id,
-        triggerId,
-        source,
-        'rejected',
-        `${code}: ${message}`,
-        input ?? null,
-      );
-      throw new BadRequestException({ code, message });
-    };
-
-    if (workflow.publishedVersion === null || !workflow.publishedSnapshot) {
-      return reject(
-        'WORKFLOW_NOT_PUBLISHED',
-        '工作流尚未发布，正式运行固定使用已发布版本',
-        parsed.data.input,
-      );
-    }
-    if (!workflow.enabled) {
-      return reject(
-        'WORKFLOW_DISABLED',
-        '工作流已停用，请先启用后再运行',
-        parsed.data.input,
-      );
-    }
-    const snapshot = workflow.publishedSnapshot;
-    const startNode = snapshot.canvas.nodes.find((node) => node.kind === 'start');
-    if (!startNode) {
-      return reject('INVALID_PUBLISHED_SNAPSHOT', '已发布快照缺少 Start 节点');
-    }
-    const startConfig = snapshot.business.nodes[startNode.id];
-    if (!startConfig || startConfig.kind !== 'start') {
-      return reject(
-        'INVALID_PUBLISHED_SNAPSHOT',
-        '已发布快照缺少 Start 输入定义',
-      );
-    }
-
-    const validation = validateStartInput(parsed.data.input, startConfig.inputSchema);
-    if (!validation.ok) {
-      return reject('INVALID_START_INPUT', validation.message, parsed.data.input);
-    }
-
-    // 并发拒绝策略：使用 PostgreSQL 咨询锁串行化同工作流的“活跃检查 + 启动 + 落库”，避免并发竞态
-    const useRejectLock = workflow.concurrencyPolicy === 'reject';
-    const lockKey = `workflow_start:${workflow.id}`;
-    if (useRejectLock) {
-      await this.db.execute(sql`SELECT pg_advisory_lock(hashtext(${lockKey}))`);
-    }
-
-    let conductorWorkflowId: string;
-    let run: typeof workflowRuns.$inferSelect;
-    try {
-      if (useRejectLock && (await this.hasActiveProductionRun(workflow.id))) {
-        return reject(
-          'CONCURRENT_RUN_REJECTED',
-          '工作流存在进行中的运行，当前并发策略为拒绝新运行',
-          validation.value,
-        );
-      }
-
-      try {
-        conductorWorkflowId = await this.conductor.startWorkflow(
-          toConductorWorkflowName(workflow.id),
-          workflow.publishedVersion,
-          validation.value,
-        );
-      } catch (error) {
-        if (error instanceof ConductorRequestError) {
-          await this.recordTrigger(
-            workflow.id,
-            triggerId,
-            source,
-            'rejected',
-            `CONDUCTOR_START_FAILED: ${error.message}`,
-            validation.value,
-          );
-          throw new BadGatewayException({
-            code: 'CONDUCTOR_START_FAILED',
-            message: `启动 Conductor 工作流失败: ${error.message}`,
-          });
-        }
-        throw error;
-      }
-
-      [run] = await this.db
-        .insert(workflowRuns)
-        .values({
-          workflowId: workflow.id,
-          workflowVersion: workflow.publishedVersion,
-          source,
-          triggerId,
-          conductorWorkflowId,
-          input: validation.value,
-        })
-        .returning();
-    } finally {
-      if (useRejectLock) {
-        await this.db.execute(sql`SELECT pg_advisory_unlock(hashtext(${lockKey}))`);
-      }
-    }
-
-    await this.recordTrigger(
-      workflow.id,
-      triggerId,
-      source,
-      'accepted',
-      null,
-      validation.value,
-      run.id,
+    return this.admission.start(
+      workflow,
+      parsed.data.input,
+      meta,
+      parsed.data.expectedVersion,
     );
-
-    return {
-      runId: run.id,
-      workflowId: workflow.id,
-      workflowVersion: run.workflowVersion,
-      conductorWorkflowId: run.conductorWorkflowId,
-      source,
-    };
   }
 
-  /**
-   * 以固定版本启动运行（用于能力开放调用）：能力开放锁定某个发布版本，
-   * 即使工作流后续发布新版本，能力调用仍按开放时版本执行并记录版本号。
-   */
   async startPinnedRun(
     workflowId: string,
     version: number,
     snapshot: NonNullable<typeof workflows.$inferSelect.publishedSnapshot>,
     input: Record<string, JsonValue>,
     meta: StartRunMeta = {},
-  ): Promise<{
-    runId: string;
-    workflowId: string;
-    workflowVersion: number;
-    conductorWorkflowId: string;
-    source: WorkflowRunSource;
-  }> {
-    const source = meta.source ?? 'capability';
-    const triggerId = meta.triggerId ?? null;
+  ) {
     const workflow = await this.workflows.requireRow(workflowId);
-    const reject = async (code: string, message: string): Promise<never> => {
-      await this.recordTrigger(
-        workflow.id,
-        triggerId,
-        source,
-        'rejected',
-        `${code}: ${message}`,
-        input,
-      );
-      throw new BadRequestException({ code, message });
-    };
-    if (!workflow.enabled) {
-      return reject('WORKFLOW_DISABLED', '工作流已停用，能力暂不可调用');
-    }
-    const startNode = snapshot.canvas.nodes.find((node) => node.kind === 'start');
-    const startConfig =
-      startNode && startNode.kind === 'start'
-        ? snapshot.business.nodes[startNode.id]
-        : undefined;
-    if (!startConfig || startConfig.kind !== 'start') {
-      return reject('INVALID_PUBLISHED_SNAPSHOT', '能力快照缺少 Start 输入定义');
-    }
-    const validation = validateStartInput(input, startConfig.inputSchema);
-    if (!validation.ok) {
-      return reject('INVALID_START_INPUT', validation.message);
-    }
-    let conductorWorkflowId: string;
-    try {
-      conductorWorkflowId = await this.conductor.startWorkflow(
-        toConductorWorkflowName(workflow.id),
-        version,
-        validation.value,
-      );
-    } catch (error) {
-      if (error instanceof ConductorRequestError) {
-        await this.recordTrigger(
-          workflow.id,
-          triggerId,
-          source,
-          'rejected',
-          `CONDUCTOR_START_FAILED: ${error.message}`,
-          validation.value,
-        );
-        throw new BadGatewayException({
-          code: 'CONDUCTOR_START_FAILED',
-          message: `启动能力对应流程失败: ${error.message}`,
-        });
-      }
-      throw error;
-    }
-    const [run] = await this.db
-      .insert(workflowRuns)
-      .values({
-        workflowId: workflow.id,
-        workflowVersion: version,
-        source,
-        triggerId,
-        conductorWorkflowId,
-        input: validation.value,
-      })
-      .returning();
-    await this.recordTrigger(
-      workflow.id,
-      triggerId,
-      source,
-      'accepted',
-      null,
-      validation.value,
-      run.id,
-    );
-    return {
-      runId: run.id,
-      workflowId: workflow.id,
-      workflowVersion: run.workflowVersion,
-      conductorWorkflowId: run.conductorWorkflowId,
-      source,
-    };
-  }
-
-  /** 写入触发记录；记录失败不阻断主流程，但会输出告警便于排查 */
-  private async recordTrigger(
-    workflowId: string,
-    triggerId: string | null,
-    source: WorkflowRunSource,
-    status: 'accepted' | 'rejected',
-    reason: string | null,
-    input: Record<string, JsonValue> | null,
-    runId: string | null = null,
-  ): Promise<void> {
-    try {
-      await this.db.insert(triggerRecords).values({
-        workflowId,
-        triggerId,
-        runId,
-        source,
-        status,
-        reason: reason ? reason.slice(0, 1000) : null,
-        input,
-      });
-    } catch {
-      // 触发记录为审计辅助，不因记录失败影响运行主链路
-    }
-  }
-
-  /** 判断工作流是否存在进行中的正式运行（实时读取 Conductor 状态） */
-  private async hasActiveProductionRun(workflowId: string): Promise<boolean> {
-    const rows = await this.db
-      .select({ conductorWorkflowId: workflowRuns.conductorWorkflowId })
-      .from(workflowRuns)
-      .where(
-        and(
-          eq(workflowRuns.workflowId, workflowId),
-          eq(workflowRuns.kind, 'production'),
-        ),
-      )
-      .orderBy(desc(workflowRuns.createdAt))
-      .limit(10);
-    if (rows.length === 0) return false;
-    const statuses = await mapWithConcurrency(rows, 5, async (row) => {
-      try {
-        const execution = await this.conductor.getWorkflowExecution(
-          row.conductorWorkflowId,
-        );
-        return typeof execution.status === 'string'
-          ? execution.status
-          : 'UNKNOWN';
-      } catch (error) {
-        if (
-          error instanceof ConductorRequestError &&
-          (error.status === 404 || error.status === 500)
-        ) {
-          return 'NOT_FOUND';
-        }
-        throw error;
-      }
+    return this.admission.start(workflow, input, meta, undefined, {
+      version,
+      snapshot,
     });
-    return statuses.some((status) => ACTIVE_RUN_STATUSES.has(status));
+  }
+
+  private recoveryTimer?: NodeJS.Timeout;
+  private recovering = false;
+
+  onModuleInit() {
+    this.recoveryTimer = setInterval(() => {
+      if (this.recovering) return;
+      this.recovering = true;
+      void this.reconcileStarts()
+        .catch(() =>
+          Logger.error(
+            '启动回执核对失败，请检查数据库',
+            ExecutionsService.name,
+          ),
+        )
+        .finally(() => {
+          this.recovering = false;
+        });
+    }, 30000);
+    this.recoveryTimer.unref();
+  }
+
+  onModuleDestroy() {
+    clearInterval(this.recoveryTimer);
+  }
+
+  reconcileStarts() {
+    return this.admission.reconcile();
   }
 
   /**
@@ -443,7 +194,10 @@ export class ExecutionsService {
         message: '测试草稿缺少 Start 输入定义',
       });
     }
-    const validation = validateStartInput(parsed.data.input, startConfig.inputSchema);
+    const validation = validateStartInput(
+      parsed.data.input,
+      startConfig.inputSchema,
+    );
     if (!validation.ok) {
       throw new BadRequestException({
         code: 'INVALID_START_INPUT',
@@ -533,6 +287,7 @@ export class ExecutionsService {
         workflowId: workflow.id,
         workflowVersion: testVersion,
         kind: 'test',
+        definitionSnapshot: { canvas, business },
         testNodeId,
         conductorWorkflowId,
         input: validation.value,
@@ -557,21 +312,18 @@ export class ExecutionsService {
     return this.humanTasks.completeHumanTask(runId, taskId, body, currentUser);
   }
 
-  async getRunMeta(
-    runId: string,
-    currentUser?: WorkbenchUserIdentity,
-  ): Promise<{
-    run: typeof workflowRuns.$inferSelect;
-    workflowName: string | null;
-  }> {
+  async getRunMeta(runId: string, currentUser?: WorkbenchUserIdentity) {
     return this.projection.getRunMeta(runId, currentUser);
   }
 
-  async buildRunViewFromMeta(meta: {
-    run: typeof workflowRuns.$inferSelect;
-    workflowName: string | null;
-  }): Promise<RunView> {
+  async buildRunViewFromMeta(
+    meta: Awaited<ReturnType<ExecutionProjectionService['getRunMeta']>>,
+  ): Promise<RunView> {
     return this.projection.buildRunViewFromMeta(meta);
+  }
+
+  refreshProductionStatuses(from: Date, currentUser?: WorkbenchUserIdentity) {
+    return this.projection.refreshProductionStatuses(from, currentUser);
   }
 
   async getRun(
@@ -643,6 +395,12 @@ export class ExecutionsService {
     source: WorkflowRunSource;
   }> {
     const row = await this.projection.requireRunRow(runId, currentUser);
+    if (row.run.kind !== 'production') {
+      throw new BadRequestException({
+        code: 'TEST_RERUN_FORBIDDEN',
+        message: '测试记录不能重新执行为正式流程，请在编辑器中重新测试',
+      });
+    }
     return this.startRun(
       row.run.workflowId,
       { input: row.run.input },

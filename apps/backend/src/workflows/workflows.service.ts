@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   BadGatewayException,
   BadRequestException,
@@ -73,7 +74,7 @@ const saveDraftSchema = z
     name: z.string().min(1).max(200).optional(),
     canvas: editorCanvasDocumentSchema,
     business: businessConfigSchema,
-    expectedDraftRevision: z.number().int().positive().optional(),
+    expectedDraftRevision: z.number().int().positive(),
   })
   .strict();
 
@@ -209,10 +210,12 @@ export class WorkflowsService {
         draftRevision: workflows.draftRevision,
         publishedVersion: workflows.publishedVersion,
         publishedVersionLabel: workflows.publishedVersionLabel,
-        publishedDraftRevision: workflows.publishedDraftRevision,
-        canvas: workflows.canvas,
-        businessConfig: workflows.businessConfig,
-        publishedSnapshot: workflows.publishedSnapshot,
+        hasUnpublishedChanges: sql<boolean>`case
+          when ${workflows.publishedVersion} is null then false
+          when ${workflows.publishedSnapshot} is null then ${workflows.draftRevision} > coalesce(${workflows.publishedDraftRevision}, 0)
+          else ${workflows.canvas} is distinct from (${workflows.publishedSnapshot} -> 'canvas')
+            or ${workflows.businessConfig} is distinct from (${workflows.publishedSnapshot} -> 'business')
+        end`,
         enabled: workflows.enabled,
         concurrencyPolicy: workflows.concurrencyPolicy,
         updatedAt: workflows.updatedAt,
@@ -232,7 +235,7 @@ export class WorkflowsService {
         row.publishedVersion !== null
           ? formatSemverLabel(row.publishedVersion, row.publishedVersionLabel)
           : null,
-      hasUnpublishedChanges: hasUnpublishedChanges(row),
+      hasUnpublishedChanges: row.hasUnpublishedChanges,
       enabled: row.enabled,
       concurrencyPolicy: row.concurrencyPolicy,
       updatedAt: row.updatedAt,
@@ -457,22 +460,17 @@ export class WorkflowsService {
         updatedAt: new Date(),
       })
       .where(
-        parsed.data.expectedDraftRevision === undefined
-          ? eq(workflows.id, existing.id)
-          : and(
-              eq(workflows.id, existing.id),
-              eq(workflows.draftRevision, parsed.data.expectedDraftRevision),
-            ),
+        and(
+          eq(workflows.id, existing.id),
+          eq(workflows.draftRevision, parsed.data.expectedDraftRevision),
+        ),
       )
       .returning();
     if (!row) {
-      if (parsed.data.expectedDraftRevision !== undefined) {
-        throw new ConflictException({
-          code: 'DRAFT_REVISION_CONFLICT',
-          message: '草稿已被其他窗口修改，请刷新后再保存',
-        });
-      }
-      throw new NotFoundException(`工作流不存在: ${workflowId}`);
+      throw new ConflictException({
+        code: 'DRAFT_REVISION_CONFLICT',
+        message: '草稿已被其他窗口修改，请刷新后再保存',
+      });
     }
     return this.toView(row);
   }
@@ -534,9 +532,6 @@ export class WorkflowsService {
 
     return this.db.transaction(async (tx) => {
       // 同一工作流在发布完整期间持有事务锁，避免并发分配相同版本号。
-      await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtext(${initial.id}))`,
-      );
       const [row] = await tx
         .select()
         .from(workflows)
@@ -551,8 +546,8 @@ export class WorkflowsService {
         });
       }
       if (
-        parsedOptions.data.expectedDraftRevision !== undefined &&
-        parsedOptions.data.expectedDraftRevision !== row.draftRevision
+        (parsedOptions.data.expectedDraftRevision ?? initial.draftRevision) !==
+        row.draftRevision
       ) {
         throw new ConflictException({
           code: 'DRAFT_REVISION_CONFLICT',
@@ -563,6 +558,7 @@ export class WorkflowsService {
       const snapshot = { canvas: row.canvas, business: row.businessConfig };
       const enabledTriggers = await tx
         .select({
+          name: workflowTriggers.name,
           type: workflowTriggers.type,
           config: workflowTriggers.config,
         })
@@ -574,7 +570,12 @@ export class WorkflowsService {
           ),
         );
       for (const trigger of enabledTriggers)
-        assertTriggerCompatible(trigger.type, trigger.config, snapshot);
+        assertTriggerCompatible(
+          trigger.type,
+          trigger.config,
+          snapshot,
+          trigger.name,
+        );
 
       const existingVersions = await tx
         .select({
@@ -584,10 +585,17 @@ export class WorkflowsService {
         .from(workflowVersions)
         .where(eq(workflowVersions.workflowId, row.id))
         .orderBy(desc(workflowVersions.version));
-      const conductorVersion =
-        await this.conductor.getWorkflowDefinitionVersion(
+      let conductorVersion: number | null;
+      try {
+        conductorVersion = await this.conductor.getWorkflowDefinitionVersion(
           toConductorWorkflowName(row.id),
         );
+      } catch {
+        throw new BadGatewayException({
+          code: 'CONDUCTOR_QUERY_FAILED',
+          message: '无法确认引擎定义版本，本次未发布',
+        });
+      }
       const version =
         Math.max(
           row.publishedVersion ?? 0,
@@ -790,19 +798,6 @@ export class WorkflowsService {
       });
     }
 
-    const enabledTriggers = await this.db
-      .select({ type: workflowTriggers.type, config: workflowTriggers.config })
-      .from(workflowTriggers)
-      .where(
-        and(
-          eq(workflowTriggers.workflowId, row.id),
-          eq(workflowTriggers.enabled, true),
-        ),
-      );
-    for (const trigger of enabledTriggers) {
-      assertTriggerCompatible(trigger.type, trigger.config, target.snapshot);
-    }
-
     // 确认引擎侧该版本定义仍可用，避免切换后无法启动运行
     try {
       await this.conductor.getWorkflowDefinition(
@@ -820,28 +815,59 @@ export class WorkflowsService {
     }
 
     const versionLabel = formatSemverLabel(version, target.versionLabel);
-    await this.db
-      .update(workflows)
-      .set({
-        publishedVersion: version,
-        publishedVersionLabel: versionLabel,
-        publishedDefinition: target.definition,
-        publishedSnapshot: target.snapshot,
-        updatedAt: new Date(),
-      })
-      .where(eq(workflows.id, row.id));
+    return this.db.transaction(async (tx) => {
+      const [locked] = await tx
+        .select()
+        .from(workflows)
+        .where(eq(workflows.id, row.id))
+        .for('update');
+      if (!locked) throw new NotFoundException('工作流不存在');
+      const enabledTriggers = await tx
+        .select({
+          name: workflowTriggers.name,
+          type: workflowTriggers.type,
+          config: workflowTriggers.config,
+        })
+        .from(workflowTriggers)
+        .where(
+          and(
+            eq(workflowTriggers.workflowId, row.id),
+            eq(workflowTriggers.enabled, true),
+          ),
+        );
+      for (const trigger of enabledTriggers) {
+        assertTriggerCompatible(
+          trigger.type,
+          trigger.config,
+          target.snapshot,
+          trigger.name,
+        );
+      }
 
-    return {
-      version,
-      versionLabel,
-      workflowDef: target.definition,
-      publishedInputSchema: getPublishedInputSchema(target.snapshot),
-      hasUnpublishedChanges: hasUnpublishedChanges({
-        ...row,
-        publishedSnapshot: target.snapshot,
-        publishedVersion: version,
-      }),
-    };
+      await tx
+        .update(workflows)
+        .set({
+          publishedVersion: version,
+          publishedVersionLabel: versionLabel,
+          publishedDraftRevision: null,
+          publishedDefinition: target.definition,
+          publishedSnapshot: target.snapshot,
+          updatedAt: new Date(),
+        })
+        .where(eq(workflows.id, row.id));
+
+      return {
+        version,
+        versionLabel,
+        workflowDef: target.definition,
+        publishedInputSchema: getPublishedInputSchema(target.snapshot),
+        hasUnpublishedChanges: hasUnpublishedChanges({
+          ...locked,
+          publishedSnapshot: target.snapshot,
+          publishedVersion: version,
+        }),
+      };
+    });
   }
 
   /**
@@ -1049,20 +1075,7 @@ function hasUnpublishedChanges(row: {
     return row.draftRevision > (row.publishedDraftRevision ?? 0);
   }
   return (
-    canonicalJson(row.canvas) !== canonicalJson(row.publishedSnapshot.canvas) ||
-    canonicalJson(row.businessConfig) !==
-      canonicalJson(row.publishedSnapshot.business)
+    !isDeepStrictEqual(row.canvas, row.publishedSnapshot.canvas) ||
+    !isDeepStrictEqual(row.businessConfig, row.publishedSnapshot.business)
   );
-}
-
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  if (value !== null && typeof value === 'object') {
-    const object = value as Record<string, unknown>;
-    return `{${Object.keys(object)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key])}`)
-      .join(',')}}`;
-  }
-  return JSON.stringify(value) ?? 'undefined';
 }

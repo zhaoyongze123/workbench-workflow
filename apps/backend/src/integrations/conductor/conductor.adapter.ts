@@ -34,14 +34,6 @@ export class ConductorRequestError extends Error {
   }
 }
 
-const TERMINAL_EXECUTION_STATUSES = new Set([
-  'COMPLETED',
-  'FAILED',
-  'TERMINATED',
-  'TIMED_OUT',
-  'CANCELLED',
-  'CANCELED',
-]);
 const TASK_DEF_CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_TASK_DEF_CACHE_ENTRIES = 200;
 const MAX_TERMINAL_EXECUTION_CACHE = 500;
@@ -178,25 +170,17 @@ export class ConductorAdapter {
     );
   }
 
-  /** 查询定义最新版本号；定义不存在时返回 null（兼容 Conductor 不同状态码） */
+  /** 只有明确的 404 才允许从初始版本分配，异常响应不能视作未注册。 */
   async getWorkflowDefinitionVersion(name: string): Promise<number | null> {
     try {
       const definition = await this.getWorkflowDefinition(name);
-      if (
-        definition !== null &&
-        typeof definition === 'object' &&
-        typeof (definition as { version?: unknown }).version === 'number'
-      ) {
-        return (definition as { version: number }).version;
+      if (definition && typeof definition === 'object' && 'version' in definition &&
+          typeof definition.version === 'number' && Number.isSafeInteger(definition.version) && definition.version > 0) {
+        return definition.version;
       }
-      return null;
+      throw new ConductorRequestError(502, '/api/metadata/workflow', '无法确认当前定义版本');
     } catch (error) {
-      if (
-        error instanceof ConductorRequestError &&
-        (error.status === 404 || error.status === 500)
-      ) {
-        return null;
-      }
+      if (error instanceof ConductorRequestError && error.status === 404) return null;
       throw error;
     }
   }
@@ -215,10 +199,13 @@ export class ConductorAdapter {
     name: string,
     version: number,
     input: Record<string, JsonValue>,
+    correlationId?: string,
   ): Promise<string> {
+    const query = new URLSearchParams({ version: String(version) });
+    if (correlationId) query.set('correlationId', correlationId);
     const workflowId = await this.request<string>(
       'POST',
-      `/api/workflow/${encodeURIComponent(name)}?version=${version}`,
+      `/api/workflow/${encodeURIComponent(name)}?${query}`,
       input,
     );
     if (typeof workflowId !== 'string' || workflowId.length === 0) {
@@ -227,12 +214,27 @@ export class ConductorAdapter {
     return workflowId;
   }
 
+  /** 关联标识用于核对回执。引擎不保证按此字段幂等，不能据空结果直接重发。 */
+  async findCorrelatedWorkflow(name: string, correlationId: string): Promise<string | null> {
+    const matches = await this.request<Array<{ workflowId: string; correlationId: string }>>(
+      'GET',
+      `/api/workflow/${encodeURIComponent(name)}/correlated/${encodeURIComponent(correlationId)}?includeClosed=true&includeTasks=false`,
+    );
+    if (matches.length !== 1 || matches[0].correlationId !== correlationId) return null;
+    return matches[0].workflowId || null;
+  }
+
   /** 主动失效执行缓存（在暂停/恢复/重试/取消或任务回写后调用） */
   invalidateExecution(workflowId: string): void {
     this.terminalExecutionCache.delete(workflowId);
+    this.inflightExecutions.delete(workflowId);
   }
 
-  async getWorkflowExecution(workflowId: string): Promise<Record<string, unknown>> {
+  async getWorkflowExecution(workflowId: string, includeTasks = true): Promise<Record<string, unknown>> {
+    // 批量刷新状态不用传递每个任务的完整输入输出，精简响应也不能污染详情缓存。
+    if (!includeTasks) return this.request<Record<string, unknown>>(
+      'GET', `/api/workflow/${encodeURIComponent(workflowId)}?includeTasks=false`,
+    );
     const cached = this.terminalExecutionCache.get(workflowId);
     if (cached) {
       // LRU refresh
@@ -253,13 +255,14 @@ export class ConductorAdapter {
           execution && typeof execution.status === 'string'
             ? execution.status
             : '';
-        if (TERMINAL_EXECUTION_STATUSES.has(status)) {
+        // 失败和超时可能被另一实例重试，不能长期缓存。
+        if (status === 'COMPLETED') {
           this.setTerminalExecutionCache(workflowId, execution);
         }
         return execution;
       })
       .finally(() => {
-        this.inflightExecutions.delete(workflowId);
+        if (this.inflightExecutions.get(workflowId) === promise) this.inflightExecutions.delete(workflowId);
       });
 
     this.inflightExecutions.set(workflowId, promise);

@@ -19,6 +19,7 @@ export const runIdSchema = z.string().uuid();
 
 export const startRunSchema = z
   .object({
+    expectedVersion: z.number().int().positive().optional(),
     input: z.record(z.string(), jsonValueSchema).default({}),
   })
   .strict();
@@ -63,6 +64,8 @@ export interface RunView {
   workflowId: string;
   workflowName: string | null;
   workflowVersion: number;
+  versionLabel?: string | null;
+  definitionSnapshot?: { canvas: EditorCanvasDocument; business: WorkbenchBusinessConfig } | null;
   kind: 'production' | 'test';
   testNodeId: string | null;
   source: WorkflowRunSource;
@@ -81,9 +84,13 @@ export interface RunView {
 export interface StartRunMeta {
   source?: WorkflowRunSource;
   triggerId?: string | null;
+  triggerUpdatedAt?: Date;
+  slotMinute?: number;
+  mappingError?: string;
 }
 
 export interface RunListQuery {
+  keyword?: string;
   workflowId?: string;
   status?: string;
   kind?: WorkflowRunKind;
@@ -138,14 +145,6 @@ export interface RunEventView {
   taskType: string | null;
   message: string;
 }
-
-export const ACTIVE_RUN_STATUSES = new Set([
-  'RUNNING',
-  'PAUSED',
-  'SCHEDULED',
-  'PENDING',
-  'UNKNOWN',
-]);
 
 /** 草稿测试使用独立的 Conductor 定义名，绝不覆盖正式发布版本 */
 export function toTestWorkflowName(workflowId: string): string {

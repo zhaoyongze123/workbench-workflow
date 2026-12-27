@@ -27,14 +27,7 @@ import {
 import { ExecutionSessionService } from './execution-session.service.js';
 import { ExecutionsService } from './executions.service.js';
 
-const TERMINAL_RUN_STATUSES = new Set([
-  'COMPLETED',
-  'FAILED',
-  'TERMINATED',
-  'TIMED_OUT',
-  'CANCELLED',
-  'CANCELED',
-]);
+import { terminalStatuses } from './execution-status.js';
 
 @ApiTags('executions')
 @UseGuards(WorkbenchAuthGuard)
@@ -65,6 +58,7 @@ export class ExecutionsController {
   listRunsGlobal(
     @Req() req: WorkbenchAuthenticatedRequest,
     @Query('workflowId') workflowId?: string,
+    @Query('keyword') keyword?: string,
     @Query('status') status?: string,
     @Query('kind') kind?: WorkflowRunKind,
     @Query('source') source?: WorkflowRunSource,
@@ -81,6 +75,7 @@ export class ExecutionsController {
     return this.executions.listRunsGlobal(
       {
         workflowId: workflowId || undefined,
+        keyword: keyword?.trim() || undefined,
         status: status || undefined,
         kind: kind || undefined,
         source: source || undefined,
@@ -238,7 +233,7 @@ export class ExecutionsController {
       const tick = async () => {
         if (stopped) return;
         try {
-          // 仅建连时查一次 PostgreSQL 获取 Run 元数据，后续轮询直接读 Conductor，大幅减轻 DB 负载
+          // 连接内复用不可变运行快照，状态仍取自引擎。
           cachedMeta ??= await this.executions.getRunMeta(runId, currentUser);
           if (stopped) return;
           const run = await this.executions.buildRunViewFromMeta(cachedMeta);
@@ -252,7 +247,7 @@ export class ExecutionsController {
             lastDigest = digest;
             subscriber.next({ type: 'run', data: run });
           }
-          if (TERMINAL_RUN_STATUSES.has(run.status)) {
+          if (terminalStatuses.includes(run.status)) {
             subscriber.next({
               type: 'done',
               data: { runId, status: run.status },

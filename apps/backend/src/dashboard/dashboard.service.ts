@@ -8,6 +8,10 @@ import {
   workflows,
 } from '../common/database/schema.js';
 import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.port.js';
+import {
+  cancelledStatuses,
+  failedStatuses,
+} from '../executions/execution-status.js';
 import { ExecutionsService } from '../executions/executions.service.js';
 
 export interface DashboardSummary {
@@ -15,6 +19,7 @@ export interface DashboardSummary {
   runs: {
     total: number;
     last24h: number;
+    windowStart: Date;
     production: number;
     test: number;
     recentWindowTotal: number;
@@ -22,6 +27,8 @@ export interface DashboardSummary {
     completed: number;
     failed: number;
     paused: number;
+    cancelled: number;
+    unknown: number;
   };
   humanTasks: { pending: number };
   triggers: { total: number; enabled: number };
@@ -57,20 +64,6 @@ export interface DashboardSummary {
   }>;
 }
 
-const FAILED_RUN_STATUSES = new Set([
-  'FAILED',
-  'TERMINATED',
-  'TIMED_OUT',
-  'CANCELLED',
-  'CANCELED',
-]);
-const RUNNING_RUN_STATUSES = new Set([
-  'RUNNING',
-  'SCHEDULED',
-  'PENDING',
-  'UNKNOWN',
-]);
-
 /**
  * Dashboard 聚合：使用数据库侧并行聚合统计 + 有界并发的最近运行投影，
  * 避免全表加载运行记录到内存，保持真实数据口径。
@@ -82,7 +75,9 @@ export class DashboardService {
     private readonly executions: ExecutionsService,
   ) {}
 
-  async getSummary(currentUser?: WorkbenchUserIdentity): Promise<DashboardSummary> {
+  async getSummary(
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<DashboardSummary> {
     const since24h = new Date(Date.now() - 24 * 3600 * 1000);
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setUTCHours(0, 0, 0, 0);
@@ -91,6 +86,12 @@ export class DashboardService {
       ? eq(workflows.ownerUserId, currentUser.userId)
       : undefined;
 
+    await this.executions.refreshProductionStatuses(since24h, currentUser);
+    const window = and(
+      ownerFilter,
+      gte(workflowRuns.createdAt, since24h),
+      eq(workflowRuns.kind, 'production'),
+    );
     // 所有独立统计查询与最近运行投影并行执行，消除串行等待与全表内存加载
     const [
       [workflowStats],
@@ -99,6 +100,7 @@ export class DashboardService {
       [runStats],
       dailyRows,
       recentViews,
+      statusRows,
     ] = await Promise.all([
       this.db
         .select({
@@ -127,7 +129,6 @@ export class DashboardService {
       this.db
         .select({
           total: sql<number>`count(*)::int`,
-          last24h: sql<number>`count(*) filter (where ${workflowRuns.createdAt} >= ${since24h.toISOString()}::timestamptz)::int`,
           production: sql<number>`count(*) filter (where ${workflowRuns.kind} = 'production')::int`,
           test: sql<number>`count(*) filter (where ${workflowRuns.kind} = 'test')::int`,
         })
@@ -152,21 +153,40 @@ export class DashboardService {
           sql`to_char(${workflowRuns.createdAt} at time zone 'UTC', 'YYYY-MM-DD')`,
         ),
       this.executions.listRecentRunViews(100, currentUser),
+      this.db
+        .select({
+          status: workflowRuns.engineStatus,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(workflowRuns)
+        .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
+        .where(window)
+        .groupBy(workflowRuns.engineStatus),
     ]);
 
-    let running = 0;
-    let completed = 0;
-    let failed = 0;
-    let paused = 0;
+    const counts = {
+      running: 0,
+      completed: 0,
+      failed: 0,
+      paused: 0,
+      cancelled: 0,
+      unknown: 0,
+    };
+    let last24h = 0;
+    for (const row of statusRows) {
+      const status = row.status ?? 'UNKNOWN';
+      last24h += row.count;
+      if (status === 'COMPLETED') counts.completed += row.count;
+      else if (status === 'PAUSED') counts.paused += row.count;
+      else if (failedStatuses.includes(status)) counts.failed += row.count;
+      else if (cancelledStatuses.includes(status))
+        counts.cancelled += row.count;
+      else if (['RUNNING', 'SCHEDULED', 'PENDING'].includes(status))
+        counts.running += row.count;
+      else counts.unknown += row.count;
+    }
     let pendingHumanTasks = 0;
     for (const view of recentViews) {
-      if (view.status === 'COMPLETED') completed += 1;
-      else if (view.status === 'PAUSED') paused += 1;
-      else if (FAILED_RUN_STATUSES.has(view.status)) {
-        failed += 1;
-      } else if (RUNNING_RUN_STATUSES.has(view.status)) {
-        running += 1;
-      }
       for (const task of view.tasks) {
         if (
           task.taskType === 'HUMAN' &&
@@ -205,21 +225,35 @@ export class DashboardService {
       });
     }
 
-    const recentFailedRuns = recentViews
-      .filter((view) => FAILED_RUN_STATUSES.has(view.status))
-      .slice(0, 5)
-      .map((view) => {
-        const failedTask = view.tasks.find((task) => task.reasonForIncompletion);
-        return {
-          runId: view.runId,
-          workflowId: view.workflowId,
-          workflowName: view.workflowName,
-          workflowVersion: view.workflowVersion,
-          status: view.status,
-          createdAt: view.createdAt,
-          errorMessage: failedTask?.reasonForIncompletion ?? null,
-        };
-      });
+    const recentFailedRuns = (
+      counts.failed
+        ? (
+            await this.executions.listRunsGlobal(
+              {
+                status: 'UNSUCCESSFUL',
+                kind: 'production',
+                from: since24h,
+                limit: 5,
+              },
+              currentUser,
+            )
+          ).items
+        : []
+    ).map((view) => {
+      const failedTask = view.tasks.find((task) => task.reasonForIncompletion);
+      return {
+        runId: view.runId,
+        workflowId: view.workflowId,
+        workflowName: view.workflowName,
+        workflowVersion: view.workflowVersion,
+        status: view.status,
+        createdAt: view.createdAt,
+        errorMessage:
+          failedTask?.reasonForIncompletion ??
+          view.reasonForIncompletion ??
+          null,
+      };
+    });
 
     return {
       workflows: {
@@ -229,14 +263,12 @@ export class DashboardService {
       },
       runs: {
         total: Number(runStats?.total ?? 0),
-        last24h: Number(runStats?.last24h ?? 0),
+        last24h,
+        windowStart: since24h,
         production: Number(runStats?.production ?? 0),
         test: Number(runStats?.test ?? 0),
-        recentWindowTotal: recentViews.length,
-        running,
-        completed,
-        failed,
-        paused,
+        recentWindowTotal: last24h,
+        ...counts,
       },
       humanTasks: { pending: pendingHumanTasks },
       triggers: {

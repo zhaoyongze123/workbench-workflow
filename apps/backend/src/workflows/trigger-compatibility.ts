@@ -21,16 +21,16 @@ const inputMappingSchema = z.record(
   ]),
 );
 
-const manualConfigSchema = z
+export const manualConfigSchema = z
   .object({ inputMapping: inputMappingSchema.optional() })
   .strict();
-const webhookConfigSchema = z
+export const webhookConfigSchema = z
   .object({
     inputMapping: inputMappingSchema.optional(),
     secret: z.string().min(8).optional(),
   })
   .strict();
-const scheduleConfigSchema = z
+export const scheduleConfigSchema = z
   .object({
     cronExpression: z.string().min(1),
     zoneId: z.string().min(1).default('UTC'),
@@ -44,7 +44,9 @@ export function assertTriggerCompatible(
   type: TriggerType,
   rawConfig: Record<string, JsonValue>,
   snapshot: Pick<PublishedWorkflowSnapshot, 'canvas' | 'business'> | null,
+  name?: string,
 ): void {
+  const prefix = name ? `触发器「${name}」 ` : '';
   let config:
     | z.infer<typeof manualConfigSchema>
     | z.infer<typeof webhookConfigSchema>
@@ -59,7 +61,7 @@ export function assertTriggerCompatible(
   } catch (error) {
     throw new BadRequestException({
       code: 'INVALID_TRIGGER_CONFIG',
-      message: `触发器配置不合法：${error instanceof Error ? error.message : String(error)}`,
+      message: `${prefix}触发器配置不合法：${error instanceof Error ? error.message : String(error)}`,
     });
   }
   if (!snapshot) return;
@@ -69,32 +71,41 @@ export function assertTriggerCompatible(
   const fields: SchemaField[] = startConfig.inputSchema;
   const names = new Set(fields.map((field) => field.name));
   const mapping = 'inputMapping' in config ? config.inputMapping : undefined;
+  const staticInput =
+    type === 'schedule'
+      ? scheduleConfigSchema.parse(rawConfig).staticInput
+      : {};
   const keys = new Set([
     ...Object.keys(mapping ?? {}),
-    ...(type === 'schedule' && 'staticInput' in config
-      ? Object.keys(config.staticInput)
-      : []),
+    ...Object.keys(staticInput),
   ]);
   const unknown = [...keys].filter((key) => !names.has(key));
   if (unknown.length) {
     throw new BadRequestException({
       code: 'TRIGGER_INPUT_INCOMPATIBLE',
-      message: `触发器输入映射包含开始节点未声明字段: ${unknown.join(', ')}`,
+      message: `${prefix}触发器输入映射包含开始节点未声明字段: ${unknown.join(', ')}`,
     });
   }
-  if (type === 'schedule' && 'staticInput' in config) {
-    const sample: Record<string, JsonValue> = { ...config.staticInput };
-    if (mapping) {
-      for (const [key, entry] of Object.entries(mapping)) {
-        if (entry.source === 'literal') sample[key] = entry.value;
-      }
-    }
-    const result = validateStartInput(sample, fields);
-    if (!result.ok) {
+  // 有映射时，未映射的必填字段不会自动透传。动态值留给启动时校验，常量在这里校验。
+  if (!mapping && type !== 'schedule') return;
+  const sample: Record<string, JsonValue> = { ...staticInput };
+  const dynamic = new Set<string>();
+  for (const [key, entry] of Object.entries(mapping ?? {})) {
+    if (entry.source === 'literal') sample[key] = entry.value;
+    else if (type !== 'schedule') dynamic.add(key);
+    else
       throw new BadRequestException({
         code: 'TRIGGER_INPUT_INCOMPATIBLE',
-        message: `定时触发静态输入不满足开始节点输入约束：${result.message}`,
+        message: `${prefix}定时输入 ${key} 不能引用运行时数据`,
       });
-    }
   }
+  const result = validateStartInput(
+    sample,
+    fields.filter((field) => !dynamic.has(field.name)),
+  );
+  if (!result.ok)
+    throw new BadRequestException({
+      code: 'TRIGGER_INPUT_INCOMPATIBLE',
+      message: `${prefix}输入不满足开始节点约束：${result.message}`,
+    });
 }

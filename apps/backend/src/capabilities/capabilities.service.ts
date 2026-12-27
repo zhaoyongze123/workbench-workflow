@@ -240,7 +240,10 @@ export class CapabilitiesService {
     return this.toCapabilityView(row, workflow.name);
   }
 
-  async getOpenCapability(key: string, actor?: Actor): Promise<{
+  async getOpenCapability(
+    key: string,
+    actor?: Actor,
+  ): Promise<{
     key: string;
     name: string;
     version: number;
@@ -298,26 +301,48 @@ export class CapabilitiesService {
    */
   private async requireOpenCapability(key: string, actor?: Actor) {
     const [row] = await this.db
-      .select({ capability: workflowCapabilities, ownerUserId: workflows.ownerUserId })
+      .select({
+        capability: workflowCapabilities,
+        ownerUserId: workflows.ownerUserId,
+      })
       .from(workflowCapabilities)
       .innerJoin(workflows, eq(workflowCapabilities.workflowId, workflows.id))
       .where(eq(workflowCapabilities.key, key))
       .limit(1);
     if (!row) throw new NotFoundException(`能力不存在: ${key}`);
     if (!actor) {
-      throw new ForbiddenException({ code: 'CAPABILITY_ACTOR_REQUIRED', message: '缺少已验证调用主体' });
+      throw new ForbiddenException({
+        code: 'CAPABILITY_ACTOR_REQUIRED',
+        message: '缺少已验证调用主体',
+      });
     }
     if (actor.getIdentityMode() === 'user_delegated') {
       const userId = actor.userId();
       if (!userId || !row.ownerUserId || userId !== row.ownerUserId) {
-        throw new ForbiddenException({ code: 'CAPABILITY_OWNER_REQUIRED', message: '用户只能调用自己所有的工作流能力' });
+        throw new ForbiddenException({
+          code: 'CAPABILITY_OWNER_REQUIRED',
+          message: '用户只能调用自己所有的工作流能力',
+        });
       }
     } else if (actor.getIdentityMode() === 'application') {
-      if (!row.ownerUserId || !isApplicationExplicitlyGranted(key, row.ownerUserId, actor.getApplicationId())) {
-        throw new ForbiddenException({ code: 'CAPABILITY_APPLICATION_NOT_GRANTED', message: '应用未获此工作流能力的显式授权' });
+      if (
+        !row.ownerUserId ||
+        !isApplicationExplicitlyGranted(
+          key,
+          row.ownerUserId,
+          actor.getApplicationId(),
+        )
+      ) {
+        throw new ForbiddenException({
+          code: 'CAPABILITY_APPLICATION_NOT_GRANTED',
+          message: '应用未获此工作流能力的显式授权',
+        });
       }
     } else {
-      throw new ForbiddenException({ code: 'CAPABILITY_IDENTITY_UNSUPPORTED', message: '不支持的能力调用身份' });
+      throw new ForbiddenException({
+        code: 'CAPABILITY_IDENTITY_UNSUPPORTED',
+        message: '不支持的能力调用身份',
+      });
     }
     return row.capability;
   }
@@ -346,7 +371,8 @@ export class CapabilitiesService {
     }
     const latestManifest = buildManifest(workflow.publishedSnapshot);
     const previousInputSchema =
-      getStartConfig(capability.snapshot as PublishedWorkflowSnapshot)?.inputSchema ?? [];
+      getStartConfig(capability.snapshot as PublishedWorkflowSnapshot)
+        ?.inputSchema ?? [];
     const latestInputSchema =
       getStartConfig(workflow.publishedSnapshot)?.inputSchema ?? [];
     const differences = diffManifests(
@@ -388,18 +414,6 @@ export class CapabilitiesService {
       });
     }
     return { capability: row.capability, workflowName: row.workflowName };
-  }
-
-  private async requireCapabilityByKey(
-    key: string,
-  ): Promise<typeof workflowCapabilities.$inferSelect> {
-    const [row] = await this.db
-      .select()
-      .from(workflowCapabilities)
-      .where(eq(workflowCapabilities.key, key))
-      .limit(1);
-    if (!row) throw new NotFoundException(`能力不存在: ${key}`);
-    return row;
   }
 
   private toCapabilityView(
@@ -505,7 +519,10 @@ function diffManifests(
 }
 
 /** 比较实际发布快照中的完整 Start schema，包括数组元素、嵌套对象及默认值。 */
-function diffInputSchemas(previous: SchemaField[], latest: SchemaField[]): string[] {
+function diffInputSchemas(
+  previous: SchemaField[],
+  latest: SchemaField[],
+): string[] {
   const differences: string[] = [];
   compareSchemaFields(previous, latest, '', differences);
   return differences;
@@ -527,7 +544,9 @@ function compareSchemaFields(
       continue;
     }
     if (field.type !== next.type) {
-      differences.push(`输入字段 ${path} 类型变化: ${field.type} → ${next.type}`);
+      differences.push(
+        `输入字段 ${path} 类型变化: ${field.type} → ${next.type}`,
+      );
       continue;
     }
     if (allowsMissingInput(field) && !allowsMissingInput(next)) {
@@ -543,14 +562,29 @@ function compareSchemaFields(
         continue;
       }
       if (previousItemType === 'object') {
-        compareSchemaFields(field.fields ?? [], next.fields ?? [], `${path}[]`, differences);
+        compareSchemaFields(
+          field.fields ?? [],
+          next.fields ?? [],
+          `${path}[]`,
+          differences,
+        );
       }
     } else if (field.type === 'object') {
-      compareSchemaFields(field.fields ?? [], next.fields ?? [], path, differences);
+      compareSchemaFields(
+        field.fields ?? [],
+        next.fields ?? [],
+        path,
+        differences,
+      );
     }
   }
   for (const field of latest) {
-    if (previousNames.has(field.name) || !field.required || field.defaultValue !== undefined) continue;
+    if (
+      previousNames.has(field.name) ||
+      !field.required ||
+      field.defaultValue !== undefined
+    )
+      continue;
     const path = prefix ? `${prefix}.${field.name}` : field.name;
     differences.push(`新增必填输入字段 ${path} 没有默认值`);
   }

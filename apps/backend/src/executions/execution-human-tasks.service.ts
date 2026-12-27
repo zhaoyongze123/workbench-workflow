@@ -14,13 +14,21 @@ import {
   type JsonValue,
 } from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
-import { workflowRuns, workflows } from '../common/database/schema.js';
+import {
+  workflowRuns,
+  workflows,
+  workflowVersions,
+} from '../common/database/schema.js';
 import {
   ConductorAdapter,
   ConductorRequestError,
 } from '../integrations/conductor/conductor.adapter.js';
 import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.port.js';
-import { ExecutionProjectionService } from './execution-projection.service.js';
+import {
+  ExecutionProjectionService,
+  versionJoin,
+  definitionFromRow,
+} from './execution-projection.service.js';
 import {
   completeHumanTaskSchema,
   isHumanTaskAuthorized,
@@ -208,29 +216,32 @@ export class ExecutionHumanTasksService {
         run: workflowRuns,
         workflowName: workflows.name,
         ownerUserId: workflows.ownerUserId,
-        businessConfig: workflows.businessConfig,
-        publishedSnapshot: workflows.publishedSnapshot,
+        snapshot: workflowVersions.snapshot,
+        versionLabel: workflowVersions.versionLabel,
       })
       .from(workflowRuns)
       .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
+      .leftJoin(workflowVersions, versionJoin)
       .orderBy(desc(workflowRuns.createdAt))
       .limit(300);
 
-    const viewsWithMeta = await mapWithConcurrency(runRows, 12, async (row) => ({
-      view: await this.projection.buildRunView(row.run, row.workflowName),
-      ownerUserId: row.ownerUserId,
-      businessConfig: row.businessConfig,
-      publishedSnapshot: row.publishedSnapshot,
-    }));
+    const viewsWithMeta = await mapWithConcurrency(
+      runRows,
+      12,
+      async (row) => ({
+        view: await this.projection.buildRunView(
+          row.run,
+          row.workflowName,
+          definitionFromRow(row),
+          true,
+        ),
+        ownerUserId: row.ownerUserId,
+      }),
+    );
 
     const items: HumanTaskView[] = [];
-    for (const {
-      view: run,
-      ownerUserId,
-      businessConfig,
-      publishedSnapshot,
-    } of viewsWithMeta) {
-      const business = publishedSnapshot?.business ?? businessConfig;
+    for (const { view: run, ownerUserId } of viewsWithMeta) {
+      const business = run.definitionSnapshot?.business;
       for (const task of run.tasks) {
         if (task.taskType !== 'HUMAN' || !task.taskId) continue;
         const taskStatus = task.status ?? '';
