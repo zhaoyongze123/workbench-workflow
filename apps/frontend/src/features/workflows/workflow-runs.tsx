@@ -8,6 +8,7 @@
  * - 运行记录与步骤日志直接映射 Conductor 真实执行任务，不伪造执行数据；
  * - 变更日志初建于 run.tasks 的真实输入/输出/失败原因，并支持自动刷新运行中记录。
  */
+import { RichResultView } from '@/components/rich-result-view'
 import {
   Check,
   ChevronDown,
@@ -79,7 +80,7 @@ type WorkflowExecution = {
   durationMs: number | null
   error: string | null
   input: unknown
-  output: unknown
+  output: RunView['output']
   tasks: ExecutionLog[]
 }
 
@@ -834,7 +835,9 @@ export function WorkflowRuns({
                     </div>
                   )}
                   {execution.output !== null && execution.output !== undefined && (
-                    <OutputDisplay output={execution.output} />
+                    <CollapsibleSection copyData={execution.output} title='最终输出'>
+                      <RichResultView allowExport compact data={execution.output} />
+                    </CollapsibleSection>
                   )}
                   {execution.tasks.length === 0 ? (
                     <div className='text-muted-foreground py-4 text-center text-xs'>

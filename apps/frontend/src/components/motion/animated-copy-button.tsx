@@ -31,14 +31,19 @@ export function AnimatedCopyButton({
     return () => window.clearTimeout(timer)
   }, [copied])
 
-  const handleCopy = () => {
-    void navigator.clipboard.writeText(value)
-    setCopied(true)
-    toast.success(toastMessage)
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopied(true)
+      toast.success(toastMessage)
+    } catch {
+      toast.error('无法写入剪贴板，请检查浏览器权限')
+    }
   }
 
   return (
     <motion.button
+      aria-label={title}
       className={cn(
         'inline-flex items-center gap-1 rounded border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground transition-colors hover:text-foreground',
         className
