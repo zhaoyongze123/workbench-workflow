@@ -1,14 +1,14 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
-import { Link } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Workflow as WorkflowIcon,
 } from 'lucide-react'
-import { Area, AreaChart, CartesianGrid, XAxis } from 'recharts'
 import { AnimatePresence, motion } from 'motion/react'
+import { Area, AreaChart, CartesianGrid, XAxis } from 'recharts'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -51,12 +51,12 @@ import {
   AnimatedRotateCcwIcon,
   type AnimatedIconState,
 } from '@/components/animate-icons'
+import { Main } from '@/components/layout/main'
 import {
   AnimatedNumber,
   AnimatedSegmentedControl,
   MotionSpotlightCard,
 } from '@/components/motion'
-import { Main } from '@/components/layout/main'
 import { StatusIndicator } from '@/components/status-indicator'
 import * as opsApi from '@/features/operations/api'
 import {
@@ -123,7 +123,7 @@ export function Dashboard() {
   const recentProductionFailureSearch = {
     kind: 'production' as const,
     status: 'UNSUCCESSFUL' as const,
-    from: new Date(Date.now() - 86400000).toISOString(),
+    from: summary?.runs.windowStart,
   }
 
   const chartData = useMemo(() => {
@@ -142,9 +142,9 @@ export function Dashboard() {
           production: totals.production + item.production,
           test: totals.test + item.test,
         }),
-        { production: 0, test: 0 },
+        { production: 0, test: 0 }
       ),
-    [chartData],
+    [chartData]
   )
 
   const workflows = workflowsQuery.data ?? []
@@ -282,10 +282,10 @@ export function Dashboard() {
                   </CardAction>
                 </CardHeader>
                 <CardFooter className='flex items-center justify-between text-xs text-muted-foreground'>
-                  <span>近期运行样本 {recentWindowTotal} 次</span>
+                  <span>近 24 小时正式运行 {recentWindowTotal} 次</span>
                   <Link
                     className='inline-flex items-center gap-1 font-medium text-foreground hover:underline'
-                    search={failedRuns > 0 ? recentProductionFailureSearch : undefined}
+                    search={recentProductionFailureSearch}
                     to='/executions'
                   >
                     查看
@@ -298,7 +298,7 @@ export function Dashboard() {
             <MotionSpotlightCard delay={0.04}>
               <Card className='h-full bg-gradient-to-t from-primary/5 to-card shadow-xs dark:bg-card'>
                 <CardHeader>
-                  <CardDescription>近 24 小时运行</CardDescription>
+                  <CardDescription>近 24 小时正式运行</CardDescription>
                   <CardTitle className='text-2xl font-semibold tabular-nums'>
                     <AnimatedNumber value={summary.runs.last24h} />
                   </CardTitle>
@@ -311,14 +311,20 @@ export function Dashboard() {
                 <CardFooter className='flex items-center justify-between text-xs text-muted-foreground tabular-nums'>
                   <span className='flex flex-col gap-1'>
                     <span>
-                      完成 {completedRuns} · 失败 {failedRuns} · 运行中 {runningRuns}
+                      完成 {completedRuns} · 失败 {failedRuns} · 运行中{' '}
+                      {runningRuns}
                     </span>
                     <span>
-                      暂停 {pausedRuns} · 取消 {cancelledRuns} · 未知 {unknownRuns}
+                      暂停 {pausedRuns} · 取消 {cancelledRuns} · 未知{' '}
+                      {unknownRuns}
                     </span>
                   </span>
                   <Link
                     className='inline-flex items-center gap-1 font-medium text-foreground hover:underline'
+                    search={{
+                      kind: 'production',
+                      from: recentProductionFailureSearch.from,
+                    }}
                     to='/executions'
                   >
                     执行中心
@@ -393,7 +399,8 @@ export function Dashboard() {
             <CardHeader>
               <CardTitle className='text-base'>运行趋势</CardTitle>
               <CardDescription className='tabular-nums'>
-                正式 {selectedRangeTotals.production} · 测试 {selectedRangeTotals.test}
+                正式 {selectedRangeTotals.production} · 测试{' '}
+                {selectedRangeTotals.test}
               </CardDescription>
               <CardAction>
                 <AnimatedSegmentedControl
@@ -496,7 +503,10 @@ export function Dashboard() {
                       </CardTitle>
                     </div>
                     <Button size='sm' variant='ghost' asChild>
-                      <Link search={recentProductionFailureSearch} to='/executions'>
+                      <Link
+                        search={recentProductionFailureSearch}
+                        to='/executions'
+                      >
                         全部异常
                         <ArrowRight data-icon='inline-end' />
                       </Link>

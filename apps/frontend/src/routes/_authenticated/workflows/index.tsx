@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
@@ -200,7 +200,7 @@ function WorkflowsListPage() {
   const [deleting, setDeleting] = useState(false)
 
   const [runTarget, setRunTarget] = useState<api.WorkflowSummary | null>(null)
-  const [runExpectedVersion, setRunExpectedVersion] = useState<number | null>(null)
+  const runRequest = useRef(0)
   const [runDetail, setRunDetail] =
     useState<api.WorkflowDraftResponse | null>(null)
   const [runDetailLoading, setRunDetailLoading] = useState(false)
@@ -522,13 +522,15 @@ function WorkflowsListPage() {
 
   const openQuickRun = async (workflow: api.WorkflowSummary) => {
     setRunTarget(workflow)
-    setRunExpectedVersion(workflow.publishedVersion)
+    const requestId = ++runRequest.current
     setRunDetail(null)
     setRunRaw({})
     setRunShowErrors(false)
     setRunDetailLoading(true)
     try {
       const detail = await api.getWorkflow(workflow.id)
+      if (requestId !== runRequest.current) return
+      if (!detail.publishedVersion || !detail.publishedInputSchema) throw new Error('正式版本不可用')
       setRunDetail(detail)
       setRunTarget((current) =>
         current && current.id === detail.id
@@ -539,15 +541,15 @@ function WorkflowsListPage() {
             }
           : current
       )
-      setRunExpectedVersion(detail.publishedVersion)
       setRunRaw(initialRawValues(detail.publishedInputSchema ?? []))
     } catch (err) {
+      if (requestId !== runRequest.current) return
       toast.error(
         `读取输入定义失败：${err instanceof Error ? err.message : String(err)}`
       )
       setRunTarget(null)
     } finally {
-      setRunDetailLoading(false)
+      if (requestId === runRequest.current) setRunDetailLoading(false)
     }
   }
 
@@ -561,7 +563,7 @@ function WorkflowsListPage() {
   )
 
   const handleQuickRunSubmit = async () => {
-    if (!runTarget) return
+    if (!runTarget || runDetail?.id !== runTarget.id || !runDetail.publishedVersion) return
     setRunShowErrors(true)
     if (!runConversion.valid) return
     setStartingRun(true)
@@ -569,10 +571,10 @@ function WorkflowsListPage() {
       const started = await api.startWorkflowRun(
         runTarget.id,
         runConversion.value,
-        runExpectedVersion ?? 0
+        runDetail.publishedVersion
       )
       await invalidateRunData(queryClient, started.runId)
-      toast.success(`已启动「${runTarget.name}」v${started.workflowVersion}`)
+      toast.success(`已启动「${runTarget.name}」${api.formatWorkflowVersion(started.workflowVersion, runDetail.publishedVersionLabel)}`)
       setRunTarget(null)
       await navigate({
         to: '/executions',

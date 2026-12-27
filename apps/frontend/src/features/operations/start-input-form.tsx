@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { JsonValue, SchemaField } from '@workbench-workflow/contracts'
+import { validateStartInput, type JsonValue, type SchemaField } from '@workbench-workflow/contracts'
 import {
   Field,
   FieldDescription,
@@ -64,10 +64,10 @@ export function rawToStartInput(
     }
 
     if (text.trim() === '') {
-      if (field.required) {
-        errors[field.name] = `请填写${label}`
-      } else if (field.defaultValue !== undefined) {
+      if (field.defaultValue !== undefined) {
         value[field.name] = field.defaultValue
+      } else if (field.required) {
+        errors[field.name] = `请填写${label}`
       }
       continue
     }
@@ -104,7 +104,9 @@ export function rawToStartInput(
           ) {
             errors[field.name] = `${label}需要填写 JSON 对象`
           } else {
-            value[field.name] = parsed as JsonValue
+            const result = validateStartInput({ [field.name]: parsed }, [field])
+            if (result.ok) value[field.name] = result.value[field.name]
+            else errors[field.name] = result.message
           }
         } catch {
           errors[field.name] = `${label}不是合法的 JSON`

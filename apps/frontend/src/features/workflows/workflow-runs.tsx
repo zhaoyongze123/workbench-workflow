@@ -49,7 +49,6 @@ import {
   type RunTaskView,
   type RunView,
 } from './api/workflows-api'
-import { useWorkflowEditorStore } from './store/workflow-editor-store'
 
 type LogStatus = 'pending' | 'running' | 'success' | 'error'
 type RunStatus = 'pending' | 'running' | 'success' | 'error' | 'cancelled'
@@ -71,7 +70,8 @@ type ExecutionLog = {
 type WorkflowExecution = {
   id: string
   conductorWorkflowId: string
-  version: number
+  version: number | string
+  missingDefinition: boolean
   kind: 'production' | 'test'
   testNodeId: string | null
   status: RunStatus
@@ -96,12 +96,12 @@ function mapRunStatus(status: string): RunStatus {
     case 'COMPLETED':
       return 'success'
     case 'FAILED':
-    case 'TERMINATED':
     case 'TIMED_OUT':
       return 'error'
     case 'RUNNING':
     case 'PAUSED':
       return 'running'
+    case 'TERMINATED':
     case 'CANCELLED':
     case 'CANCELED':
       return 'cancelled'
@@ -150,7 +150,8 @@ function mapRunToExecution(run: RunView): WorkflowExecution {
   return {
     id: run.runId,
     conductorWorkflowId: run.conductorWorkflowId,
-    version: run.workflowVersion,
+    version: run.versionLabel ?? run.workflowVersion,
+    missingDefinition: !run.definitionSnapshot,
     kind: run.kind,
     testNodeId: run.testNodeId,
     status: mapRunStatus(run.status),
@@ -159,7 +160,13 @@ function mapRunToExecution(run: RunView): WorkflowExecution {
     error: run.reasonForIncompletion,
     input: run.input,
     output: run.output,
-    tasks: run.tasks.map(mapTaskToLog),
+    tasks: run.tasks.map((task, index) => {
+      const log = mapTaskToLog(task, index)
+      const node = run.definitionSnapshot?.canvas.nodes.find(
+        (item) => item.id === log.nodeId.replace(/(__\d+)+$/, '')
+      )
+      return node ? { ...log, nodeName: node.label } : log
+    }),
   }
 }
 
@@ -401,7 +408,6 @@ export function WorkflowRuns({
   selectedRunId: controlledSelectedRunId,
   onSelectRun,
 }: WorkflowRunsProps) {
-  const { canvas, business } = useWorkflowEditorStore()
   const [executions, setExecutions] = useState<WorkflowExecution[]>([])
   const [rawRuns, setRawRuns] = useState<RunView[]>([])
   const [expandedRuns, setExpandedRuns] = useState<Set<string>>(new Set())
@@ -819,6 +825,9 @@ export function WorkflowRuns({
             <AnimatedCollapse open={isExpanded}>
               <div className='bg-muted/20 border-t'>
                 <div className='space-y-4 p-4'>
+                  {execution.missingDefinition && (
+                    <p className='text-muted-foreground text-xs'>缺少本次运行快照，仅展示引擎任务记录。</p>
+                  )}
                   {execution.error && (
                     <div className='rounded-lg border border-red-500/20 bg-red-500/5 p-3 text-xs text-red-600 whitespace-pre-wrap'>
                       失败原因：{execution.error}
@@ -846,8 +855,8 @@ export function WorkflowRuns({
                     if (rawRun && hasLoopTasks) {
                       return (
                         <ExecutionStepsView
-                          business={business}
-                          canvas={canvas}
+                          business={rawRun.definitionSnapshot?.business}
+                          canvas={rawRun.definitionSnapshot?.canvas}
                           onCompleteHuman={(task) =>
                             openHumanDialog(execution.id, {
                               id: task.taskId,

@@ -23,6 +23,7 @@ import type { EditorProps } from '@monaco-editor/react'
 import type {
   BusinessNodeConfig,
   ConductorWorkflowDef,
+  SchemaField,
   WorkflowNodeKind,
 } from '@workbench-workflow/contracts'
 import {
@@ -133,6 +134,8 @@ interface NodeConfigPanelProps {
   workflowName: string
   workflowEnabled: boolean
   publishedVersion: number | null
+  publishedVersionLabel?: string | null
+  publishedInputSchema: SchemaField[] | null
   publishedDefinition: ConductorWorkflowDef | null
   activeTab: NodeConfigPanelTab
   onActiveTabChange: (tab: NodeConfigPanelTab) => void
@@ -470,6 +473,8 @@ export function NodeConfigPanel({
   workflowName,
   workflowEnabled,
   publishedVersion,
+  publishedVersionLabel,
+  publishedInputSchema,
   publishedDefinition,
   activeTab,
   onActiveTabChange,
@@ -602,7 +607,7 @@ export function NodeConfigPanel({
             <Separator />
             <StartTriggerSection
               publishedVersion={publishedVersion}
-              startSchema={config.inputSchema}
+              startSchema={publishedInputSchema ?? []}
               workflowEnabled={workflowEnabled}
               workflowId={workflowId}
               workflowName={workflowName}
@@ -739,7 +744,7 @@ export function NodeConfigPanel({
                   : 'font-medium text-foreground'
               }
             >
-              {publishedVersion !== null ? `已发布 v${publishedVersion}` : '草稿'}
+              {publishedVersion !== null ? `已发布 v${publishedVersionLabel ?? publishedVersion}` : '草稿'}
             </span>
             <span>·</span>
             <span>{canvas.nodes.length} 个节点</span>

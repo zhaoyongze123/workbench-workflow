@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from '@tanstack/react-router'
+import { Cross2Icon, PlusCircledIcon } from '@radix-ui/react-icons'
 import { useQueryClient } from '@tanstack/react-query'
-import { AnimatePresence, motion } from 'motion/react'
+import { Link } from '@tanstack/react-router'
 import {
   flexRender,
   getCoreRowModel,
@@ -11,8 +11,10 @@ import {
   type SortingState,
   type VisibilityState,
 } from '@tanstack/react-table'
-import { Cross2Icon, PlusCircledIcon } from '@radix-ui/react-icons'
-import type { SchemaField } from '@workbench-workflow/contracts'
+import {
+  schemaFieldSchema,
+  type SchemaField,
+} from '@workbench-workflow/contracts'
 import {
   CheckIcon,
   ChevronDown,
@@ -24,7 +26,9 @@ import {
   Square,
   UserCheck,
 } from 'lucide-react'
+import { AnimatePresence, motion } from 'motion/react'
 import { toast } from 'sonner'
+import { cn } from '@/lib/utils'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -97,19 +101,19 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import {
-  DataTableBulkActions,
-  DataTableColumnHeader,
-  DataTablePagination,
-  DataTableViewOptions,
-} from '@/components/data-table'
-import {
   AnimatedIconTrigger,
   AnimatedRefreshIcon,
   AnimatedRotateCcwIcon,
   type AnimatedIconState,
 } from '@/components/animate-icons'
-import { EASE_SMOOTH } from '@/components/motion'
+import {
+  DataTableBulkActions,
+  DataTableColumnHeader,
+  DataTablePagination,
+  DataTableViewOptions,
+} from '@/components/data-table'
 import { Main } from '@/components/layout/main'
+import { EASE_SMOOTH } from '@/components/motion'
 import { RichResultView } from '@/components/rich-result-view'
 import { StatusIndicator } from '@/components/status-indicator'
 import * as opsApi from '@/features/operations/api'
@@ -133,7 +137,6 @@ import {
 import { getStartSchema } from '@/features/operations/start-input-form'
 import { useRunStream } from '@/features/operations/use-run-stream'
 import * as workflowsApi from '@/features/workflows/api/workflows-api'
-import { cn } from '@/lib/utils'
 import {
   ExecutionDetailSheet,
   type ExecutionDetailTab,
@@ -165,6 +168,9 @@ const STATUS_OPTIONS = [
   { value: 'RUNNING', label: '运行中' },
   { value: 'PAUSED', label: '已暂停' },
   { value: 'COMPLETED', label: '已完成' },
+  { value: 'FAILED', label: '失败' },
+  { value: 'TIMED_OUT', label: '超时' },
+  { value: 'UNKNOWN', label: '状态未知' },
   { value: 'UNSUCCESSFUL', label: '失败与超时' },
   { value: 'TERMINATED', label: '已终止' },
 ]
@@ -208,7 +214,10 @@ function SingleFacetFilter({
           {selected && (
             <>
               <Separator className='mx-1.5 h-4' orientation='vertical' />
-              <Badge className='rounded-sm px-1.5 font-normal' variant='secondary'>
+              <Badge
+                className='rounded-sm px-1.5 font-normal'
+                variant='secondary'
+              >
                 {selected.label}
               </Badge>
             </>
@@ -285,12 +294,14 @@ export function ExecutionsPage({
   const [rowSelection, setRowSelection] = useState<Record<string, boolean>>({})
   const [bulkCancelOpen, setBulkCancelOpen] = useState(false)
   const [bulkActing, setBulkActing] = useState(false)
-  const [rerunResults, setRerunResults] = useState<Array<{
-    runId: string
-    name: string
-    status: 'pending' | 'running' | 'success' | 'failed' | 'skipped'
-    message?: string
-  }>>([])
+  const [rerunResults, setRerunResults] = useState<
+    Array<{
+      runId: string
+      name: string
+      status: 'pending' | 'running' | 'success' | 'failed' | 'skipped'
+      message?: string
+    }>
+  >([])
   const [rerunReportOpen, setRerunReportOpen] = useState(false)
   const [refreshSuccess, setRefreshSuccess] = useState(false)
 
@@ -318,9 +329,9 @@ export function ExecutionsPage({
   const workflowsQuery = useWorkflowsQuery()
   const workflows = workflowsQuery.data ?? []
 
-  const filters = useMemo<opsApi.GlobalRunFilters & { keyword?: string }>(
+  const filters = useMemo<opsApi.GlobalRunFilters>(
     () => ({
-      status: search.status === 'FAILED' ? 'UNSUCCESSFUL' : search.status,
+      status: search.status,
       workflowId: search.workflowId,
       kind: search.kind,
       source: search.source,
@@ -330,11 +341,24 @@ export function ExecutionsPage({
       limit: pageSize,
       offset,
     }),
-    [search.status, search.workflowId, search.kind, search.source, search.from, search.to, search.keyword, pageSize, offset]
+    [
+      search.status,
+      search.workflowId,
+      search.kind,
+      search.source,
+      search.from,
+      search.to,
+      search.keyword,
+      pageSize,
+      offset,
+    ]
   )
 
   const runsQuery = useGlobalRunsQuery(filters)
-  const items = useMemo(() => runsQuery.data?.items ?? [], [runsQuery.data?.items])
+  const items = useMemo(
+    () => runsQuery.data?.items ?? [],
+    [runsQuery.data?.items]
+  )
   const total = runsQuery.data?.total ?? 0
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
 
@@ -377,7 +401,17 @@ export function ExecutionsPage({
 
   useEffect(() => {
     setRowSelection({})
-  }, [search.page, search.pageSize, search.status, search.workflowId, search.kind, search.source, search.from, search.to, search.keyword])
+  }, [
+    search.page,
+    search.pageSize,
+    search.status,
+    search.workflowId,
+    search.kind,
+    search.source,
+    search.from,
+    search.to,
+    search.keyword,
+  ])
 
   const updateFilter = (patch: Partial<ExecutionsSearch>) => {
     setRowSelection({})
@@ -448,7 +482,9 @@ export function ExecutionsPage({
   )
 
   const resolveNodeLabel = (nodeId: string): string => {
-    const node = workflowSnapshot?.canvas.nodes.find((item) => item.id === nodeId)
+    const node = workflowSnapshot?.canvas.nodes.find(
+      (item) => item.id === nodeId
+    )
     return node?.label ?? nodeId
   }
 
@@ -457,20 +493,21 @@ export function ExecutionsPage({
     referenceTaskName: string | null
     inputData: Record<string, unknown>
   }) => {
-    if (!workflowSnapshot) {
-      toast.error('本次运行没有流程快照，无法提交人工任务')
-      return
-    }
+    const taskSchema = schemaFieldSchema
+      .array()
+      .safeParse(task.inputData.outputSchema)
     const nodeId = task.referenceTaskName
       ? task.referenceTaskName.replace(/(__\d+)+$/, '')
       : ''
-    const nodeConfig = workflowSnapshot.business.nodes[nodeId]
+    const nodeConfig = workflowSnapshot?.business.nodes[nodeId]
     const humanConfig =
       nodeConfig && nodeConfig.kind === 'human' ? nodeConfig : undefined
     setHumanTask({
       taskId: task.taskId,
       nodeName: resolveNodeLabel(nodeId) || task.taskId,
-      outputSchema: humanConfig?.outputSchema ?? [],
+      outputSchema: taskSchema.success
+        ? taskSchema.data
+        : (humanConfig?.outputSchema ?? []),
       inputData: task.inputData,
     })
     setHumanOutput({})
@@ -513,7 +550,9 @@ export function ExecutionsPage({
               table.getIsAllPageRowsSelected() ||
               (table.getIsSomePageRowsSelected() && 'indeterminate')
             }
-            onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
+            onCheckedChange={(value) =>
+              table.toggleAllPageRowsSelected(!!value)
+            }
           />
         ),
         cell: ({ row }) => (
@@ -541,7 +580,10 @@ export function ExecutionsPage({
                 <span className='max-w-60 truncate font-medium'>
                   {run.workflowName ?? run.workflowId}
                 </span>
-                <Badge className='h-4 px-1 text-[10px] tabular-nums' variant='outline'>
+                <Badge
+                  className='h-4 px-1 text-[10px] tabular-nums'
+                  variant='outline'
+                >
                   v{run.versionLabel ?? run.workflowVersion}
                 </Badge>
               </div>
@@ -753,25 +795,45 @@ export function ExecutionsPage({
       runId: run.runId,
       name: run.workflowName ?? run.workflowId,
       status: run.kind === 'test' ? ('skipped' as const) : ('pending' as const),
-      ...(run.kind === 'test' ? { message: '草稿测试记录不可重跑，已跳过' } : {}),
+      ...(run.kind === 'test'
+        ? { message: '草稿测试记录不可重跑，已跳过' }
+        : {}),
     }))
     setRerunResults(initialResults)
     setRerunReportOpen(true)
     setBulkActing(true)
     try {
       for (const run of selectedProductionRuns) {
-        setRerunResults((current) => current.map((item) =>
-          item.runId === run.runId ? { ...item, status: 'running' } : item
-        ))
+        setRerunResults((current) =>
+          current.map((item) =>
+            item.runId === run.runId ? { ...item, status: 'running' } : item
+          )
+        )
         try {
           const result = await opsApi.rerunRun(run.runId)
-          setRerunResults((current) => current.map((item) =>
-            item.runId === run.runId ? { ...item, status: 'success', message: `新运行 ${result.runId}` } : item
-          ))
+          setRerunResults((current) =>
+            current.map((item) =>
+              item.runId === run.runId
+                ? {
+                    ...item,
+                    status: 'success',
+                    message: `新运行 ${result.runId}`,
+                  }
+                : item
+            )
+          )
         } catch (err) {
-          setRerunResults((current) => current.map((item) =>
-            item.runId === run.runId ? { ...item, status: 'failed', message: err instanceof Error ? err.message : String(err) } : item
-          ))
+          setRerunResults((current) =>
+            current.map((item) =>
+              item.runId === run.runId
+                ? {
+                    ...item,
+                    status: 'failed',
+                    message: err instanceof Error ? err.message : String(err),
+                  }
+                : item
+            )
+          )
         }
       }
       await invalidateRunData(queryClient)
@@ -803,12 +865,12 @@ export function ExecutionsPage({
 
   const hasFilters = Boolean(
     keyword.trim() ||
-      search.status ||
-      search.workflowId ||
-      search.kind ||
-      search.source ||
-      search.from ||
-      search.to
+    search.status ||
+    search.workflowId ||
+    search.kind ||
+    search.source ||
+    search.from ||
+    search.to
   )
 
   const startSchema = getStartSchema(workflowSnapshot?.business)
@@ -816,14 +878,11 @@ export function ExecutionsPage({
     Object.keys(detail?.input ?? {}).map((name) => [name, name])
   )
   for (const field of startSchema) {
-    inputLabels[field.name] = field.label?.trim() || field.description?.trim() || field.name
+    inputLabels[field.name] =
+      field.label?.trim() || field.description?.trim() || field.name
   }
   const outputLabels = useMemo(() => {
-    const map: Record<string, string> = Object.fromEntries(
-      (detail?.tasks ?? []).flatMap((task) =>
-        Object.keys(task.outputData ?? {}).map((name) => [name, name])
-      )
-    )
+    const map: Record<string, string> = {}
     const nodes = workflowSnapshot?.business.nodes
     if (!nodes) return map
     for (const config of Object.values(nodes)) {
@@ -842,7 +901,7 @@ export function ExecutionsPage({
       }
     }
     return map
-  }, [detail?.tasks, workflowSnapshot])
+  }, [workflowSnapshot])
   const pendingTasks = detail
     ? detail.tasks.filter((task) => isPendingHumanTask(task))
     : []
@@ -885,27 +944,22 @@ export function ExecutionsPage({
             placeholder='搜索工作流或 Run ID...'
             value={keyword}
           />
-          <Input
-            aria-label='开始日期'
-            className='h-8 w-full sm:w-36'
-            max={search.to?.slice(0, 10)}
-            onChange={(event) => updateFilter({ from: event.target.value || undefined })}
-            type='date'
-            value={search.from?.slice(0, 10) ?? ''}
-          />
-          <Input
-            aria-label='结束日期'
-            className='h-8 w-full sm:w-36'
-            min={search.from?.slice(0, 10)}
-            onChange={(event) => updateFilter({ to: event.target.value || undefined })}
-            type='date'
-            value={search.to?.slice(0, 10) ?? ''}
-          />
+          {(search.from || search.to) && (
+            <Button
+              className='h-8 text-xs'
+              variant='outline'
+              onClick={() => updateFilter({ from: undefined, to: undefined })}
+            >
+              {search.from ? formatDateTime(search.from) : '开始'} 至{' '}
+              {search.to ? formatDateTime(search.to) : '现在'}
+              <Cross2Icon aria-label='清除时间范围' />
+            </Button>
+          )}
           <SingleFacetFilter
             onChange={(status) => updateFilter({ status })}
             options={STATUS_OPTIONS}
             title='状态'
-            value={search.status === 'FAILED' ? 'UNSUCCESSFUL' : search.status}
+            value={search.status}
           />
           <SingleFacetFilter
             onChange={(workflowId) => updateFilter({ workflowId })}
@@ -1087,7 +1141,9 @@ export function ExecutionsPage({
                     <div className='text-muted-foreground tabular-nums'>
                       {formatRelativeTime(run.createdAt)} · {run.tasks.length}{' '}
                       步
-                      {duration !== null ? ` · ${formatDuration(duration)}` : ''}
+                      {duration !== null
+                        ? ` · ${formatDuration(duration)}`
+                        : ''}
                     </div>
                     <div className='flex flex-wrap gap-2'>
                       <Button
@@ -1128,7 +1184,9 @@ export function ExecutionsPage({
             <AnimatedRotateCcwIcon className='size-3.5' />
             重新执行
             {selectedRuns.some((run) => run.kind === 'test') && (
-              <span className='ms-1 text-muted-foreground'>（测试记录将跳过）</span>
+              <span className='ms-1 text-muted-foreground'>
+                （测试记录将跳过）
+              </span>
             )}
           </Button>
         </AnimatedIconTrigger>
@@ -1203,25 +1261,55 @@ export function ExecutionsPage({
           <DialogHeader>
             <DialogTitle>批量重新执行结果</DialogTitle>
             <DialogDescription>
-              正式运行已逐项处理；草稿测试记录不会进入正式执行。
+              仅重新执行正式运行，草稿测试记录自动跳过。
             </DialogDescription>
           </DialogHeader>
           <div className='flex flex-col gap-2'>
             {rerunResults.map((item) => (
-              <div className='flex flex-col gap-1 rounded-md border p-3 sm:flex-row sm:items-center sm:justify-between' key={item.runId}>
+              <div
+                className='flex flex-col gap-1 rounded-md border p-3 sm:flex-row sm:items-center sm:justify-between'
+                key={item.runId}
+              >
                 <div className='min-w-0'>
-                  <div className='truncate text-sm font-medium'>{item.name}</div>
-                  <div className='truncate font-mono text-xs text-muted-foreground'>{item.runId}</div>
-                  {item.message && <div className='mt-1 break-words text-xs text-muted-foreground'>{item.message}</div>}
+                  <div className='truncate text-sm font-medium'>
+                    {item.name}
+                  </div>
+                  <div className='truncate font-mono text-xs text-muted-foreground'>
+                    {item.runId}
+                  </div>
+                  {item.message && (
+                    <div className='mt-1 text-xs break-words text-muted-foreground'>
+                      {item.message}
+                    </div>
+                  )}
                 </div>
-                <Badge variant={item.status === 'failed' ? 'destructive' : item.status === 'success' ? 'default' : 'secondary'}>
-                  {{ pending: '等待', running: '处理中', success: '已启动', failed: '失败', skipped: '已跳过' }[item.status]}
+                <Badge
+                  variant={
+                    item.status === 'failed'
+                      ? 'destructive'
+                      : item.status === 'success'
+                        ? 'default'
+                        : 'secondary'
+                  }
+                >
+                  {
+                    {
+                      pending: '等待',
+                      running: '处理中',
+                      success: '已启动',
+                      failed: '失败',
+                      skipped: '已跳过',
+                    }[item.status]
+                  }
                 </Badge>
               </div>
             ))}
           </div>
           <DialogFooter>
-            <Button disabled={bulkActing} onClick={() => setRerunReportOpen(false)}>
+            <Button
+              disabled={bulkActing}
+              onClick={() => setRerunReportOpen(false)}
+            >
               关闭
             </Button>
           </DialogFooter>
@@ -1238,7 +1326,8 @@ export function ExecutionsPage({
           <DialogHeader>
             <DialogTitle>处理人工任务</DialogTitle>
             <DialogDescription>
-              步骤「{humanTask?.nodeName}」正在等待人工确认，提交后流程将继续执行。
+              步骤「{humanTask?.nodeName}
+              」正在等待人工确认，提交后流程将继续执行。
             </DialogDescription>
           </DialogHeader>
           {humanTask && (

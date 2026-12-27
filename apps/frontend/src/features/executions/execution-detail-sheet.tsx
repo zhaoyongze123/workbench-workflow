@@ -1,6 +1,5 @@
 import { lazy, Suspense } from 'react'
 import { Link } from '@tanstack/react-router'
-import { motion } from 'motion/react'
 import {
   ChevronDown,
   ExternalLink,
@@ -8,11 +7,7 @@ import {
   UserCheck,
   XCircle,
 } from 'lucide-react'
-import {
-  AnimatedIconTrigger,
-  AnimatedRotateCcwIcon,
-} from '@/components/animate-icons'
-import { AnimatedCopyButton, SPRING_SNAPPY } from '@/components/motion'
+import { motion } from 'motion/react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -30,6 +25,11 @@ import {
 } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  AnimatedIconTrigger,
+  AnimatedRotateCcwIcon,
+} from '@/components/animate-icons'
+import { AnimatedCopyButton, SPRING_SNAPPY } from '@/components/motion'
 import { RichResultView } from '@/components/rich-result-view'
 import { StatusIndicator } from '@/components/status-indicator'
 import {
@@ -113,7 +113,7 @@ export function ExecutionDetailSheet({
         className='flex h-full w-full max-w-[calc(100vw-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl lg:max-w-2xl'
         side='right'
       >
-        <div className='shrink-0 border-b bg-background px-5 pt-4 pb-3 pr-12'>
+        <div className='shrink-0 border-b bg-background px-5 pt-4 pr-12 pb-3'>
           <SheetHeader className='p-0'>
             <div className='flex flex-wrap items-center gap-2'>
               <SheetTitle>运行详情</SheetTitle>
@@ -199,20 +199,22 @@ export function ExecutionDetailSheet({
                     重试失败步骤
                   </Button>
                 )}
-                {detail.kind === 'production' && <AnimatedIconTrigger
-                  asChild
-                  state={acting === 'rerun' ? 'loading' : 'idle'}
-                >
-                  <Button
-                    disabled={acting !== null}
-                    onClick={() => onAction('rerun')}
-                    size='sm'
-                    variant='outline'
+                {detail.kind === 'production' && (
+                  <AnimatedIconTrigger
+                    asChild
+                    state={acting === 'rerun' ? 'loading' : 'idle'}
                   >
-                    <AnimatedRotateCcwIcon className='size-3.5' />
-                    重新执行
-                  </Button>
-                </AnimatedIconTrigger>}
+                    <Button
+                      disabled={acting !== null}
+                      onClick={() => onAction('rerun')}
+                      size='sm'
+                      variant='outline'
+                    >
+                      <AnimatedRotateCcwIcon className='size-3.5' />
+                      重新执行
+                    </Button>
+                  </AnimatedIconTrigger>
+                )}
                 {isActiveRunStatus(detail.status) && (
                   <Button
                     disabled={acting !== null}
@@ -254,12 +256,11 @@ export function ExecutionDetailSheet({
           </div>
         ) : detail ? (
           <div className='flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4'>
-
             {!definitionSnapshot && (
               <Alert>
                 <AlertTitle>本次运行没有保存流程快照</AlertTitle>
                 <AlertDescription>
-                  拓扑和配置字段标签无法按历史版本还原；下方仍展示本次运行实际记录的输入、输出与任务。
+                  无法还原当时的拓扑和字段标签。下方展示本次运行记录的输入、输出与任务。
                 </AlertDescription>
               </Alert>
             )}
@@ -364,9 +365,7 @@ export function ExecutionDetailSheet({
                     </CollapsibleTrigger>
                     <CollapsibleContent className='mt-2 flex flex-col gap-3 text-xs'>
                       <div className='flex flex-wrap items-center gap-2'>
-                        <span className='text-muted-foreground'>
-                          运行 ID：
-                        </span>
+                        <span className='text-muted-foreground'>运行 ID：</span>
                         <span className='font-mono break-all'>
                           {detail.runId}
                         </span>

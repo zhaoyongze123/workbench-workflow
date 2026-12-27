@@ -16,7 +16,6 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import * as opsApi from '@/features/operations/api'
 import {
-  getStartSchema,
   initialRawValues,
   rawToStartInput,
   StartInputFields,
@@ -45,6 +44,7 @@ export function TriggerFireDialog({
   onTriggered,
 }: TriggerFireDialogProps) {
   const navigate = useNavigate()
+  const [expectedVersion, setExpectedVersion] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [fields, setFields] = useState<SchemaField[]>([])
   const [entries, setEntries] = useState<
@@ -59,24 +59,24 @@ export function TriggerFireDialog({
     let cancelled = false
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true)
+    setExpectedVersion(null)
+    setError(null)
     workflowsApi
       .getWorkflow(trigger.workflowId)
       .then((workflow) => {
         if (cancelled) return
-        const form = buildFireForm(
-          trigger,
-          getStartSchema(workflow.business)
-        )
+        if (!workflow.publishedVersion || !workflow.publishedInputSchema) {
+          throw new Error('请先发布工作流')
+        }
+        setExpectedVersion(workflow.publishedVersion)
+        const form = buildFireForm(trigger, workflow.publishedInputSchema)
         setFields(form.fields)
         setEntries(form.entries)
         setRaw(initialRawValues(form.fields))
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return
-        const form = buildFireForm(trigger, [])
-        setFields(form.fields)
-        setEntries(form.entries)
-        setRaw({})
+        setError(err instanceof Error ? err.message : '读取正式版本失败')
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -89,6 +89,7 @@ export function TriggerFireDialog({
   const conversion = rawToStartInput(fields, raw)
 
   const submit = async () => {
+    if (!expectedVersion) return
     if (!conversion.valid) {
       setShowErrors(true)
       setError('请填写必填字段并修正格式错误')
@@ -104,7 +105,11 @@ export function TriggerFireDialog({
     setFiring(true)
     setError(null)
     try {
-      const result = await opsApi.fireTrigger(trigger.id, payload)
+      const result = await opsApi.fireTrigger(
+        trigger.id,
+        payload,
+        expectedVersion
+      )
       await onTriggered()
       onOpenChange(false)
       toast.success('已触发运行', {
@@ -146,7 +151,7 @@ export function TriggerFireDialog({
             <Skeleton className='h-10 w-full' />
             <Skeleton className='h-20 w-full' />
           </div>
-        ) : fields.length > 0 ? (
+        ) : !expectedVersion ? null : fields.length > 0 ? (
           <StartInputFields
             errors={conversion.errors}
             idPrefix='trigger-fire'
@@ -177,7 +182,10 @@ export function TriggerFireDialog({
           >
             取消
           </Button>
-          <Button disabled={firing || loading} onClick={() => void submit()}>
+          <Button
+            disabled={firing || loading || !expectedVersion}
+            onClick={() => void submit()}
+          >
             {firing && <Spinner data-icon='inline-start' />}
             触发运行
           </Button>

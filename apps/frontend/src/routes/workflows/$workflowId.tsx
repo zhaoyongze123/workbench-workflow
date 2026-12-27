@@ -19,7 +19,7 @@ function WorkflowEditorRoute() {
   const workflowQuery = useWorkflowDetailQuery(workflowId)
   const workflowsQuery = useWorkflowsQuery()
 
-  if (workflowQuery.isError) {
+  if (workflowQuery.isError && !workflowQuery.data) {
     const message =
       workflowQuery.error instanceof Error
         ? workflowQuery.error.message

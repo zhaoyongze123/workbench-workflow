@@ -7,6 +7,7 @@ export interface DashboardSummary {
   runs: {
     total: number
     last24h: number
+    windowStart: string
     production: number
     test: number
     recentWindowTotal: number
@@ -14,6 +15,8 @@ export interface DashboardSummary {
     completed: number
     failed: number
     paused: number
+    cancelled: number
+    unknown: number
   }
   humanTasks: { pending: number }
   triggers: { total: number; enabled: number }
@@ -57,6 +60,7 @@ export interface RunListResponse {
 }
 
 export interface GlobalRunFilters {
+  keyword?: string
   workflowId?: string
   status?: string
   kind?: string
@@ -170,7 +174,7 @@ export interface TriggerRecordView {
   triggerName: string | null
   runId: string | null
   source: string
-  status: 'accepted' | 'rejected'
+  status: 'accepted' | 'rejected' | 'pending' | 'unknown'
   reason: string | null
   input: Record<string, unknown> | null
   createdAt: string
@@ -226,11 +230,12 @@ export function deleteTrigger(triggerId: string): Promise<void> {
 
 export function fireTrigger(
   triggerId: string,
-  input: Record<string, unknown>
+  input: Record<string, unknown>,
+  expectedVersion: number
 ): Promise<{ runId: string; workflowId: string; workflowVersion: number }> {
   return apiRequest(`/api/triggers/${triggerId}/fire`, {
     method: 'POST',
-    body: JSON.stringify({ input }),
+    body: JSON.stringify({ input, expectedVersion }),
   })
 }
 

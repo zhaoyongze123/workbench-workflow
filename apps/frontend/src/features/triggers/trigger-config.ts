@@ -450,6 +450,7 @@ export function buildFireForm(
       const path = typeof rawPath === 'string' ? rawPath : targetKey
       entries.push({ targetKey, path })
       fields.push({
+        ...base,
         name: targetKey,
         type: base?.type ?? 'string',
         required: base?.required ?? true,

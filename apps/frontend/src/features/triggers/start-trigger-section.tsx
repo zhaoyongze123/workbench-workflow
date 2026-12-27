@@ -119,6 +119,12 @@ export function StartTriggerSection({
     return map
   }, [records])
 
+  useEffect(() => {
+    if (!records.some(({status}) => status === 'pending' || status === 'unknown')) return
+    const timer = window.setInterval(() => void load(false), 15000)
+    return () => window.clearInterval(timer)
+  }, [records, load])
+
   const canCreate = publishedVersion !== null && workflowEnabled
 
   const copyText = (text: string, label: string) => {
@@ -310,12 +316,10 @@ export function StartTriggerSection({
                     <span className='text-muted-foreground'>最近触发：</span>
                     <Badge
                       variant={
-                        latest.status === 'accepted'
-                          ? 'secondary'
-                          : 'destructive'
+                        latest.status === 'rejected' ? 'destructive' : 'secondary'
                       }
                     >
-                      {latest.status === 'accepted' ? '已受理' : '已拒绝'}
+                      {triggerStatusLabel[latest.status]}
                     </Badge>
                     <span className='text-muted-foreground'>
                       {formatRelativeTime(latest.createdAt)}
@@ -328,16 +332,17 @@ export function StartTriggerSection({
                       >
                         查看运行
                       </Link>
-                    ) : (
-                      <span className='text-destructive'>
+                    ) : latest.reason ? (
+                      <span className={latest.status === 'rejected' ? 'text-destructive' : 'text-muted-foreground'}>
                         {readableTriggerReason(latest.reason)}
                       </span>
-                    )}
+                    ) : null}
                   </div>
                 )}
 
                 <div className='flex flex-wrap items-center gap-1.5'>
                   <Button
+                    disabled={!canCreate || !trigger.enabled}
                     onClick={() => setFireTarget(trigger)}
                     size='sm'
                     variant='outline'
@@ -401,12 +406,10 @@ export function StartTriggerSection({
                   <div className='flex flex-wrap items-center gap-1.5'>
                     <Badge
                       variant={
-                        record.status === 'accepted'
-                          ? 'secondary'
-                          : 'destructive'
+                        record.status === 'rejected' ? 'destructive' : 'secondary'
                       }
                     >
-                      {record.status === 'accepted' ? '已受理' : '已拒绝'}
+                      {triggerStatusLabel[record.status]}
                     </Badge>
                     <span className='text-muted-foreground'>
                       {record.triggerName ?? '—'} ·{' '}
@@ -422,9 +425,9 @@ export function StartTriggerSection({
                       </Link>
                     )}
                   </div>
-                  {record.status !== 'accepted' && (
-                    <span className='text-destructive'>
-                      {readableTriggerReason(record.reason)}
+                  {record.reason && record.status !== 'accepted' && (
+                    <span className={record.status === 'rejected' ? 'text-destructive' : 'text-muted-foreground'}>
+                      {record.status === 'unknown' ? record.reason : readableTriggerReason(record.reason)}
                     </span>
                   )}
                 </div>
@@ -474,3 +477,10 @@ export function StartTriggerSection({
     </div>
   )
 }
+
+const triggerStatusLabel = {
+  accepted: '已受理',
+  rejected: '已拒绝',
+  pending: '受理中',
+  unknown: '结果待核对',
+} as const

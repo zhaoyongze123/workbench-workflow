@@ -332,6 +332,7 @@ export function WorkflowToolbar({
     nodeId?: string
     expectedVersion?: number
     expectedInputSchema?: SchemaField[] | null
+    expectedLabel?: string | null
   }>({ open: false, mode: 'test-draft' })
 
   const selectionCount = selectedNodeIds.length + selectedEdgeIds.length
@@ -456,23 +457,23 @@ export function WorkflowToolbar({
 
   return (
     <>
-      <header className='flex h-16 shrink-0 items-center gap-2 border-b bg-background px-4'>
+      <header className='flex shrink-0 flex-wrap items-center gap-x-1 gap-y-1 border-b bg-background px-2 py-2 sm:gap-x-2 sm:px-4 lg:h-16 lg:flex-nowrap'>
         <SidebarTrigger className='max-md:scale-125' variant='outline' />
         <Separator className='h-6' orientation='vertical' />
 
-        <Breadcrumb className='min-w-0'>
-          <BreadcrumbList>
-            <BreadcrumbItem className='hidden sm:inline-flex'>
+        <Breadcrumb className='min-w-0 max-lg:flex-1'>
+          <BreadcrumbList className='flex-nowrap'>
+            <BreadcrumbItem className='hidden lg:inline-flex'>
               <BreadcrumbLink asChild>
                 <Link to='/workflows'>流程中心</Link>
               </BreadcrumbLink>
             </BreadcrumbItem>
-            <BreadcrumbSeparator className='hidden sm:inline-flex' />
-            <BreadcrumbItem className='min-w-0'>
+            <BreadcrumbSeparator className='hidden lg:inline-flex' />
+            <BreadcrumbItem className='max-w-full min-w-0'>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
-                    className='h-7 max-w-[220px] gap-1 px-2 text-sm font-medium'
+                    className='h-7 max-w-full min-w-0 gap-1 px-1 text-sm font-medium lg:max-w-[220px] lg:px-2'
                     size='sm'
                     variant='ghost'
                   >
@@ -518,7 +519,7 @@ export function WorkflowToolbar({
           </BreadcrumbList>
         </Breadcrumb>
 
-        <div className='hidden items-center gap-2 text-xs text-muted-foreground tabular-nums md:flex'>
+        <div className='flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground tabular-nums max-lg:order-last max-lg:w-full max-lg:ps-1 lg:flex-nowrap lg:whitespace-nowrap max-lg:[&>span:first-child]:hidden'>
           <span>·</span>
           <span
             className={
@@ -575,13 +576,13 @@ export function WorkflowToolbar({
           ) : null}
         </div>
 
-        <div className='ms-auto flex items-center gap-2'>
+        <div className='ms-auto flex shrink-0 items-center gap-1 sm:gap-2'>
           {hasIssues && (
             <Button
               className={
                 validationSummary.errors > 0
-                  ? 'text-destructive'
-                  : 'text-amber-600 dark:text-amber-400'
+                  ? 'hidden text-destructive md:inline-flex'
+                  : 'hidden text-amber-600 md:inline-flex dark:text-amber-400'
               }
               onClick={() => void onValidate()}
               size='sm'
@@ -602,7 +603,10 @@ export function WorkflowToolbar({
               type='button'
               variant='outline'
             >
-              <FlaskConical data-icon='inline-start' />
+              <FlaskConical
+                className='hidden sm:inline'
+                data-icon='inline-start'
+              />
               测试
             </Button>
             <DropdownMenu>
@@ -646,13 +650,16 @@ export function WorkflowToolbar({
                 <DropdownMenuSeparator />
                 <DropdownMenuGroup>
                   <DropdownMenuItem
-                    disabled={publishedVersion === null}
+                    disabled={
+                      publishedVersion === null || !publishedInputSchema
+                    }
                     onSelect={() =>
                       setRunDialog({
                         open: true,
                         mode: 'formal',
                         expectedVersion: publishedVersion ?? undefined,
                         expectedInputSchema: publishedInputSchema,
+                        expectedLabel: publishedVersionLabel,
                       })
                     }
                   >
@@ -751,7 +758,9 @@ export function WorkflowToolbar({
             <PanelRight />
           </Button>
 
-          <ThemeSwitch />
+          <div className='hidden sm:block'>
+            <ThemeSwitch />
+          </div>
         </div>
       </header>
 
@@ -765,10 +774,10 @@ export function WorkflowToolbar({
         onOpenChange={(open) => setRunDialog((prev) => ({ ...prev, open }))}
         onRun={(input) => {
           if (runDialog.mode === 'formal') {
-            return onRun(
-              input,
-              runDialog.expectedVersion ?? publishedVersion ?? 0
-            )
+            if (!runDialog.expectedVersion || !runDialog.expectedInputSchema) {
+              return Promise.reject(new Error('正式版本不可用，请刷新后重试'))
+            }
+            return onRun(input, runDialog.expectedVersion)
           }
           return onTestRun(
             input,
@@ -781,7 +790,7 @@ export function WorkflowToolbar({
         submitLabel={runDialog.mode === 'formal' ? '启动运行' : '开始测试'}
         title={
           runDialog.mode === 'formal'
-            ? `运行正式版 ${formatWorkflowVersion(publishedVersion, publishedVersionLabel)}`
+            ? `运行正式版 ${formatWorkflowVersion(runDialog.expectedVersion, runDialog.expectedLabel)}`
             : runDialog.mode === 'test-node'
               ? `单步测试：${selectedNode?.label ?? ''}`
               : '测试当前草稿'
