@@ -426,8 +426,35 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
         },
         {
           scope: 'workflow.execute',
-          description: '在 Workbench 交互式站内信卡片中重试失败的工作流运行',
-          endpoints: ['POST /api/open/notifications/runs/retry'],
+          description: '在 Workbench 交互式站内信卡片中重试或响应工作流人工介入',
+          endpoints: [
+            'POST /api/open/notifications/runs/retry',
+            'POST /api/open/notifications/interventions/respond',
+          ],
+        },
+        {
+          scope: 'workflow.ax.read',
+          description: 'AX: 读取工作流上下文、编排规范、分级蓝图及运行诊断结果',
+          endpoints: [
+            'POST /api/open/ax/workflows/context',
+            'POST /api/open/ax/workflows/guide',
+            'POST /api/open/ax/workflows/get',
+            'POST /api/open/ax/workflows/runs/inspect',
+          ],
+        },
+        {
+          scope: 'workflow.ax.write',
+          description: 'AX: 通过声明式蓝图或增量补丁创建、修改与发布工作流',
+          endpoints: [
+            'POST /api/open/ax/workflows/blueprint/save',
+            'POST /api/open/ax/workflows/blueprint/patch',
+            'POST /api/open/ax/workflows/publish',
+          ],
+        },
+        {
+          scope: 'workflow.ax.execute',
+          description: 'AX: 试跑工作流草稿或启动正式版运行',
+          endpoints: ['POST /api/open/ax/workflows/runs/execute'],
         },
         {
           scope: 'users.sync',

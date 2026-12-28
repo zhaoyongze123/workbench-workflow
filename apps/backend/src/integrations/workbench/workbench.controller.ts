@@ -15,8 +15,11 @@ import {
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   WorkbenchIdentities,
+  WorkbenchRegistry,
   WorkbenchScope,
 } from '@basilos-ai/workbench-sdk/nestjs';
+
+type OpenApiDoc = Parameters<WorkbenchRegistry['openApi']>[0];
 import {
   WorkbenchAuthGuard,
   type WorkbenchAuthenticatedRequest,
@@ -31,16 +34,32 @@ import {
 @ApiTags('workbench')
 @Controller()
 export class WorkbenchController {
+  private static openApiDoc: OpenApiDoc | null = null;
+
+  static setOpenApiDocument(doc: OpenApiDoc): void {
+    WorkbenchController.openApiDoc = doc;
+  }
+
   constructor(
     @Inject(WORKBENCH_PLATFORM_PORT)
     private readonly platform: WorkbenchPlatformPort,
     private readonly sdkBridge: WorkbenchSdkBridge,
+    private readonly registry: WorkbenchRegistry,
   ) {}
 
   @Get('workbench/manifest')
   @ApiOperation({ summary: '获取应用 Open API 与 Scope 声明清单' })
   getManifest() {
     return this.platform.getAppManifest();
+  }
+
+  @Get('workbench/openapi.json')
+  @ApiOperation({ summary: '导出带 x-workbench-scopes 与 @ExposeApi 元数据的 Workbench OpenAPI 合同' })
+  getWorkbenchOpenApi() {
+    if (!WorkbenchController.openApiDoc) {
+      return this.registry.getManifest();
+    }
+    return this.registry.openApi(WorkbenchController.openApiDoc);
   }
 
   @Get('workbench/status')

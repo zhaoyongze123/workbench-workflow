@@ -485,8 +485,12 @@ export class InboxActionsController {
     scope: 'workflow.execute',
     identities: ['user_delegated'],
     notification: true,
-    name: '重试失败的工作流运行',
-    description: '在 Workbench 收件箱交互卡片中直接重试失败的工作流实例',
+    name: '在站内信交互卡片中执行工作流操作',
+    description: '通过 Workbench 收件箱交互卡片重试失败运行或提交人工确认',
+    actionDisplayNames: {
+      'zh-CN': '从断点继续工作流',
+      'en-US': 'Retry workflow from checkpoint',
+    },
   })
   @ApiOperation({ summary: 'Workbench 交互式站内信回调：重试失败的工作流运行' })
   retryFromInbox(
@@ -508,8 +512,12 @@ export class InboxActionsController {
     scope: 'workflow.execute',
     identities: ['user_delegated'],
     notification: true,
-    name: '确认 Agent 人工介入并继续执行',
-    description: '在 Workbench 收件箱交互卡片中选择方案或填写补充信息后沿用原会话继续执行',
+    name: '在站内信交互卡片中执行工作流操作',
+    description: '通过 Workbench 收件箱交互卡片重试失败运行或提交人工确认',
+    actionDisplayNames: {
+      'zh-CN': '确认人工介入并继续执行',
+      'en-US': 'Respond to workflow intervention',
+    },
   })
   @ApiOperation({ summary: 'Workbench 交互式站内信回调：人工介入确认并同会话续跑' })
   respondInterventionFromInbox(

@@ -6,6 +6,7 @@ import { CommonModule } from './common/common.module.js';
 import { DatabaseModule } from './common/database/database.module.js';
 import { PlatformExceptionFilter } from './common/filters/platform-exception.filter.js';
 import { AgentsModule } from './agents/agents.module.js';
+import { AxModule } from './ax/ax.module.js';
 import { CapabilitiesModule } from './capabilities/capabilities.module.js';
 import { DashboardModule } from './dashboard/dashboard.module.js';
 import { ExecutionsModule } from './executions/executions.module.js';
@@ -34,6 +35,7 @@ import { WorkflowsModule } from './workflows/workflows.module.js';
     IntegrationsModule,
     WorkflowsModule,
     AgentsModule,
+    AxModule,
     ExecutionsModule,
     TriggersModule,
     CapabilitiesModule,

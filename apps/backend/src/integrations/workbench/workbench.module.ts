@@ -1,7 +1,8 @@
 import { Global, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { DiscoveryModule } from '@nestjs/core';
+import { DiscoveryModule, DiscoveryService, Reflector } from '@nestjs/core';
 import { WorkbenchClient } from '@basilos-ai/workbench-sdk';
+import { WorkbenchRegistry } from '@basilos-ai/workbench-sdk/nestjs';
 import { DeepSeekAgentAdapter } from './deepseek.adapter.js';
 import { WorkbenchAuthGuard } from './workbench-auth.guard.js';
 import { WorkbenchController } from './workbench.controller.js';
@@ -67,6 +68,20 @@ import {
         });
       },
     },
+    {
+      provide: WorkbenchRegistry,
+      inject: [DiscoveryService, Reflector, WorkbenchClient],
+      useFactory: (
+        discovery: DiscoveryService,
+        reflector: Reflector,
+        client: WorkbenchClient,
+      ) =>
+        new WorkbenchRegistry(discovery, reflector, client, {
+          url: 'https://workbench.local',
+          globalPrefix: 'api',
+          contractOnly: true,
+        }),
+    },
     WorkbenchSdkBridge,
     WorkbenchAuthGuard,
     WorkbenchOpenApiGuard,
@@ -93,8 +108,23 @@ import {
   ],
   exports: [
     WorkbenchClient,
+    WorkbenchRegistry,
     WORKBENCH_PORT,
     WORKBENCH_PLATFORM_PORT,
+    {
+      provide: WorkbenchRegistry,
+      inject: [DiscoveryService, Reflector, WorkbenchClient],
+      useFactory: (
+        discovery: DiscoveryService,
+        reflector: Reflector,
+        client: WorkbenchClient,
+      ) =>
+        new WorkbenchRegistry(discovery, reflector, client, {
+          url: 'https://workbench.local',
+          globalPrefix: 'api',
+          contractOnly: true,
+        }),
+    },
     WorkbenchSdkBridge,
     WorkbenchAuthGuard,
     WorkbenchOpenApiGuard,

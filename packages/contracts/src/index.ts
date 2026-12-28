@@ -7,4 +7,5 @@ export * from './visibility.js';
 export * from './compiler.js';
 export * from './validation.js';
 export * from './transfer.js';
+export * from './blueprint.js';
 
