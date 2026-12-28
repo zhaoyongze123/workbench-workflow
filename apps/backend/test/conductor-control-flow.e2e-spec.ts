@@ -909,6 +909,10 @@ describe('Conductor 控制流真实端到端回归测试', () => {
         expect(agentIds).toContain('finance-agent');
         expect(agentIds).toContain('legal-agent');
         expect(agentIds[agentIds.length - 1]).toBe('summary-agent');
+        const summaryCall = stubWorkbench.calls.find((call) => call.agentId === 'summary-agent');
+        expect(summaryCall?.upstreamHandoff?.join_1).toMatchObject({
+          output: { financeNote: 'finance-ok', riskLevel: 'low' },
+        });
       } finally {
         await deleteWorkflowQuietly(app, workflowId);
       }

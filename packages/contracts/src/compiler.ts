@@ -3,6 +3,7 @@ import {
   businessConfigSchema,
   type BusinessNodeConfig,
   type WorkbenchBusinessConfig,
+  type WorkflowDraft,
 } from './business.js';
 import {
   CONDUCTOR_SCHEMA_VERSION,
@@ -81,6 +82,31 @@ export interface CompiledWorkflow {
 type WorkflowTask = Record<string, unknown>;
 type CanvasNode = EditorCanvasDocument['nodes'][number];
 type CanvasEdge = EditorCanvasDocument['edges'][number];
+
+/**
+ * 返回 Agent 的直接上游自动交接来源。编译器和编辑器预览共用此规则，
+ * 只交接 Agent、Human、Supervisor、Join 的真实节点输出。
+ */
+export function getAgentHandoffSources(
+  draft: WorkflowDraft,
+  nodeId: string,
+  nodeIndex?: ReadonlyMap<EntityId, CanvasNode>,
+): CanvasNode[] {
+  const target = draft.canvas.nodes.find((node) => node.id === nodeId);
+  const targetConfig = draft.business.nodes[nodeId];
+  if (
+    !target ||
+    target.kind !== 'agent' ||
+    targetConfig?.kind !== 'agent' ||
+    targetConfig.inheritUpstream === false
+  ) return [];
+
+  const handoffKinds = new Set(['agent', 'human', 'supervisor', 'join']);
+  return draft.canvas.edges
+    .filter((edge) => edge.target === nodeId)
+    .map((edge) => nodeIndex?.get(edge.source) ?? draft.canvas.nodes.find((node) => node.id === edge.source))
+    .filter((source): source is CanvasNode => Boolean(source && handoffKinds.has(source.kind)));
+}
 
 function sanitizeLoopVarSegment(segment: string): string {
   return segment.replace(/[^a-zA-Z0-9_]/g, '_');
@@ -304,6 +330,7 @@ class DraftCompiler {
   private readonly incoming = new Map<EntityId, CanvasEdge[]>();
   private readonly order = new Map<EntityId, number>();
   private readonly visited = new Set<EntityId>();
+  private readonly draft: WorkflowDraft;
   private readonly startId: EntityId;
   private readonly endId: EntityId;
   private postDominatorsCache: Map<EntityId, Set<EntityId>> | null = null;
@@ -321,6 +348,7 @@ class DraftCompiler {
     private readonly business: WorkbenchBusinessConfig,
     private readonly visibility: ReturnType<typeof computeVariableVisibility>,
   ) {
+    this.draft = { canvas, business };
     canvas.nodes.forEach((node, index) => {
       this.nodes.set(node.id, node);
       this.outgoing.set(node.id, []);
@@ -498,23 +526,22 @@ class DraftCompiler {
     const inheritUpstream = config.inheritUpstream ?? true;
     const upstreamHandoff: Record<string, JsonValue> = {};
     if (inheritUpstream) {
-      const incomingEdges = this.incoming.get(node.id) ?? [];
-      for (const edge of incomingEdges) {
-        const src = this.nodes.get(edge.source);
-        if (
-          src &&
-          (src.kind === 'agent' ||
-            src.kind === 'human' ||
-            src.kind === 'supervisor' ||
-            src.kind === 'join')
-        ) {
-          upstreamHandoff[src.id] = {
-            nodeId: src.id,
-            label: src.label,
-            kind: src.kind,
-            output: `\${${src.id}.output}`,
-          };
-        }
+      for (const src of getAgentHandoffSources(this.draft, node.id, this.nodes)) {
+        const sourceConfig = this.business.nodes[src.id];
+        const outputMappings = sourceConfig?.kind === 'join' ? sourceConfig.outputMappings ?? [] : [];
+        upstreamHandoff[src.id] = {
+          nodeId: src.id,
+          label: src.label,
+          kind: src.kind,
+          ...(outputMappings.length > 0
+            ? {
+                // 复用显式 Join 输出引用，最终由同一映射改写为工作流变量。
+                output: Object.fromEntries(
+                  outputMappings.map((mapping) => [mapping.name, `\${${src.id}.output.${mapping.name}}`]),
+                ),
+              }
+            : { output: `\${${src.id}.output}` }),
+        };
       }
     }
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { EditorCanvasDocument } from './canvas';
 import type { WorkbenchBusinessConfig } from './business';
-import { CompileValidationError, compileWorkflowDraft } from './compiler';
+import { CompileValidationError, compileWorkflowDraft, getAgentHandoffSources } from './compiler';
 import {
   compileStructuredRef,
   extractReferencesFromTemplate,
@@ -256,7 +256,8 @@ describe('compileWorkflowDraft', () => {
         { id: 'agent_a', kind: 'agent', label: 'A', position: { x: 200, y: 0 } },
         { id: 'agent_b', kind: 'agent', label: 'B', position: { x: 200, y: 100 } },
         { id: 'join_1', kind: 'join', label: '汇聚', position: { x: 300, y: 0 } },
-        { id: 'end', kind: 'end', label: 'End', position: { x: 400, y: 0 } },
+        { id: 'summary', kind: 'agent', label: '汇总', position: { x: 400, y: 0 } },
+        { id: 'end', kind: 'end', label: 'End', position: { x: 500, y: 0 } },
       ],
       edges: [
         { id: 'e1', source: 'start', target: 'parallel_1' },
@@ -264,7 +265,8 @@ describe('compileWorkflowDraft', () => {
         { id: 'e3', source: 'parallel_1', target: 'agent_b', sourceHandle: 'b' },
         { id: 'e4', source: 'agent_a', target: 'join_1' },
         { id: 'e5', source: 'agent_b', target: 'join_1' },
-        { id: 'e6', source: 'join_1', target: 'end' },
+        { id: 'e6', source: 'join_1', target: 'summary' },
+        { id: 'e7', source: 'summary', target: 'end' },
       ],
     };
     const business: WorkbenchBusinessConfig = {
@@ -278,18 +280,29 @@ describe('compileWorkflowDraft', () => {
           kind: 'agent',
           agentCode: 'calc-agent',
           instruction: 'A ${workflow.input.topic}',
+          outputSchema: [{ name: 'result', type: 'string' }],
         },
         agent_b: {
           kind: 'agent',
           agentCode: 'review-agent',
           instruction: 'B ${workflow.input.topic}',
         },
-        join_1: { kind: 'join', waitFor: 'all' },
-        end: { kind: 'end', outputs: [] },
+        join_1: {
+          kind: 'join',
+          waitFor: 'all',
+          outputMappings: [{ name: 'joined', value: '${agent_a.output.result}' }],
+        },
+        summary: {
+          kind: 'agent',
+          agentCode: 'summary-agent',
+          instruction: '总结 ${join_1.output.joined}',
+          outputSchema: [{ name: 'result', type: 'string' }],
+        },
+        end: { kind: 'end', outputs: [{ name: 'result', value: '${summary.output.result}' }] },
       },
     };
     const compiled = compileWorkflowDraft({ workflowId: 'demo', version: 1, canvas, business });
-    expect(compiled.workflowDef.tasks).toHaveLength(2);
+    expect(compiled.workflowDef.tasks).toHaveLength(4);
     expect(compiled.workflowDef.tasks[0]).toMatchObject({
       taskReferenceName: 'parallel_1',
       type: 'FORK_JOIN',
@@ -302,6 +315,13 @@ describe('compileWorkflowDraft', () => {
       taskReferenceName: 'join_1',
       type: 'JOIN',
       joinOn: ['agent_a', 'agent_b'],
+    });
+    expect(
+      (compiled.workflowDef.tasks[3].inputParameters as Record<string, unknown>).upstreamHandoff,
+    ).toMatchObject({
+      join_1: {
+        output: { joined: '${workflow.variables.join_out_join_1_joined}' },
+      },
     });
 
     business.nodes.join_1 = { kind: 'join', waitFor: 'any' };
@@ -845,6 +865,37 @@ describe('compileWorkflowDraft', () => {
     expect(taskC.inputParameters.inheritUpstream).toBe(false);
     expect(taskC.inputParameters.upstreamHandoff).toEqual({});
     expect(taskC.inputParameters.inputs).toEqual({ rule: '${workflow.input.rule}' });
+  });
+
+  it('getAgentHandoffSources 返回直接自动交接节点并忽略控制节点', () => {
+    const canvas: EditorCanvasDocument = {
+      nodes: [
+        { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 0 } },
+        { id: 'join', kind: 'join', label: '汇聚', position: { x: 1, y: 0 } },
+        { id: 'agent', kind: 'agent', label: '后续 Agent', position: { x: 2, y: 0 } },
+        { id: 'end', kind: 'end', label: '结束', position: { x: 3, y: 0 } },
+      ],
+      edges: [
+        { id: 'e1', source: 'start', target: 'agent' },
+        { id: 'e2', source: 'join', target: 'agent' },
+      ],
+    };
+    const business: WorkbenchBusinessConfig = {
+      nodes: {
+        start: { kind: 'start', inputSchema: [] },
+        join: { kind: 'join', waitFor: 'all' },
+        agent: { kind: 'agent', agentCode: 'a', instruction: '处理' },
+        end: { kind: 'end', outputs: [] },
+      },
+    };
+    expect(getAgentHandoffSources({ canvas, business }, 'agent').map((node) => node.id)).toEqual(['join']);
+    business.nodes.agent = {
+      kind: 'agent',
+      agentCode: 'a',
+      instruction: '处理',
+      inheritUpstream: false,
+    };
+    expect(getAgentHandoffSources({ canvas, business }, 'agent')).toEqual([]);
   });
 });
 
