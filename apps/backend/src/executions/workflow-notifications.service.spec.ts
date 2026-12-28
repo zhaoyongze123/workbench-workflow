@@ -286,4 +286,128 @@ describe('WorkflowNotificationsService', () => {
       expect.stringMatching(/^wf-delegation:wf-1:\d{10}$/),
     );
   });
+
+  it('listInboxNotifications 按当前用户过滤并计算 pendingCount', async () => {
+    const now = new Date('2026-12-28T09:00:00Z');
+    const db = {
+      select: () => ({
+        from: () => ({
+          innerJoin: () => ({
+            innerJoin: () => ({
+              orderBy: () => ({
+                limit: async () => [
+                  {
+                    id: 'rec-1',
+                    workflowId: 'wf-1',
+                    workflowName: '审批闭环',
+                    ownerUserId: '10001',
+                    runId: RUN_UUID,
+                    workflowVersion: 2,
+                    businessIdentifier: null,
+                    engineStatus: 'FAILED',
+                    notificationId: 'notif-1',
+                    completionMode: 'shared',
+                    status: 'sent',
+                    recipientUsers: ['10002'],
+                    lastError: null,
+                    createdAt: now,
+                    updatedAt: now,
+                  },
+                  {
+                    id: 'rec-2',
+                    workflowId: 'wf-2',
+                    workflowName: '他人流程',
+                    ownerUserId: '99999',
+                    runId: RUN_UUID,
+                    workflowVersion: 1,
+                    businessIdentifier: null,
+                    engineStatus: 'FAILED',
+                    notificationId: 'notif-2',
+                    completionMode: 'shared',
+                    status: 'completed',
+                    recipientUsers: ['99999'],
+                    lastError: null,
+                    createdAt: now,
+                    updatedAt: now,
+                  },
+                ],
+              }),
+            }),
+          }),
+        }),
+      }),
+    };
+
+    const svc = new WorkflowNotificationsService(
+      db as never,
+      {} as WorkflowsService,
+      {} as ExecutionProjectionService,
+      {} as ExecutionControlService,
+      {} as WorkbenchSdkBridge,
+    );
+
+    const res = await svc.listInboxNotifications(
+      { userId: '10002', username: 'u2', roles: [], authSource: 'sso_bearer' },
+      { status: 'pending' },
+    );
+    expect(res.pendingCount).toBe(1);
+    expect(res.items).toHaveLength(1);
+    expect(res.items[0]).toMatchObject({
+      id: 'rec-1',
+      workflowName: '审批闭环',
+      canRetry: true,
+      canDismiss: true,
+    });
+  });
+
+  it('dismissNotification 校验权限并同步关闭本地及远端卡片', async () => {
+    const db = {
+      select: () => ({
+        from: () => ({
+          innerJoin: () => ({
+            where: () => ({
+              limit: async () => [
+                {
+                  id: 'rec-1',
+                  runId: RUN_UUID,
+                  recipientUsers: ['10002'],
+                  ownerUserId: '10001',
+                },
+              ],
+            }),
+          }),
+        }),
+      }),
+    };
+
+    const svc = new WorkflowNotificationsService(
+      db as never,
+      {} as WorkflowsService,
+      {} as ExecutionProjectionService,
+      {} as ExecutionControlService,
+      { getWorkbenchOrigin: () => null } as unknown as WorkbenchSdkBridge,
+    );
+    const closeSpy = vi
+      .spyOn(svc, 'closeRunNotificationCards')
+      .mockResolvedValue(undefined);
+
+    await expect(
+      svc.dismissNotification('rec-1', {
+        userId: '88888',
+        username: 'stranger',
+        roles: [],
+        authSource: 'sso_bearer',
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    await expect(
+      svc.dismissNotification('rec-1', {
+        userId: '10002',
+        username: 'u2',
+        roles: [],
+        authSource: 'sso_bearer',
+      }),
+    ).resolves.toEqual({ dismissed: true, status: 'expired' });
+    expect(closeSpy).toHaveBeenCalledWith(RUN_UUID, 'expired', '已关闭');
+  });
 });

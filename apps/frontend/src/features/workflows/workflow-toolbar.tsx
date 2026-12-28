@@ -74,6 +74,7 @@ import { Separator } from '@/components/ui/separator'
 import { SidebarTrigger } from '@/components/ui/sidebar'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
+import { InboxPopover } from '@/components/layout/inbox-popover'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { queryKeys } from '@/features/operations/queries'
 import {
@@ -900,7 +901,8 @@ export function WorkflowToolbar({
             <PanelRight />
           </Button>
 
-          <div className='hidden sm:block'>
+          <div className='hidden items-center gap-1.5 sm:flex'>
+            <InboxPopover />
             <ThemeSwitch />
           </div>
         </div>

@@ -366,6 +366,29 @@ export class ExecutionsController {
     });
   }
 
+  @Get('notifications')
+  @ApiOperation({ summary: '列出当前用户的应用内交互式站内信通知（与 Workbench 收件箱状态同步）' })
+  listInboxNotifications(
+    @Query('status') status: string | undefined,
+    @Query('limit') limit: string | undefined,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    const parsedLimit = limit ? Number(limit) : undefined;
+    return this.notifications.listInboxNotifications(req.workbenchUser, {
+      status: status === 'all' ? 'all' : 'pending',
+      limit: Number.isFinite(parsedLimit) ? parsedLimit : undefined,
+    });
+  }
+
+  @Post('notifications/:recordId/dismiss')
+  @ApiOperation({ summary: '关闭应用内站内信并同步关闭 Workbench 远端卡片' })
+  dismissNotification(
+    @Param('recordId') recordId: string,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.notifications.dismissNotification(recordId, req.workbenchUser);
+  }
+
   @Get('runs/:runId/notifications')
   @ApiOperation({ summary: '查询运行关联的交互式站内信记录与操作执行状态' })
   listRunNotifications(

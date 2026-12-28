@@ -402,3 +402,69 @@ export function listWorkflowRunInputHistory(
     `/api/workflows/${workflowId}/test-input-history`
   )
 }
+
+export interface InboxNotificationListItem {
+  id: string
+  workflowId: string
+  workflowName: string
+  runId: string
+  workflowVersion: number
+  businessIdentifier: string | null
+  notificationId: string | null
+  completionMode: 'shared' | 'individual'
+  status: 'sent' | 'completed' | 'expired' | 'uncertain' | 'failed'
+  recipientUsers: string[]
+  lastError: string | null
+  engineStatus: string | null
+  title: string
+  content: string
+  canRetry: boolean
+  canDismiss: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface InboxNotificationsResponse {
+  items: InboxNotificationListItem[]
+  pendingCount: number
+}
+
+export function listInboxNotifications(
+  params: { status?: 'pending' | 'all'; limit?: number } = {}
+): Promise<InboxNotificationsResponse> {
+  const query = new URLSearchParams()
+  if (params.status) query.set('status', params.status)
+  if (params.limit !== undefined) query.set('limit', String(params.limit))
+  const qs = query.toString()
+  return request<InboxNotificationsResponse>(
+    `/api/notifications${qs ? `?${qs}` : ''}`
+  )
+}
+
+export function dismissInboxNotification(
+  recordId: string
+): Promise<{ dismissed: boolean; status: 'expired' }> {
+  return request<{ dismissed: boolean; status: 'expired' }>(
+    `/api/notifications/${encodeURIComponent(recordId)}/dismiss`,
+    { method: 'POST' }
+  )
+}
+
+export function retryRunFromInbox(
+  runId: string
+): Promise<{ runId: string; status?: string }> {
+  return request<{ runId: string; status?: string }>(
+    `/api/runs/${encodeURIComponent(runId)}/retry`,
+    { method: 'POST' }
+  )
+}
+
+export function reconcileInboxNotification(
+  runId: string,
+  recordId: string
+): Promise<{ reconciled: boolean; status?: string; message?: string }> {
+  return request<{ reconciled: boolean; status?: string; message?: string }>(
+    `/api/runs/${encodeURIComponent(runId)}/notifications/${encodeURIComponent(recordId)}/reconcile`,
+    { method: 'POST' }
+  )
+}

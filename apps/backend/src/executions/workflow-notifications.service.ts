@@ -40,6 +40,27 @@ const retryActionBodySchema = z.object({
   reason: z.string().max(500).optional(),
 });
 
+export interface InboxNotificationListItem {
+  id: string;
+  workflowId: string;
+  workflowName: string;
+  runId: string;
+  workflowVersion: number;
+  businessIdentifier: string | null;
+  notificationId: string | null;
+  completionMode: 'shared' | 'individual';
+  status: 'sent' | 'completed' | 'expired' | 'uncertain' | 'failed';
+  recipientUsers: string[];
+  lastError: string | null;
+  engineStatus: string | null;
+  title: string;
+  content: string;
+  canRetry: boolean;
+  canDismiss: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface InboxRetryActionResult {
   success: boolean;
   message: string;
@@ -460,6 +481,124 @@ export class WorkflowNotificationsService {
     }
   }
 
+  async listInboxNotifications(
+    currentUser?: WorkbenchUserIdentity,
+    options: { status?: 'pending' | 'all'; limit?: number } = {},
+  ): Promise<{ items: InboxNotificationListItem[]; pendingCount: number }> {
+    const limit = Math.min(Math.max(options.limit ?? 30, 1), 100);
+    const statusFilter = options.status === 'all' ? 'all' : 'pending';
+    const pendingStatuses = ['sent', 'uncertain', 'failed'] as const;
+
+    const rows = await this.db
+      .select({
+        id: inboxNotificationRecords.id,
+        workflowId: inboxNotificationRecords.workflowId,
+        workflowName: workflows.name,
+        ownerUserId: workflows.ownerUserId,
+        runId: inboxNotificationRecords.runId,
+        workflowVersion: workflowRuns.workflowVersion,
+        businessIdentifier: workflowRuns.businessIdentifier,
+        engineStatus: workflowRuns.engineStatus,
+        notificationId: inboxNotificationRecords.notificationId,
+        completionMode: inboxNotificationRecords.completionMode,
+        status: inboxNotificationRecords.status,
+        recipientUsers: inboxNotificationRecords.recipientUsers,
+        lastError: inboxNotificationRecords.lastError,
+        createdAt: inboxNotificationRecords.createdAt,
+        updatedAt: inboxNotificationRecords.updatedAt,
+      })
+      .from(inboxNotificationRecords)
+      .innerJoin(workflows, eq(inboxNotificationRecords.workflowId, workflows.id))
+      .innerJoin(workflowRuns, eq(inboxNotificationRecords.runId, workflowRuns.id))
+      .orderBy(desc(inboxNotificationRecords.createdAt))
+      .limit(200);
+
+    const visible = currentUser
+      ? rows.filter(
+          (row) =>
+            row.ownerUserId === currentUser.userId ||
+            (row.recipientUsers ?? []).includes(currentUser.userId),
+        )
+      : rows;
+
+    const pendingCount = visible.filter((row) =>
+      (pendingStatuses as readonly string[]).includes(row.status),
+    ).length;
+
+    const filtered =
+      statusFilter === 'pending'
+        ? visible.filter((row) =>
+            (pendingStatuses as readonly string[]).includes(row.status),
+          )
+        : visible;
+
+    const items: InboxNotificationListItem[] = filtered
+      .slice(0, limit)
+      .map((row) => {
+        const isPending = (pendingStatuses as readonly string[]).includes(
+          row.status,
+        );
+        return {
+          id: row.id,
+          workflowId: row.workflowId,
+          workflowName: row.workflowName,
+          runId: row.runId,
+          workflowVersion: row.workflowVersion,
+          businessIdentifier: row.businessIdentifier ?? null,
+          notificationId: row.notificationId ?? null,
+          completionMode: row.completionMode,
+          status: row.status,
+          recipientUsers: row.recipientUsers ?? [],
+          lastError: row.lastError ?? null,
+          engineStatus: row.engineStatus ?? null,
+          title: `工作流「${row.workflowName}」执行失败`,
+          content: [
+            `运行实例：${row.businessIdentifier ? `${row.businessIdentifier} (${row.runId})` : row.runId}`,
+            `版本：v${row.workflowVersion}`,
+            '请检查失败原因后，可直接点击下方按钮重新执行。',
+          ].join('\n'),
+          canRetry: row.status === 'sent' || row.status === 'failed',
+          canDismiss: isPending,
+          createdAt: row.createdAt.toISOString(),
+          updatedAt: row.updatedAt.toISOString(),
+        };
+      });
+
+    return { items, pendingCount };
+  }
+
+  async dismissNotification(
+    recordId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<{ dismissed: boolean; status: 'expired' }> {
+    const [row] = await this.db
+      .select({
+        id: inboxNotificationRecords.id,
+        runId: inboxNotificationRecords.runId,
+        recipientUsers: inboxNotificationRecords.recipientUsers,
+        ownerUserId: workflows.ownerUserId,
+      })
+      .from(inboxNotificationRecords)
+      .innerJoin(workflows, eq(inboxNotificationRecords.workflowId, workflows.id))
+      .where(eq(inboxNotificationRecords.id, recordId))
+      .limit(1);
+
+    if (!row) {
+      throw new NotFoundException('未找到对应的站内信记录');
+    }
+
+    if (
+      currentUser &&
+      row.ownerUserId !== currentUser.userId &&
+      !(row.recipientUsers ?? []).includes(currentUser.userId)
+    ) {
+      throw new ForbiddenException('无权操作该站内信');
+    }
+
+    await this.closeRunNotificationCards(row.runId, 'expired', '已关闭');
+    return { dismissed: true, status: 'expired' };
+  }
+
   async listRunNotifications(
     runId: string,
     currentUser?: WorkbenchUserIdentity,
@@ -561,70 +700,71 @@ export class WorkflowNotificationsService {
     status: 'completed' | 'expired',
     badgeText: string,
   ): Promise<void> {
-    if (!this.sdkBridge.getWorkbenchOrigin()) return;
     const records = await this.db
       .select()
       .from(inboxNotificationRecords)
       .where(
         and(
           eq(inboxNotificationRecords.runId, runId),
-          inArray(inboxNotificationRecords.status, ['sent', 'uncertain']),
+          inArray(inboxNotificationRecords.status, ['sent', 'uncertain', 'failed']),
         ),
       );
 
     for (const record of records) {
-      if (!record.notificationId) continue;
       try {
-        const attempts = await this.sdkBridge.listInboxExecutions(
-          record.notificationId,
-        );
-        if (record.completionMode === 'individual') {
-          const perUser = new Map<string, number>();
-          for (const a of attempts) {
-            if (
-              a.recipientUserId &&
-              a.status !== 'completed' &&
-              a.status !== 'expired'
-            ) {
-              perUser.set(a.recipientUserId, a.version);
+        if (record.notificationId && this.sdkBridge.getWorkbenchOrigin()) {
+          const attempts = await this.sdkBridge.listInboxExecutions(
+            record.notificationId,
+          );
+          if (record.completionMode === 'individual') {
+            const perUser = new Map<string, number>();
+            for (const a of attempts) {
+              if (
+                a.recipientUserId &&
+                a.status !== 'completed' &&
+                a.status !== 'expired'
+              ) {
+                perUser.set(a.recipientUserId, a.version);
+              }
+            }
+            for (const [recipientUserId, expectedVersion] of perUser.entries()) {
+              await this.sdkBridge
+                .updateInboxNotification(record.notificationId, {
+                  expectedVersion,
+                  status,
+                  badgeText,
+                  disableActions: true,
+                  recipientUserId,
+                })
+                .catch(() => {});
+            }
+          } else {
+            const active = attempts.find(
+              (a) => a.status !== 'completed' && a.status !== 'expired',
+            );
+            if (active) {
+              await this.sdkBridge
+                .updateInboxNotification(record.notificationId, {
+                  expectedVersion: active.version,
+                  status,
+                  badgeText,
+                  disableActions: true,
+                })
+                .catch(() => {});
             }
           }
-          for (const [recipientUserId, expectedVersion] of perUser.entries()) {
-            await this.sdkBridge
-              .updateInboxNotification(record.notificationId, {
-                expectedVersion,
-                status,
-                badgeText,
-                disableActions: true,
-                recipientUserId,
-              })
-              .catch(() => {});
-          }
-        } else {
-          const active = attempts.find(
-            (a) => a.status !== 'completed' && a.status !== 'expired',
-          );
-          if (active) {
-            await this.sdkBridge
-              .updateInboxNotification(record.notificationId, {
-                expectedVersion: active.version,
-                status,
-                badgeText,
-                disableActions: true,
-              })
-              .catch(() => {});
-          }
         }
-        await this.db
-          .update(inboxNotificationRecords)
-          .set({ status, updatedAt: new Date() })
-          .where(eq(inboxNotificationRecords.id, record.id));
       } catch (error) {
         this.logger.warn(
           `关闭站内信卡片失败 notificationId=${record.notificationId}: ${
             error instanceof Error ? error.message : String(error)
           }`,
         );
+      } finally {
+        await this.db
+          .update(inboxNotificationRecords)
+          .set({ status, updatedAt: new Date() })
+          .where(eq(inboxNotificationRecords.id, record.id));
       }
     }
   }

@@ -8,6 +8,7 @@ import {
   BreadcrumbSeparator,
 } from '@/components/ui/breadcrumb'
 import { Header } from '@/components/layout/header'
+import { InboxPopover } from '@/components/layout/inbox-popover'
 import { Search } from '@/components/search'
 import { ThemeSwitch } from '@/components/theme-switch'
 
@@ -58,6 +59,7 @@ export function AppHeader() {
         </BreadcrumbList>
       </Breadcrumb>
       <div className='ms-auto flex items-center gap-2'>
+        <InboxPopover />
         <Search placeholder='搜索或跳转' />
         <ThemeSwitch />
       </div>
