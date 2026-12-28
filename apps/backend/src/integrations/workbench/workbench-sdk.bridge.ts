@@ -63,7 +63,7 @@ const envelopeSchema = z.object({
 
 const delegationRequestCreateSchema = z.object({
   requestId: z.string().min(1),
-  expiresAt: z.string().optional(),
+  expiresAt: z.string().nullable().optional(),
 });
 
 const delegationStatusSchema = z.object({
@@ -83,7 +83,7 @@ const delegationDetailSchema = z.object({
 
 const notificationReceiptSchema = z.object({
   notificationId: idStringSchema,
-  acceptedAt: z.string().optional(),
+  acceptedAt: z.string().nullable().optional(),
 });
 
 const inboxExecutionAttemptSchema = z.object({
@@ -993,7 +993,11 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     expiresInDays?: 7 | 30 | 90 | 180;
   }): Promise<OfflineDelegationRequestView> {
     const res = await this.getServicePlatform().createOfflineDelegation(params);
-    return this.parseEnvelope(res, delegationRequestCreateSchema);
+    const data = await this.parseEnvelope(res, delegationRequestCreateSchema);
+    return {
+      requestId: data.requestId,
+      expiresAt: data.expiresAt ?? undefined,
+    };
   }
 
   async getDelegationRequest(

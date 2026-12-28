@@ -187,4 +187,43 @@ describe('WorkbenchSdkBridge', () => {
       { roleId: 'r2', name: 'Operator', description: undefined },
     ]);
   });
+
+  it('createOfflineDelegation 兼容平台返回 expiresAt: null', async () => {
+    const requestMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            requestId: 'f40b4cf1-7f23-4dbd-b1c0-7809888208cd',
+            expiresAt: null,
+            status: 'pending',
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+    const sdkStub = {
+      asService: () => ({
+        forApp: () => ({ request: requestMock }),
+      }),
+    } as unknown as WorkbenchClient;
+
+    const bridge = new WorkbenchSdkBridge(
+      makeConfig({ WORKBENCH_ORIGIN: 'https://wb.local' }),
+      makeDbStub() as never,
+      sdkStub,
+    );
+
+    await expect(
+      bridge.createOfflineDelegation({
+        description: '工作流后台自动执行',
+        resourceRef: 'wf-1',
+        scopes: ['agents.invoke'],
+        expiresInDays: 90,
+      }),
+    ).resolves.toEqual({
+      requestId: 'f40b4cf1-7f23-4dbd-b1c0-7809888208cd',
+      expiresAt: undefined,
+    });
+  });
 });
