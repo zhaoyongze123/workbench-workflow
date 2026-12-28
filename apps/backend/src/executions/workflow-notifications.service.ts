@@ -12,6 +12,7 @@ import { and, desc, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
+  agentExecutions,
   inboxActionExecutions,
   inboxNotificationRecords,
   workflowRuns,
@@ -52,6 +53,7 @@ export interface InboxNotificationListItem {
   status: 'sent' | 'completed' | 'expired' | 'uncertain' | 'failed';
   recipientUsers: string[];
   lastError: string | null;
+  failureReason: string | null;
   engineStatus: string | null;
   title: string;
   content: string;
@@ -257,6 +259,9 @@ export class WorkflowNotificationsService {
     if (!claimed) return;
 
     try {
+      const failureReason = await this.resolveLatestFailureReason(
+        run.conductorWorkflowId,
+      );
       const receipt = await this.sdkBridge.sendInboxNotification(
         {
           kind: 'action_card',
@@ -267,20 +272,21 @@ export class WorkflowNotificationsService {
           content: [
             `运行实例：${run.businessIdentifier ? `${run.businessIdentifier} (${runId})` : runId}`,
             `版本：v${run.workflowVersion}`,
-            '请检查失败原因后，可直接点击下方按钮重新执行。',
+            ...(failureReason ? [`阻塞/失败原因：${failureReason}`] : []),
+            '请解除阻塞或排查原因后，点击下方「从断点继续」从当前节点恢复执行（已完成的上游步骤自动保留）。',
           ].join('\n'),
           actions: [
             {
               actionId: 'retry',
               actionKey: 'workflow.retry',
-              label: '重新执行',
+              label: '从断点继续',
               style: 'primary',
-              confirmText: `确认重新执行工作流「${workflow.name}」的本次失败运行？`,
+              confirmText: `确认从失败节点继续执行工作流「${workflow.name}」？（已完成的上游步骤不会重复执行）`,
               payload: { executionId: runId },
               inputFields: [
                 {
                   name: 'reason',
-                  label: '重试原因',
+                  label: '恢复说明',
                   type: 'textarea',
                   required: false,
                   maxLength: 500,
@@ -457,10 +463,10 @@ export class WorkflowNotificationsService {
       );
       const okResult: InboxRetryActionResult = {
         success: true,
-        message: '已受理重试请求',
+        message: '已从失败节点继续执行',
         notificationUpdate: {
           status: 'completed',
-          badgeText: '已受理',
+          badgeText: '已断点续跑',
           disableActions: true,
         },
       };
@@ -496,6 +502,7 @@ export class WorkflowNotificationsService {
         workflowName: workflows.name,
         ownerUserId: workflows.ownerUserId,
         runId: inboxNotificationRecords.runId,
+        conductorWorkflowId: workflowRuns.conductorWorkflowId,
         workflowVersion: workflowRuns.workflowVersion,
         businessIdentifier: workflowRuns.businessIdentifier,
         engineStatus: workflowRuns.engineStatus,
@@ -525,46 +532,107 @@ export class WorkflowNotificationsService {
       (pendingStatuses as readonly string[]).includes(row.status),
     ).length;
 
-    const filtered =
+    const filtered = (
       statusFilter === 'pending'
         ? visible.filter((row) =>
             (pendingStatuses as readonly string[]).includes(row.status),
           )
-        : visible;
+        : visible
+    ).slice(0, limit);
 
-    const items: InboxNotificationListItem[] = filtered
-      .slice(0, limit)
-      .map((row) => {
-        const isPending = (pendingStatuses as readonly string[]).includes(
-          row.status,
-        );
-        return {
-          id: row.id,
-          workflowId: row.workflowId,
-          workflowName: row.workflowName,
-          runId: row.runId,
-          workflowVersion: row.workflowVersion,
-          businessIdentifier: row.businessIdentifier ?? null,
-          notificationId: row.notificationId ?? null,
-          completionMode: row.completionMode,
-          status: row.status,
-          recipientUsers: row.recipientUsers ?? [],
-          lastError: row.lastError ?? null,
-          engineStatus: row.engineStatus ?? null,
-          title: `工作流「${row.workflowName}」执行失败`,
-          content: [
-            `运行实例：${row.businessIdentifier ? `${row.businessIdentifier} (${row.runId})` : row.runId}`,
-            `版本：v${row.workflowVersion}`,
-            '请检查失败原因后，可直接点击下方按钮重新执行。',
-          ].join('\n'),
-          canRetry: row.status === 'sent' || row.status === 'failed',
-          canDismiss: isPending,
-          createdAt: row.createdAt.toISOString(),
-          updatedAt: row.updatedAt.toISOString(),
-        };
-      });
+    const failureReasonByConductorId = new Map<string, string>();
+    const conductorIds = Array.from(
+      new Set(
+        filtered
+          .map((row) => row.conductorWorkflowId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+    if (conductorIds.length > 0) {
+      const execErrors = await this.db
+        .select({
+          conductorWorkflowId: agentExecutions.conductorWorkflowId,
+          lastError: agentExecutions.lastError,
+        })
+        .from(agentExecutions)
+        .where(inArray(agentExecutions.conductorWorkflowId, conductorIds))
+        .orderBy(desc(agentExecutions.updatedAt))
+        .catch(() => []);
+      for (const exec of execErrors) {
+        if (
+          exec.lastError?.trim() &&
+          !failureReasonByConductorId.has(exec.conductorWorkflowId)
+        ) {
+          failureReasonByConductorId.set(
+            exec.conductorWorkflowId,
+            exec.lastError.trim().slice(0, 240),
+          );
+        }
+      }
+    }
+
+    const items: InboxNotificationListItem[] = filtered.map((row) => {
+      const isPending = (pendingStatuses as readonly string[]).includes(
+        row.status,
+      );
+      const failureReason =
+        (row.conductorWorkflowId
+          ? failureReasonByConductorId.get(row.conductorWorkflowId)
+          : undefined) ?? null;
+      return {
+        id: row.id,
+        workflowId: row.workflowId,
+        workflowName: row.workflowName,
+        runId: row.runId,
+        workflowVersion: row.workflowVersion,
+        businessIdentifier: row.businessIdentifier ?? null,
+        notificationId: row.notificationId ?? null,
+        completionMode: row.completionMode,
+        status: row.status,
+        recipientUsers: row.recipientUsers ?? [],
+        lastError: row.lastError ?? null,
+        failureReason,
+        engineStatus: row.engineStatus ?? null,
+        title: `工作流「${row.workflowName}」执行失败`,
+        content: [
+          `运行实例：${row.businessIdentifier ? `${row.businessIdentifier} (${row.runId})` : row.runId}`,
+          `版本：v${row.workflowVersion}`,
+          '请解除阻塞或排查原因后，点击下方「从断点继续」从当前节点恢复执行（已完成的上游步骤自动保留）。',
+        ].join('\n'),
+        canRetry: row.status === 'sent' || row.status === 'failed',
+        canDismiss: isPending,
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+      };
+    });
 
     return { items, pendingCount };
+  }
+
+  private async resolveLatestFailureReason(
+    conductorWorkflowId: string,
+  ): Promise<string | null> {
+    if (!conductorWorkflowId) return null;
+    const [exec] = await this.db
+      .select({ lastError: agentExecutions.lastError })
+      .from(agentExecutions)
+      .where(eq(agentExecutions.conductorWorkflowId, conductorWorkflowId))
+      .orderBy(desc(agentExecutions.updatedAt))
+      .limit(1);
+    if (exec?.lastError?.trim()) {
+      return exec.lastError.trim().slice(0, 240);
+    }
+    if (this.conductor) {
+      const execution = await this.conductor
+        .getWorkflowExecution(conductorWorkflowId)
+        .catch(() => null);
+      const reason =
+        execution && typeof execution.reasonForIncompletion === 'string'
+          ? execution.reasonForIncompletion.trim()
+          : '';
+      if (reason) return reason.slice(0, 240);
+    }
+    return null;
   }
 
   async dismissNotification(

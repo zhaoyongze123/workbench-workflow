@@ -415,6 +415,7 @@ export interface InboxNotificationListItem {
   status: 'sent' | 'completed' | 'expired' | 'uncertain' | 'failed'
   recipientUsers: string[]
   lastError: string | null
+  failureReason?: string | null
   engineStatus: string | null
   title: string
   content: string

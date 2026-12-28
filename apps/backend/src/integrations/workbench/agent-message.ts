@@ -48,6 +48,7 @@ export function buildAgentUserMessage(request: AgentExecutionRequest): string {
       '[执行与输出协议]',
       '1. 当前运行在 Workbench Workflow 后台自动化流程中，禁止向用户反问或等待人工交互确认；如遇缺少权限、无数据或工具调用失败，直接如实写入对应输出字段，禁止编造事实。',
       '2. 完成所有必要工具调用后，最终回复只输出一个合法的纯 JSON 对象，不要附带任何 JSON 之外的解释文字；字段名与数据类型严格匹配上述输出约定（number 不加引号，boolean 仅使用 true/false，必填字段不可省略）。',
+      '3. 若因外部应用权限未授权（如 requires_authorization）、凭证失效或外部服务不可用等不可自动恢复的阻塞项导致无法完成本节点核心目标，请直接返回 {"_blocked": true, "_blockReason": "具体阻塞原因"}；工作流将在当前节点立即断点停机并通知管理员处理，解阻后可从当前节点继续执行。',
     );
   } else {
     sections.push(
@@ -55,6 +56,7 @@ export function buildAgentUserMessage(request: AgentExecutionRequest): string {
       '[执行与输出协议]',
       '1. 当前运行在 Workbench Workflow 后台自动化流程中，禁止向用户反问或等待人工交互确认；如遇缺少权限、无数据或工具调用失败，直接如实写入结果，禁止编造事实。',
       '2. 最终回复只输出一个包含实际结果的合法纯 JSON 对象，不要附带任何 JSON 之外的解释文字。',
+      '3. 若因外部应用权限未授权（如 requires_authorization）、凭证失效或外部服务不可用等不可自动恢复的阻塞项导致无法完成本节点核心目标，请直接返回 {"_blocked": true, "_blockReason": "具体阻塞原因"}；工作流将在当前节点立即断点停机并通知管理员处理，解阻后可从当前节点继续执行。',
     );
   }
 

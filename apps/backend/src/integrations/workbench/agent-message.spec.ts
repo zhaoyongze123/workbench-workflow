@@ -44,6 +44,7 @@ describe('agent-message', () => {
     expect(msg).toContain('禁止向用户反问或等待人工交互确认');
     expect(msg).toContain('只输出一个合法的纯 JSON 对象');
     expect(msg).toContain('number 不加引号');
+    expect(msg).toContain('"_blocked": true');
   });
 
   it('buildAgentUserMessage 在无 outputSchema 时仍附带后台非交互与纯 JSON 约束', () => {

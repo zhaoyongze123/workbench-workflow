@@ -73,7 +73,9 @@ export function InboxPopover() {
   const retryMutation = useMutation({
     mutationFn: (item: InboxNotificationListItem) => retryRunFromInbox(item.runId),
     onSuccess: async (_res, item) => {
-      toast.success(`已重新触发「${item.workflowName}」，Workbench 站内信已同步关闭`)
+      toast.success(
+        `已从失败节点继续执行「${item.workflowName}」，Workbench 站内信已同步关闭`
+      )
       setActiveRetryId(null)
       setRetryReason('')
       await invalidateInbox()
@@ -232,6 +234,12 @@ export function InboxPopover() {
                       {item.content}
                     </p>
 
+                    {item.failureReason && (
+                      <p className='text-destructive bg-destructive/5 rounded px-2 py-1 text-[11px]'>
+                        阻塞/失败原因：{item.failureReason}
+                      </p>
+                    )}
+
                     {item.lastError && item.status === 'failed' && (
                       <p className='text-destructive bg-destructive/5 rounded px-2 py-1 text-[11px]'>
                         平台发送失败：{item.lastError}
@@ -250,7 +258,7 @@ export function InboxPopover() {
                       <div className='bg-muted/40 space-y-2 rounded-md border p-2'>
                         <Textarea
                           onChange={(e) => setRetryReason(e.target.value)}
-                          placeholder='可选：填写重试原因（例如：已完成权限或数据修复）'
+                          placeholder='可选：填写解阻或恢复说明（已完成的上游步骤将自动保留）'
                           rows={2}
                           value={retryReason}
                         />
@@ -275,7 +283,7 @@ export function InboxPopover() {
                             {retryMutation.isPending && (
                               <Loader2 className='size-3 animate-spin' />
                             )}
-                            确认重新执行
+                            确认从断点继续
                           </Button>
                         </div>
                       </div>
@@ -291,7 +299,7 @@ export function InboxPopover() {
                             type='button'
                           >
                             <RotateCcw className='size-3' />
-                            重新执行
+                            从断点继续
                           </Button>
                         )}
                         {item.status === 'uncertain' && (

@@ -134,7 +134,9 @@ describe('WorkflowNotificationsService', () => {
       makeActor('10001'),
     );
     expect(res.success).toBe(true);
+    expect(res.message).toBe('已从失败节点继续执行');
     expect(res.notificationUpdate?.status).toBe('completed');
+    expect(res.notificationUpdate?.badgeText).toBe('已断点续跑');
     expect(control.retryFailedRun).toHaveBeenCalledTimes(1);
     expect(inserted).toHaveLength(1);
   });
@@ -287,55 +289,75 @@ describe('WorkflowNotificationsService', () => {
     );
   });
 
-  it('listInboxNotifications 按当前用户过滤并计算 pendingCount', async () => {
+  it('listInboxNotifications 按当前用户过滤、计算 pendingCount 并关联 failureReason', async () => {
     const now = new Date('2026-12-28T09:00:00Z');
+    let selectCall = 0;
     const db = {
-      select: () => ({
-        from: () => ({
-          innerJoin: () => ({
-            innerJoin: () => ({
-              orderBy: () => ({
-                limit: async () => [
-                  {
-                    id: 'rec-1',
-                    workflowId: 'wf-1',
-                    workflowName: '审批闭环',
-                    ownerUserId: '10001',
-                    runId: RUN_UUID,
-                    workflowVersion: 2,
-                    businessIdentifier: null,
-                    engineStatus: 'FAILED',
-                    notificationId: 'notif-1',
-                    completionMode: 'shared',
-                    status: 'sent',
-                    recipientUsers: ['10002'],
-                    lastError: null,
-                    createdAt: now,
-                    updatedAt: now,
-                  },
-                  {
-                    id: 'rec-2',
-                    workflowId: 'wf-2',
-                    workflowName: '他人流程',
-                    ownerUserId: '99999',
-                    runId: RUN_UUID,
-                    workflowVersion: 1,
-                    businessIdentifier: null,
-                    engineStatus: 'FAILED',
-                    notificationId: 'notif-2',
-                    completionMode: 'shared',
-                    status: 'completed',
-                    recipientUsers: ['99999'],
-                    lastError: null,
-                    createdAt: now,
-                    updatedAt: now,
-                  },
-                ],
+      select: () => {
+        selectCall += 1;
+        if (selectCall === 1) {
+          return {
+            from: () => ({
+              innerJoin: () => ({
+                innerJoin: () => ({
+                  orderBy: () => ({
+                    limit: async () => [
+                      {
+                        id: 'rec-1',
+                        workflowId: 'wf-1',
+                        workflowName: '审批闭环',
+                        ownerUserId: '10001',
+                        runId: RUN_UUID,
+                        conductorWorkflowId: 'cw-1',
+                        workflowVersion: 2,
+                        businessIdentifier: null,
+                        engineStatus: 'FAILED',
+                        notificationId: 'notif-1',
+                        completionMode: 'shared',
+                        status: 'sent',
+                        recipientUsers: ['10002'],
+                        lastError: null,
+                        createdAt: now,
+                        updatedAt: now,
+                      },
+                      {
+                        id: 'rec-2',
+                        workflowId: 'wf-2',
+                        workflowName: '他人流程',
+                        ownerUserId: '99999',
+                        runId: RUN_UUID,
+                        conductorWorkflowId: 'cw-2',
+                        workflowVersion: 1,
+                        businessIdentifier: null,
+                        engineStatus: 'FAILED',
+                        notificationId: 'notif-2',
+                        completionMode: 'shared',
+                        status: 'completed',
+                        recipientUsers: ['99999'],
+                        lastError: null,
+                        createdAt: now,
+                        updatedAt: now,
+                      },
+                    ],
+                  }),
+                }),
               }),
             }),
+          };
+        }
+        return {
+          from: () => ({
+            where: () => ({
+              orderBy: async () => [
+                {
+                  conductorWorkflowId: 'cw-1',
+                  lastError: '[EXECUTION_BLOCKED] Studio requires_authorization',
+                },
+              ],
+            }),
           }),
-        }),
-      }),
+        };
+      },
     };
 
     const svc = new WorkflowNotificationsService(
@@ -355,6 +377,7 @@ describe('WorkflowNotificationsService', () => {
     expect(res.items[0]).toMatchObject({
       id: 'rec-1',
       workflowName: '审批闭环',
+      failureReason: '[EXECUTION_BLOCKED] Studio requires_authorization',
       canRetry: true,
       canDismiss: true,
     });

@@ -220,11 +220,11 @@ export function ExecutionDetailSheet({
                   <Button
                     disabled={acting !== null}
                     onClick={() => onAction('retry')}
-                    title='在原运行中重试失败步骤，沿用当时的工作流版本'
+                    title='保留已完成的上游步骤结果，仅从失败节点继续执行，沿用当时的工作流版本'
                     size='sm'
                     variant='outline'
                   >
-                    重试失败步骤
+                    从断点继续
                   </Button>
                 )}
                 {detail.kind === 'production' && (

@@ -177,7 +177,8 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         session === 'run'
           ? await this.loadRunSession(task.workflowInstanceId, nodeId, agentCode)
           : undefined;
-      const idempotencyKey = `${task.workflowInstanceId}:${task.referenceTaskName ?? task.taskId}:${task.iteration ?? 0}`;
+      // 使用 Conductor 任务实例 taskId 保证同一任务重投幂等；断点续跑会生成新 taskId，不复用旧输出。
+      const idempotencyKey = `${task.workflowInstanceId}:${task.taskId}`;
 
       this.logger.log(
         `开始执行任务 ref=${task.referenceTaskName ?? '-'} taskId=${task.taskId} agentCode=${agentCode} session=${session}`,
@@ -278,7 +279,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
           },
           // 仅最后一步强制 outputSchema；若提前 done 则下方兜底校验
           outputSchema: isLast ? outputSchema : undefined,
-          idempotencyKey: `${task.workflowInstanceId}:${task.referenceTaskName ?? task.taskId}:step:${step}`,
+          idempotencyKey: `${task.workflowInstanceId}:${task.taskId}:step:${step}`,
           conductorWorkflowId: task.workflowInstanceId,
           conductorTaskId: task.taskId,
           nodeId: (task.referenceTaskName ?? task.taskId).replace(/(__\d+)+$/, ''),
@@ -447,6 +448,17 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         rawOutput !== null && typeof rawOutput === 'object' && !Array.isArray(rawOutput)
           ? (JSON.parse(JSON.stringify(rawOutput)) as Record<string, JsonValue>)
           : { data: toJsonValue(rawOutput ?? null) };
+
+      if (outputData._blocked === true) {
+        const rawReason =
+          typeof outputData._blockReason === 'string'
+            ? outputData._blockReason.trim()
+            : '';
+        const blockReason =
+          rawReason.slice(0, 500) ||
+          '外部依赖或授权受阻，已在当前节点断点停机，请解除阻塞后从断点继续';
+        throw new Error(`[EXECUTION_BLOCKED] ${blockReason}`);
+      }
 
       if (params.outputSchema && params.outputSchema.length > 0) {
         const issues = validateValueAgainstSchema(outputData, params.outputSchema);

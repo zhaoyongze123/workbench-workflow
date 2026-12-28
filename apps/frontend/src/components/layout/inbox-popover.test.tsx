@@ -55,9 +55,10 @@ const sampleItem: api.InboxNotificationListItem = {
   status: 'sent',
   recipientUsers: ['900000000000000002'],
   lastError: null,
+  failureReason: '[EXECUTION_BLOCKED] Studio requires_authorization',
   engineStatus: 'FAILED',
   title: '工作流「Studio 资产核验到 OA 审批闭环验证」执行失败',
-  content: '运行实例：run-1\n版本：v2\n请检查失败原因后，可直接点击下方按钮重新执行。',
+  content: '运行实例：run-1\n版本：v2\n请解除阻塞或排查原因后，点击下方「从断点继续」从当前节点恢复执行（已完成的上游步骤自动保留）。',
   canRetry: true,
   canDismiss: true,
   createdAt: '2026-12-28T09:00:00.000Z',
@@ -90,9 +91,15 @@ describe('InboxPopover', () => {
       )
       .toBeVisible()
 
-    // 展开交互式重跑输入框并提交
-    await screen.getByRole('button', { name: '重新执行' }).click()
-    await screen.getByRole('button', { name: '确认重新执行' }).click()
+    await expect
+      .element(
+        screen.getByText('阻塞/失败原因：[EXECUTION_BLOCKED] Studio requires_authorization')
+      )
+      .toBeVisible()
+
+    // 展开交互式断点续跑输入框并提交
+    await screen.getByRole('button', { name: '从断点继续' }).click()
+    await screen.getByRole('button', { name: '确认从断点继续' }).click()
     expect(api.retryRunFromInbox).toHaveBeenCalledWith('run-1')
 
     // 点击关闭同步关闭卡片

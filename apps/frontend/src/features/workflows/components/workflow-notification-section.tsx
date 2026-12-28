@@ -167,7 +167,7 @@ export function WorkflowNotificationSection({
         <div className='flex items-center gap-1.5'>
           <Bell className='size-3.5 text-muted-foreground' />
           <span className='text-xs font-medium'>失败站内信通知</span>
-          <InfoTooltip content='正式运行失败时向 Workbench 收件箱发送交互式卡片，值班人员可直接点击「重新执行」恢复流程。' />
+          <InfoTooltip content='正式运行失败或遇阻塞断点停机时，向 Workbench 与应用内收件箱发送交互式卡片，值班人员解除阻塞后可直接点击「从断点继续」恢复流程。' />
         </div>
         <Switch
           aria-label='启用失败站内信通知'
