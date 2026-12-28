@@ -12,6 +12,8 @@ import {
 } from '@tanstack/react-table'
 import {
   ArrowRight,
+  Bot,
+  Check,
   Copy,
   Download,
   History,
@@ -38,6 +40,15 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandSeparator,
+} from '@/components/ui/command'
 import {
   Dialog,
   DialogContent,
@@ -79,6 +90,12 @@ import {
   InputGroupInput,
 } from '@/components/ui/input-group'
 import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
+import { Separator } from '@/components/ui/separator'
+import {
   Select,
   SelectContent,
   SelectGroup,
@@ -117,9 +134,12 @@ import {
 } from '@/components/motion'
 import { Main } from '@/components/layout/main'
 import { StatusIndicator } from '@/components/status-indicator'
+import { cn } from '@/lib/utils'
 import {
   invalidateRunData,
   invalidateWorkflowData,
+  useAgentReferencesQuery,
+  useAgentsQuery,
   useWorkflowsQuery,
 } from '@/features/operations/queries'
 import { formatRelativeTime } from '@/features/operations/run-status'
@@ -161,9 +181,13 @@ function WorkflowsListPage() {
   const queryClient = useQueryClient()
   const workflowsQuery = useWorkflowsQuery()
   const workflows = workflowsQuery.data ?? []
+  const agentReferencesQuery = useAgentReferencesQuery()
+  const agentsQuery = useAgentsQuery()
 
   const [keyword, setKeyword] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [agentFilter, setAgentFilter] = useState<string | null>(null)
+  const [agentPopoverOpen, setAgentPopoverOpen] = useState(false)
   const [sortMode, setSortMode] = useState<SortMode>('updatedAt')
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
     try {
@@ -208,6 +232,40 @@ function WorkflowsListPage() {
   const [runShowErrors, setRunShowErrors] = useState(false)
   const [startingRun, setStartingRun] = useState(false)
 
+  const agentFilterOptions = useMemo(() => {
+    const refs = agentReferencesQuery.data?.references ?? []
+    const workflowIdsByAgent = new Map<string, Set<string>>()
+    for (const ref of refs) {
+      const code = ref.agentCode.trim()
+      if (!code) continue
+      let set = workflowIdsByAgent.get(code)
+      if (!set) {
+        set = new Set<string>()
+        workflowIdsByAgent.set(code, set)
+      }
+      set.add(ref.workflowId)
+    }
+    const nameMap = new Map(
+      (agentsQuery.data ?? []).map((agent) => [agent.code, agent.name])
+    )
+    return Array.from(workflowIdsByAgent.entries())
+      .map(([code, wfIds]) => ({
+        code,
+        label: nameMap.get(code) ?? code,
+        workflowIds: wfIds,
+        count: wfIds.size,
+      }))
+      .sort(
+        (a, b) =>
+          b.count - a.count || a.label.localeCompare(b.label, 'zh-CN')
+      )
+  }, [agentReferencesQuery.data?.references, agentsQuery.data])
+
+  const selectedAgentOption = useMemo(
+    () => agentFilterOptions.find((item) => item.code === agentFilter) ?? null,
+    [agentFilter, agentFilterOptions]
+  )
+
   const filteredWorkflows = useMemo(() => {
     const query = keyword.trim().toLowerCase()
     const list = workflows.filter((workflow) => {
@@ -222,6 +280,9 @@ function WorkflowsListPage() {
         return false
       }
       if (statusFilter === 'disabled' && workflow.enabled) return false
+      if (agentFilter) {
+        if (!selectedAgentOption?.workflowIds.has(workflow.id)) return false
+      }
       return true
     })
     return [...list].sort((a, b) => {
@@ -235,7 +296,14 @@ function WorkflowsListPage() {
       }
       return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
     })
-  }, [keyword, sortMode, statusFilter, workflows])
+  }, [
+    agentFilter,
+    keyword,
+    selectedAgentOption,
+    sortMode,
+    statusFilter,
+    workflows,
+  ])
 
   const cardTotalPages = Math.max(
     1,
@@ -459,11 +527,14 @@ function WorkflowsListPage() {
     return { total: workflows.length, published, unpublished, disabled }
   }, [workflows])
 
-  const hasFilter = keyword.trim().length > 0 || statusFilter !== 'all'
+  const hasFilter =
+    keyword.trim().length > 0 || statusFilter !== 'all' || agentFilter !== null
 
   const clearFilters = () => {
     setKeyword('')
     setStatusFilter('all')
+    setAgentFilter(null)
+    setCardPage(1)
   }
 
   const openCreate = () => {
@@ -737,6 +808,96 @@ function WorkflowsListPage() {
               ]}
               value={statusFilter}
             />
+            {(agentFilterOptions.length > 0 || agentFilter !== null) && (
+              <Popover
+                onOpenChange={setAgentPopoverOpen}
+                open={agentPopoverOpen}
+              >
+                <PopoverTrigger asChild>
+                  <Button
+                    className='h-8 border-dashed'
+                    data-testid='workflows-agent-filter'
+                    size='sm'
+                    variant='outline'
+                  >
+                    <Bot className='size-3.5' />
+                    Agent
+                    {agentFilter && (
+                      <>
+                        <Separator
+                          className='mx-1.5 h-4'
+                          orientation='vertical'
+                        />
+                        <Badge
+                          className='max-w-32 truncate rounded-sm px-1.5 font-normal'
+                          variant='secondary'
+                        >
+                          {selectedAgentOption?.label ?? agentFilter}
+                        </Badge>
+                      </>
+                    )}
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align='start' className='w-60 p-0'>
+                  <Command>
+                    <CommandInput placeholder='筛选 Agent…' />
+                    <CommandList>
+                      <CommandEmpty>无匹配 Agent</CommandEmpty>
+                      <CommandGroup>
+                        {agentFilterOptions.map((option) => {
+                          const active = option.code === agentFilter
+                          return (
+                            <CommandItem
+                              key={option.code}
+                              onSelect={() => {
+                                setAgentFilter(active ? null : option.code)
+                                setCardPage(1)
+                                setAgentPopoverOpen(false)
+                              }}
+                              value={`${option.label} ${option.code}`}
+                            >
+                              <div
+                                className={cn(
+                                  'flex size-4 items-center justify-center rounded-sm border border-primary',
+                                  active
+                                    ? 'bg-primary text-primary-foreground'
+                                    : 'opacity-50 [&_svg]:invisible'
+                                )}
+                              >
+                                <Check className='size-3.5 text-background' />
+                              </div>
+                              <span className='min-w-0 flex-1 truncate'>
+                                {option.label}
+                              </span>
+                              <span className='ms-auto font-mono text-xs text-muted-foreground tabular-nums'>
+                                {option.count}
+                              </span>
+                            </CommandItem>
+                          )
+                        })}
+                      </CommandGroup>
+                      {agentFilter && (
+                        <>
+                          <CommandSeparator />
+                          <CommandGroup>
+                            <CommandItem
+                              className='justify-center text-center'
+                              onSelect={() => {
+                                setAgentFilter(null)
+                                setCardPage(1)
+                                setAgentPopoverOpen(false)
+                              }}
+                            >
+                              清除筛选
+                            </CommandItem>
+                          </CommandGroup>
+                        </>
+                      )}
+                    </CommandList>
+                  </Command>
+                </PopoverContent>
+              </Popover>
+            )}
             {hasFilter && (
               <Button onClick={clearFilters} size='sm' variant='ghost'>
                 清除筛选

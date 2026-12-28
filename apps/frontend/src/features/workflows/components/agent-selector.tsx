@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   AlertCircle,
   Bot,
@@ -31,6 +31,7 @@ interface AgentSelectorProps {
   value: string
   onChange: (agentCode: string) => void
   id?: string
+  labelAction?: ReactNode
 }
 
 /**
@@ -41,6 +42,7 @@ export function AgentSelector({
   value,
   onChange,
   id = 'agent-selector',
+  labelAction,
 }: AgentSelectorProps) {
   const agentsQuery = useAgentsQuery()
   const agents = agentsQuery.data ?? []
@@ -75,12 +77,15 @@ export function AgentSelector({
 
   return (
     <Field className='gap-1.5'>
-      <FieldLabel className='text-xs' htmlFor={id}>
-        执行 Agent
-        <span className='text-destructive' aria-hidden='true'>
-          *
-        </span>
-      </FieldLabel>
+      <div className='flex items-center justify-between gap-2'>
+        <FieldLabel className='text-xs' htmlFor={id}>
+          执行 Agent
+          <span className='text-destructive' aria-hidden='true'>
+            *
+          </span>
+        </FieldLabel>
+        {labelAction}
+      </div>
 
       {agentsQuery.isPending ? (
         <div className='space-y-1.5'>

@@ -86,10 +86,17 @@ export function SupervisorNodeEditor({
       </Field>
 
       <Field className='gap-1.5'>
-        <FieldLabel className='text-xs'>
-          可调遣的智能体
-          <span className='text-destructive'>*</span>
-        </FieldLabel>
+        <div className='flex items-center justify-between gap-2'>
+          <FieldLabel className='text-xs'>
+            可调遣的智能体
+            <span className='text-destructive'>*</span>
+          </FieldLabel>
+          <AgentReferenceList
+            agentCodes={selectedCodes}
+            nodeId={nodeId}
+            workflowId={workflowId}
+          />
+        </div>
 
         <Popover onOpenChange={setPickerOpen} open={pickerOpen}>
           <PopoverTrigger asChild>
@@ -185,11 +192,6 @@ export function SupervisorNodeEditor({
             })}
           </div>
         )}
-        <AgentReferenceList
-          agentCodes={selectedCodes}
-          nodeId={nodeId}
-          workflowId={workflowId}
-        />
       </Field>
 
       <Field className='gap-1.5'>

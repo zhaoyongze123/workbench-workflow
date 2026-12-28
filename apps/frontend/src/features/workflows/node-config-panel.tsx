@@ -303,13 +303,15 @@ function AgentPrimaryEditor({
     <div className='flex flex-col gap-4' data-testid='agent-node-editor'>
       <FieldGroup className='gap-4'>
         <AgentSelector
+          labelAction={
+            <AgentReferenceList
+              agentCodes={[config.agentCode]}
+              nodeId={nodeId}
+              workflowId={workflowId}
+            />
+          }
           onChange={(agentCode) => updateAgentConfig(nodeId, { agentCode })}
           value={config.agentCode}
-        />
-        <AgentReferenceList
-          agentCodes={[config.agentCode]}
-          workflowId={workflowId}
-          nodeId={nodeId}
         />
 
         <Field className='gap-1.5'>

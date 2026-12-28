@@ -5,6 +5,7 @@ import {
 import {
   getWorkflow,
   getWorkflowRun,
+  listAgentReferences,
   listAgents,
   listWorkflows,
 } from '@/features/workflows/api/workflows-api'
@@ -25,6 +26,9 @@ export const queryKeys = {
   dashboard: ['dashboard'] as const,
   workflows: ['workflows'] as const,
   workflow: (id: string) => ['workflows', id] as const,
+  agentReferencesRoot: ['workflows', 'agent-references'] as const,
+  agentReferences: (agentCode?: string) =>
+    ['workflows', 'agent-references', agentCode?.trim() || 'all'] as const,
   agents: ['agents'] as const,
   runs: (filters: GlobalRunFilters) => ['runs', filters] as const,
   runsRoot: ['runs'] as const,
@@ -78,6 +82,19 @@ export function useAgentsQuery() {
     queryFn: listAgents,
     staleTime: 5 * 60_000,
     retry: false,
+  })
+}
+
+export function useAgentReferencesQuery(
+  agentCode?: string,
+  options?: { enabled?: boolean }
+) {
+  const normalized = agentCode?.trim() || undefined
+  return useQuery({
+    queryKey: queryKeys.agentReferences(normalized),
+    queryFn: () => listAgentReferences(normalized),
+    enabled: options?.enabled ?? true,
+    staleTime: 30_000,
   })
 }
 
@@ -186,6 +203,7 @@ export function useTriggersQuery(workflowId?: string) {
 export async function invalidateWorkflowData(queryClient: QueryClient) {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: queryKeys.workflows }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.agentReferencesRoot }),
     queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
   ])
 }
