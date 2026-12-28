@@ -1,16 +1,23 @@
 import { failureSuggestion } from '@/features/workflows/lib/workflow-guidance'
 import { lazy, Suspense } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
+  Bell,
   ChevronDown,
   ExternalLink,
+  Loader2,
   Pause,
   UserCheck,
   XCircle,
 } from 'lucide-react'
 import { motion } from 'motion/react'
+import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { apiRequest } from '@/lib/api-client'
+import { presentApiError } from '@/lib/error-presenter'
 import {
   Collapsible,
   CollapsibleContent,
@@ -287,6 +294,10 @@ export function ExecutionDetailSheet({
               </Alert>
             )}
 
+            {detail.kind === 'production' && (
+              <RunNotificationsBanner runId={detail.runId} />
+            )}
+
             {(reason || failed) && (
               <Alert variant='destructive'>
                 <AlertTitle>
@@ -483,5 +494,117 @@ export function ExecutionDetailSheet({
         ) : null}
       </SheetContent>
     </Sheet>
+  )
+}
+
+interface RunNotificationRecord {
+  id: string
+  status: string
+  completionMode: string
+  recipientUsers: string[]
+  executions: Array<{
+    version: number
+    status: string
+    outcome: string | null
+  }>
+}
+
+const NOTIF_STATUS_LABEL: Record<string, string> = {
+  sent: '已发送',
+  completed: '已受理',
+  expired: '已关闭',
+  uncertain: '待对账',
+  failed: '发送失败',
+}
+
+function RunNotificationsBanner({ runId }: { runId: string }) {
+  const queryClient = useQueryClient()
+  const notificationsQuery = useQuery({
+    queryKey: ['run-notifications', runId],
+    queryFn: async () => {
+      try {
+        return await apiRequest<{ items: RunNotificationRecord[] }>(
+          `/api/runs/${encodeURIComponent(runId)}/notifications`
+        )
+      } catch {
+        return { items: [] }
+      }
+    },
+    retry: false,
+    staleTime: 15_000,
+  })
+
+  const reconcileMutation = useMutation({
+    mutationFn: (recordId: string) =>
+      apiRequest<{ reconciled: boolean; status?: string; message?: string }>(
+        `/api/runs/${encodeURIComponent(runId)}/notifications/${encodeURIComponent(recordId)}/reconcile`,
+        { method: 'POST' }
+      ),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({
+        queryKey: ['run-notifications', runId],
+      })
+      if (res.reconciled) {
+        toast.success(
+          res.status === 'completed'
+            ? '已核实受理并更新站内信卡片'
+            : '确认未执行并已关闭站内信卡片'
+        )
+      } else {
+        toast.info(res.message ?? '无需对账')
+      }
+    },
+    onError: (err) => {
+      toast.error(presentApiError(err).message)
+    },
+  })
+
+  const items = notificationsQuery.data?.items ?? []
+  if (items.length === 0) return null
+
+  return (
+    <div className='flex flex-col gap-2 rounded-lg border bg-muted/20 px-3.5 py-2.5 text-xs'>
+      {items.map((item) => {
+        const hasUncertain =
+          item.status === 'uncertain' ||
+          item.executions.some(
+            (e) => e.status === 'uncertain' || e.outcome === 'uncertain'
+          )
+        const statusLabel =
+          NOTIF_STATUS_LABEL[hasUncertain ? 'uncertain' : item.status] ??
+          item.status
+        return (
+          <div
+            className='flex flex-wrap items-center justify-between gap-2'
+            key={item.id}
+          >
+            <div className='flex items-center gap-2'>
+              <Bell className='size-3.5 text-muted-foreground' />
+              <span className='font-medium'>失败站内信通知</span>
+              <Badge variant={hasUncertain ? 'destructive' : 'secondary'}>
+                {statusLabel}
+              </Badge>
+              <span className='text-muted-foreground'>
+                已通知 {item.recipientUsers.length} 人
+              </span>
+            </div>
+            {hasUncertain && (
+              <Button
+                disabled={reconcileMutation.isPending}
+                onClick={() => reconcileMutation.mutate(item.id)}
+                size='sm'
+                type='button'
+                variant='outline'
+              >
+                {reconcileMutation.isPending && (
+                  <Loader2 className='size-3 animate-spin' />
+                )}
+                核实对账
+              </Button>
+            )}
+          </div>
+        )
+      })}
+    </div>
   )
 }

@@ -107,6 +107,11 @@ describe('WorkflowNotificationsService', () => {
           return { onConflictDoNothing: async () => undefined };
         },
       }),
+      update: () => ({
+        set: () => ({
+          where: async () => undefined,
+        }),
+      }),
     };
     const projection = {
       getRun: vi.fn().mockResolvedValue({ id: RUN_UUID, status: 'FAILED' }),
@@ -132,5 +137,76 @@ describe('WorkflowNotificationsService', () => {
     expect(res.notificationUpdate?.status).toBe('completed');
     expect(control.retryFailedRun).toHaveBeenCalledTimes(1);
     expect(inserted).toHaveLength(1);
+  });
+
+  it('reconcileRunNotification 本地有防重记录时置为 completed，无记录时置为 expired', async () => {
+    for (const hasExecuted of [true, false]) {
+      let call = 0;
+      const updates: unknown[] = [];
+      const db = {
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              limit: async () => {
+                call += 1;
+                if (call === 1) return [{ id: 'rec-1', runId: RUN_UUID, notificationId: 'notif-1' }];
+                return hasExecuted ? [{ actionExecutionId: 'act-1' }] : [];
+              },
+            }),
+          }),
+        }),
+        update: () => ({
+          set: (v: unknown) => {
+            updates.push(v);
+            return { where: async () => undefined };
+          },
+        }),
+      };
+      const projection = { requireRunRow: vi.fn().mockResolvedValue({}) } as unknown as ExecutionProjectionService;
+      const updateInboxNotification = vi.fn().mockResolvedValue(undefined);
+      const bridge = {
+        listInboxExecutions: vi.fn().mockResolvedValue([
+          { version: 3, status: 'uncertain', recipientUserId: null, actionExecutionId: 'act-1', outcome: 'uncertain' },
+        ]),
+        updateInboxNotification,
+      } as unknown as WorkbenchSdkBridge;
+
+      const svc = new WorkflowNotificationsService(
+        db as never,
+        {} as WorkflowsService,
+        projection,
+        {} as ExecutionControlService,
+        bridge,
+      );
+
+      const res = await svc.reconcileRunNotification(RUN_UUID, 'rec-1');
+      expect(res).toEqual({
+        reconciled: true,
+        status: hasExecuted ? 'completed' : 'expired',
+      });
+      expect(updateInboxNotification).toHaveBeenCalledWith(
+        'notif-1',
+        expect.objectContaining({
+          expectedVersion: 3,
+          status: hasExecuted ? 'completed' : 'expired',
+          disableActions: true,
+        }),
+      );
+      expect(updates[0]).toMatchObject({ status: hasExecuted ? 'completed' : 'expired' });
+    }
+  });
+
+  it('dispatchPendingFailureNotifications 在未配置 WORKBENCH_ORIGIN 时安全跳过', async () => {
+    const bridge = {
+      getWorkbenchOrigin: vi.fn().mockReturnValue(null),
+    } as unknown as WorkbenchSdkBridge;
+    const svc = new WorkflowNotificationsService(
+      {} as never,
+      {} as WorkflowsService,
+      {} as ExecutionProjectionService,
+      {} as ExecutionControlService,
+      bridge,
+    );
+    await expect(svc.dispatchPendingFailureNotifications()).resolves.toBe(0);
   });
 });

@@ -5,9 +5,10 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type { Actor } from '@basilos-ai/workbench-sdk';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
@@ -17,11 +18,13 @@ import {
   workflows,
   type WorkflowFailureNotificationConfig,
 } from '../common/database/schema.js';
+import { ConductorAdapter } from '../integrations/conductor/conductor.adapter.js';
 import { WorkbenchSdkBridge } from '../integrations/workbench/workbench-sdk.bridge.js';
 import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.port.js';
 import { WorkflowsService } from '../workflows/workflows.service.js';
 import { ExecutionControlService } from './execution-control.service.js';
 import { ExecutionProjectionService } from './execution-projection.service.js';
+import { readStatus } from './execution-status.js';
 
 const updateNotificationConfigSchema = z
   .object({
@@ -64,7 +67,72 @@ export class WorkflowNotificationsService {
     private readonly projection: ExecutionProjectionService,
     private readonly control: ExecutionControlService,
     private readonly sdkBridge: WorkbenchSdkBridge,
+    @Optional() private readonly conductor?: ConductorAdapter,
   ) {}
+
+  /**
+   * 后台巡检近 24 小时内开启了失败通知但尚未发卡的正式运行：
+   * 即使无人打开浏览器，Conductor 异步超时或重试耗尽后也能在 30 秒内自动发出交互式站内信卡片。
+   */
+  async dispatchPendingFailureNotifications(): Promise<number> {
+    if (
+      !this.sdkBridge.getWorkbenchOrigin() ||
+      process.env.WORKFLOW_FAILURE_NOTIFY_SWEEP_DISABLED === 'true'
+    ) {
+      return 0;
+    }
+
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const candidates = await this.db
+      .select({
+        id: workflowRuns.id,
+        conductorWorkflowId: workflowRuns.conductorWorkflowId,
+        engineStatus: workflowRuns.engineStatus,
+      })
+      .from(workflowRuns)
+      .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
+      .leftJoin(
+        inboxNotificationRecords,
+        eq(inboxNotificationRecords.runId, workflowRuns.id),
+      )
+      .where(
+        and(
+          eq(workflowRuns.kind, 'production'),
+          gte(workflowRuns.createdAt, since),
+          isNull(inboxNotificationRecords.id),
+          sql`${workflows.failureNotificationConfig}->>'enabled' = 'true'`,
+        ),
+      )
+      .orderBy(desc(workflowRuns.createdAt))
+      .limit(50);
+
+    let notified = 0;
+    for (const row of candidates) {
+      let status = row.engineStatus;
+      if (
+        (!status || !['COMPLETED', 'FAILED', 'TIMED_OUT', 'TERMINATED'].includes(status)) &&
+        this.conductor
+      ) {
+        try {
+          const execution = await this.conductor.getWorkflowExecution(
+            row.conductorWorkflowId,
+          );
+          status = readStatus(execution);
+          await this.db
+            .update(workflowRuns)
+            .set({ engineStatus: status })
+            .where(eq(workflowRuns.id, row.id));
+        } catch {
+          continue;
+        }
+      }
+      if (status === 'FAILED' || status === 'TIMED_OUT') {
+        await this.notifyRunFailedIfConfigured(row.id);
+        notified += 1;
+      }
+    }
+    return notified;
+  }
 
   async getNotificationConfig(
     workflowId: string,
@@ -523,5 +591,14 @@ export class WorkflowNotificationsService {
         resultJson: result as unknown as Record<string, unknown>,
       })
       .onConflictDoNothing();
+    if (result.notificationUpdate?.status) {
+      await this.db
+        .update(inboxNotificationRecords)
+        .set({
+          status: result.notificationUpdate.status,
+          updatedAt: new Date(),
+        })
+        .where(eq(inboxNotificationRecords.runId, runId));
+    }
   }
 }

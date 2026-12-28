@@ -4,6 +4,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { ExecutionAdmission } from './execution-admission.js';
 import {
@@ -29,6 +30,7 @@ import { WorkflowsService } from '../workflows/workflows.service.js';
 import { ExecutionControlService } from './execution-control.service.js';
 import { ExecutionHumanTasksService } from './execution-human-tasks.service.js';
 import { ExecutionProjectionService } from './execution-projection.service.js';
+import { WorkflowNotificationsService } from './workflow-notifications.service.js';
 import { resolveRunBusinessIdentifier } from './business-identifier.js';
 import {
   buildNodeTestDraft,
@@ -64,6 +66,7 @@ export class ExecutionsService {
     private readonly projection: ExecutionProjectionService,
     private readonly humanTasks: ExecutionHumanTasksService,
     private readonly control: ExecutionControlService,
+    @Optional() private readonly notifications?: WorkflowNotificationsService,
   ) {
     this.admission = new ExecutionAdmission(db, conductor);
   }
@@ -117,6 +120,14 @@ export class ExecutionsService {
           Logger.error(
             '启动回执核对失败，请检查数据库',
             ExecutionsService.name,
+          ),
+        )
+        .then(() =>
+          this.notifications?.dispatchPendingFailureNotifications().catch(() =>
+            Logger.error(
+              '失败站内信后台巡检异常',
+              ExecutionsService.name,
+            ),
           ),
         )
         .finally(() => {
