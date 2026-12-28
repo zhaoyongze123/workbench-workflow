@@ -1,5 +1,5 @@
 import { failureSuggestion } from '@/features/workflows/lib/workflow-guidance'
-import { lazy, Suspense } from 'react'
+import { useState, lazy, Suspense } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ExternalLink,
   Loader2,
+  MessageSquareMore,
   Pause,
   UserCheck,
   XCircle,
@@ -16,8 +17,10 @@ import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
 import { apiRequest } from '@/lib/api-client'
 import { presentApiError } from '@/lib/error-presenter'
+import { respondToIntervention } from '@/features/workflows/api/workflows-api'
 import {
   Collapsible,
   CollapsibleContent,
@@ -294,6 +297,13 @@ export function ExecutionDetailSheet({
               </Alert>
             )}
 
+            {detail.pendingIntervention && (
+              <PendingInterventionCard
+                intervention={detail.pendingIntervention}
+                runId={detail.runId}
+              />
+            )}
+
             {detail.kind === 'production' && (
               <RunNotificationsBanner runId={detail.runId} />
             )}
@@ -515,6 +525,125 @@ const NOTIF_STATUS_LABEL: Record<string, string> = {
   expired: '已关闭',
   uncertain: '待对账',
   failed: '发送失败',
+}
+
+export function PendingInterventionCard({
+  intervention,
+  runId,
+}: {
+  intervention: NonNullable<workflowsApi.RunView['pendingIntervention']>
+  runId: string
+}) {
+  const queryClient = useQueryClient()
+  const [selectedOption, setSelectedOption] = useState('')
+  const [customInput, setCustomInput] = useState('')
+
+  const mutation = useMutation({
+    mutationFn: (action: 'reply' | 'terminate') =>
+      respondToIntervention(intervention.id, {
+        action,
+        selectedOption: selectedOption || undefined,
+        customInput: customInput.trim() || undefined,
+      }),
+    onSuccess: async (res) => {
+      toast.success(res.message)
+      setSelectedOption('')
+      setCustomInput('')
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['run-detail', runId] }),
+        queryClient.invalidateQueries({ queryKey: ['runs'] }),
+        queryClient.invalidateQueries({ queryKey: ['inbox-notifications'] }),
+      ])
+    },
+    onError: (err) => {
+      toast.error(presentApiError(err).message)
+    },
+  })
+
+  return (
+    <Alert className='border-amber-500/40 bg-amber-500/5'>
+      <MessageSquareMore className='size-4 text-amber-600' />
+      <AlertTitle className='flex items-center justify-between gap-2'>
+        <span>
+          等待人工确认 · {intervention.nodeId || intervention.agentCode}（第{' '}
+          {intervention.round} 轮）
+        </span>
+        <Badge className='text-[10px]' variant='secondary'>
+          复用原会话
+        </Badge>
+      </AlertTitle>
+      <AlertDescription className='mt-2 flex flex-col gap-2.5'>
+        <p className='text-foreground text-xs leading-relaxed whitespace-pre-wrap'>
+          {intervention.question}
+        </p>
+
+        {intervention.status === 'resuming' ? (
+          <div className='text-muted-foreground flex items-center gap-2 text-xs'>
+            <Loader2 className='size-3.5 animate-spin' />
+            <span>已收到确认，正在原会话中继续执行当前节点…</span>
+          </div>
+        ) : (
+          <>
+            {intervention.options.length > 0 && (
+              <div className='flex flex-wrap gap-1.5'>
+                {intervention.options.map((opt) => {
+                  const active = selectedOption === opt.value
+                  return (
+                    <Button
+                      key={opt.value}
+                      onClick={() =>
+                        setSelectedOption(active ? '' : opt.value)
+                      }
+                      size='sm'
+                      type='button'
+                      variant={active ? 'default' : 'outline'}
+                    >
+                      {opt.label}
+                    </Button>
+                  )
+                })}
+              </div>
+            )}
+
+            {intervention.allowCustomInput && (
+              <Textarea
+                onChange={(e) => setCustomInput(e.target.value)}
+                placeholder={
+                  intervention.inputPlaceholder ??
+                  '输入补充业务信息或下一步处理指令…'
+                }
+                rows={2}
+                value={customInput}
+              />
+            )}
+
+            <div className='flex flex-wrap items-center gap-2'>
+              <Button
+                disabled={mutation.isPending}
+                onClick={() => mutation.mutate('reply')}
+                size='sm'
+                type='button'
+              >
+                {mutation.isPending && (
+                  <Loader2 className='size-3 animate-spin' />
+                )}
+                确认并继续
+              </Button>
+              <Button
+                disabled={mutation.isPending}
+                onClick={() => mutation.mutate('terminate')}
+                size='sm'
+                type='button'
+                variant='outline'
+              >
+                终止运行
+              </Button>
+            </div>
+          </>
+        )}
+      </AlertDescription>
+    </Alert>
+  )
 }
 
 function RunNotificationsBanner({ runId }: { runId: string }) {

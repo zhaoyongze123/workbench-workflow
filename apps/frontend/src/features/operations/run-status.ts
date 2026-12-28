@@ -10,6 +10,8 @@ export function runStatusLabel(status: string): string {
       return '已完成'
     case 'RUNNING':
       return '运行中'
+    case 'WAITING_HUMAN':
+      return '等待人工确认'
     case 'PAUSED':
       return '已暂停'
     case 'SCHEDULED':
@@ -34,6 +36,7 @@ export function runStatusVariant(status: string): BadgeVariant {
     case 'COMPLETED':
       return 'default'
     case 'RUNNING':
+    case 'WAITING_HUMAN':
     case 'PAUSED':
     case 'SCHEDULED':
     case 'PENDING':
@@ -115,6 +118,7 @@ export function sourceLabel(source: string): string {
 export function isActiveRunStatus(status: string): boolean {
   return [
     'RUNNING',
+    'WAITING_HUMAN',
     'PAUSED',
     'SCHEDULED',
     'PENDING',

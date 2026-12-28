@@ -33,6 +33,7 @@ vi.mock('@/features/workflows/api/workflows-api', async (importOriginal) => {
     retryRunFromInbox: vi.fn(),
     dismissInboxNotification: vi.fn(),
     reconcileInboxNotification: vi.fn(),
+    respondToIntervention: vi.fn(),
   }
 })
 
@@ -105,5 +106,72 @@ describe('InboxPopover', () => {
     // 点击关闭同步关闭卡片
     await screen.getByRole('button', { name: '关闭' }).click()
     expect(api.dismissInboxNotification).toHaveBeenCalledWith('rec-1')
+  })
+
+  it('支持渲染等待人工确认卡片，选择预设选项并附带自定义输入提交', async () => {
+    vi.mocked(api.listInboxNotifications).mockResolvedValue({
+      pendingCount: 1,
+      items: [
+        {
+          id: 'rec-human-1',
+          kind: 'human_intervention',
+          interventionId: 'int-1',
+          intervention: {
+            id: 'int-1',
+            nodeId: 'collect_agent',
+            agentCode: 'wf-data-collector',
+            conversationId: 'conv-1',
+            round: 1,
+            question: '请选择目标成本中心，并补充说明预算归属。',
+            options: [
+              { label: '研发中心', value: 'rd' },
+              { label: '市场部', value: 'mkt' },
+            ],
+            allowCustomInput: true,
+            inputPlaceholder: '填写补充说明',
+            status: 'pending',
+          },
+          workflowId: 'wf-1',
+          workflowName: 'Studio 资产核验到 OA 审批闭环验证',
+          runId: 'run-1',
+          workflowVersion: 4,
+          businessIdentifier: null,
+          notificationId: 'ntf-human-1',
+          completionMode: 'shared',
+          status: 'sent',
+          recipientUsers: ['900000000000000002'],
+          lastError: null,
+          failureReason: null,
+          engineStatus: 'WAITING_HUMAN',
+          title: '工作流「Studio 资产核验到 OA 审批闭环验证」需要您确认',
+          content: '请选择目标成本中心，并补充说明预算归属。',
+          canRetry: false,
+          canDismiss: true,
+          createdAt: '2026-12-28T09:00:00.000Z',
+          updatedAt: '2026-12-28T09:00:00.000Z',
+        },
+      ],
+    })
+    vi.mocked(api.respondToIntervention).mockResolvedValue({
+      success: true,
+      message: '已收到您的确认，正在原会话中继续执行',
+    })
+
+    const screen = await renderWithQuery(<InboxPopover />)
+    await screen.getByTestId('inbox-popover-trigger').click()
+
+    await expect
+      .element(screen.getByText('工作流「Studio 资产核验到 OA 审批闭环验证」需要您确认'))
+      .toBeVisible()
+
+    await screen.getByRole('button', { name: '研发中心' }).click()
+    await screen.getByPlaceholder('填写补充说明').fill('按 Q4 专项预算')
+    await screen.getByRole('button', { name: '确认并继续' }).click()
+
+    expect(api.respondToIntervention).toHaveBeenCalledWith('int-1', {
+      action: 'reply',
+      selectedOption: 'rd',
+      customInput: '按 Q4 专项预算',
+    })
   })
 })

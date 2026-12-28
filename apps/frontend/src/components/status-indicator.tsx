@@ -18,6 +18,7 @@ export function resolveStatusTone(status: string | null | undefined): SemanticTo
     case 'IN_PROGRESS':
       return 'running'
     case 'PAUSED':
+    case 'WAITING_HUMAN':
     case 'SCHEDULED':
     case 'PENDING':
     case 'READY_FOR_RERUN':

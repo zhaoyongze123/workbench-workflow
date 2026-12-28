@@ -19,12 +19,22 @@ import {
   type SchemaField,
 } from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
-import { workflowRunSessions, workflowRuns } from '../common/database/schema.js';
+import {
+  agentHumanInterventions,
+  workflowRunSessions,
+  workflowRuns,
+} from '../common/database/schema.js';
+import { AgentInterventionsService } from '../executions/agent-interventions.service.js';
 import { WorkflowNotificationsService } from '../executions/workflow-notifications.service.js';
 import {
   ConductorAdapter,
   type ConductorPendingTask,
 } from '../integrations/conductor/conductor.adapter.js';
+import {
+  buildHumanReplyMessage,
+  parseNeedHumanPayload,
+  type AgentNeedHumanPayload,
+} from '../integrations/workbench/agent-message.js';
 import {
   WORKBENCH_PORT,
   type AgentCallerContext,
@@ -50,6 +60,8 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
   private running = false;
   private loopPromises: Promise<void>[] = [];
   private readonly inFlight = new Set<Promise<void>>();
+  private readonly resumingInterventions = new Set<string>();
+  private interventionSweepTimer?: NodeJS.Timeout;
 
   constructor(
     private readonly conductor: ConductorAdapter,
@@ -58,6 +70,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
     private readonly config: ConfigService,
     @Optional() private readonly delegations?: WorkflowDelegationsService,
     @Optional() private readonly notifications?: WorkflowNotificationsService,
+    @Optional() private readonly interventions?: AgentInterventionsService,
   ) {}
 
   private get concurrencyPerType(): number {
@@ -72,6 +85,13 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
       return;
     }
     this.running = true;
+    this.interventions?.registerResumeHandler((id) =>
+      this.resumeHumanIntervention(id),
+    );
+    this.interventionSweepTimer = setInterval(() => {
+      void this.sweepResumingInterventions();
+    }, 3000);
+    this.interventionSweepTimer.unref();
     const taskTypes = [WORKBENCH_AGENT_TASK_NAME, WORKBENCH_SUPERVISOR_TASK_NAME];
     this.loopPromises = taskTypes.map((taskType) => this.pollLoop(taskType));
     this.logger.log(
@@ -81,6 +101,10 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
 
   async onApplicationShutdown(): Promise<void> {
     this.running = false;
+    if (this.interventionSweepTimer) {
+      clearInterval(this.interventionSweepTimer);
+      this.interventionSweepTimer = undefined;
+    }
     await Promise.allSettled(this.loopPromises);
     if (this.inFlight.size > 0) {
       this.logger.log(`等待 ${this.inFlight.size} 个进行中的 Worker 任务完成...`);
@@ -183,7 +207,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
       this.logger.log(
         `开始执行任务 ref=${task.referenceTaskName ?? '-'} taskId=${task.taskId} agentCode=${agentCode} session=${session}`,
       );
-      const { outputData, sessionId } = await this.executeAgentOnce({
+      const { outputData, sessionId, needHuman } = await this.executeAgentOnce({
         agentCode,
         instruction,
         upstreamHandoff: rawUpstreamHandoff,
@@ -196,6 +220,23 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         conductorTaskId: task.taskId,
         nodeId,
       });
+      if (needHuman && this.interventions) {
+        await this.interventions.suspendForHuman({
+          conductorWorkflowId: task.workflowInstanceId,
+          conductorTaskId: task.taskId,
+          nodeId,
+          agentCode,
+          conversationId: sessionId ?? existingSessionId ?? null,
+          sessionMode: session,
+          outputSchema,
+          round: 1,
+          needHuman,
+        });
+        this.logger.log(
+          `任务挂起等待人工确认 ref=${task.referenceTaskName ?? '-'} taskId=${task.taskId} conversationId=${sessionId ?? '-'}`,
+        );
+        return;
+      }
       if (session === 'run' && sessionId) {
         await this.saveRunSession(task.workflowInstanceId, nodeId, agentCode, sessionId);
       }
@@ -382,6 +423,159 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
       });
   }
 
+  private async sweepResumingInterventions(): Promise<void> {
+    if (!this.running || !this.interventions) return;
+    const ids = await this.interventions
+      .listResumingInterventionIds()
+      .catch(() => []);
+    for (const id of ids) {
+      if (!this.resumingInterventions.has(id)) {
+        void this.resumeHumanIntervention(id).catch(() => {});
+      }
+    }
+  }
+
+  /**
+   * 人工确认后沿用原 conversationId 续聊，完成后推进当前 Conductor 任务。
+   */
+  async resumeHumanIntervention(interventionId: string): Promise<void> {
+    if (this.resumingInterventions.has(interventionId)) return;
+    this.resumingInterventions.add(interventionId);
+    try {
+      const [intervention] = await this.db
+        .select()
+        .from(agentHumanInterventions)
+        .where(eq(agentHumanInterventions.id, interventionId))
+        .limit(1);
+      if (!intervention || intervention.status !== 'resuming') return;
+
+      const outputSchema = this.parseSchema(intervention.outputSchema);
+      const selectedOptObj = (intervention.options ?? []).find(
+        (opt) => opt.value === intervention.selectedOption,
+      );
+      const replyInstruction = buildHumanReplyMessage({
+        question: intervention.question,
+        selectedOptionLabel: selectedOptObj?.label ?? intervention.selectedOption ?? undefined,
+        selectedOptionValue: intervention.selectedOption ?? undefined,
+        customInput: intervention.customInput ?? undefined,
+        outputSchema,
+      });
+
+      const taskProxy: ConductorPendingTask = {
+        taskId: intervention.conductorTaskId,
+        workflowInstanceId: intervention.conductorWorkflowId,
+        taskType: WORKBENCH_AGENT_TASK_NAME,
+        referenceTaskName: intervention.nodeId,
+      };
+
+      try {
+        const { outputData, sessionId, needHuman } = await this.executeAgentOnce({
+          agentCode: intervention.agentCode,
+          instruction: replyInstruction,
+          outputSchema,
+          session: intervention.sessionMode,
+          sessionId: intervention.conversationId ?? undefined,
+          idempotencyKey: `${intervention.conductorWorkflowId}:${intervention.conductorTaskId}:human:${intervention.round}`,
+          conductorWorkflowId: intervention.conductorWorkflowId,
+          conductorTaskId: intervention.conductorTaskId,
+          nodeId: intervention.nodeId,
+        });
+
+        if (needHuman && this.interventions) {
+          if (intervention.round >= 5) {
+            await this.db
+              .update(agentHumanInterventions)
+              .set({
+                status: 'failed',
+                lastError: '人工确认追问超过上限（5 轮）',
+                updatedAt: new Date(),
+              })
+              .where(eq(agentHumanInterventions.id, intervention.id));
+            await this.conductor
+              .resumeWorkflow(intervention.conductorWorkflowId)
+              .catch(() => {});
+            await this.failTask(
+              taskProxy,
+              '人工确认追问超过上限（5 轮）',
+              'FAILED_WITH_TERMINAL_ERROR',
+            );
+            return;
+          }
+
+          await this.db
+            .update(agentHumanInterventions)
+            .set({
+              status: 'resolved',
+              resolvedAt: new Date(),
+              updatedAt: new Date(),
+            })
+            .where(eq(agentHumanInterventions.id, intervention.id));
+
+          await this.interventions.suspendForHuman({
+            conductorWorkflowId: intervention.conductorWorkflowId,
+            conductorTaskId: intervention.conductorTaskId,
+            nodeId: intervention.nodeId,
+            agentCode: intervention.agentCode,
+            conversationId: sessionId ?? intervention.conversationId,
+            sessionMode: intervention.sessionMode,
+            outputSchema,
+            round: intervention.round + 1,
+            needHuman,
+          });
+          return;
+        }
+
+        await this.db
+          .update(agentHumanInterventions)
+          .set({
+            status: 'resolved',
+            resolvedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(agentHumanInterventions.id, intervention.id));
+
+        if (intervention.sessionMode === 'run' && (sessionId ?? intervention.conversationId)) {
+          await this.saveRunSession(
+            intervention.conductorWorkflowId,
+            intervention.nodeId,
+            intervention.agentCode,
+            (sessionId ?? intervention.conversationId)!,
+          );
+        }
+
+        await this.conductor
+          .resumeWorkflow(intervention.conductorWorkflowId)
+          .catch(() => {});
+        await this.conductor.updateTask({
+          workflowInstanceId: intervention.conductorWorkflowId,
+          taskId: intervention.conductorTaskId,
+          status: 'COMPLETED',
+          outputData,
+          workerId: this.workerId,
+        });
+        this.logger.log(
+          `人工确认同会话续跑完成 interventionId=${intervention.id} taskId=${intervention.conductorTaskId}`,
+        );
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        await this.db
+          .update(agentHumanInterventions)
+          .set({
+            status: 'failed',
+            lastError: msg.slice(0, 1000),
+            updatedAt: new Date(),
+          })
+          .where(eq(agentHumanInterventions.id, intervention.id));
+        await this.conductor
+          .resumeWorkflow(intervention.conductorWorkflowId)
+          .catch(() => {});
+        await this.failTaskFromError(taskProxy, error);
+      }
+    } finally {
+      this.resumingInterventions.delete(interventionId);
+    }
+  }
+
   private async executeAgentOnce(params: {
     agentCode: string;
     instruction: string;
@@ -394,7 +588,11 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
     conductorWorkflowId?: string;
     conductorTaskId?: string;
     nodeId?: string;
-  }): Promise<{ outputData: Record<string, JsonValue>; sessionId?: string }> {
+  }): Promise<{
+    outputData: Record<string, JsonValue>;
+    sessionId?: string;
+    needHuman?: AgentNeedHumanPayload;
+  }> {
     const grantState = params.conductorWorkflowId
       ? await this.delegations
           ?.resolveGrantStateForConductorWorkflow(params.conductorWorkflowId)
@@ -458,6 +656,15 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
           rawReason.slice(0, 500) ||
           '外部依赖或授权受阻，已在当前节点断点停机，请解除阻塞后从断点继续';
         throw new Error(`[EXECUTION_BLOCKED] ${blockReason}`);
+      }
+
+      const needHuman = parseNeedHumanPayload(outputData);
+      if (needHuman) {
+        return {
+          outputData,
+          sessionId: handle.sessionId ?? params.sessionId,
+          needHuman,
+        };
       }
 
       if (params.outputSchema && params.outputSchema.length > 0) {

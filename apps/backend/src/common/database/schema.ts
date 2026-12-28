@@ -438,8 +438,81 @@ export type InboxNotificationStatus =
   | 'uncertain'
   | 'failed';
 
+export type InboxNotificationKind = 'run_failed' | 'human_intervention';
+
+export type AgentHumanInterventionStatus =
+  | 'pending'
+  | 'resuming'
+  | 'resolved'
+  | 'cancelled'
+  | 'failed';
+
+export type AgentHumanOptionRecord = {
+  label: string;
+  value: string;
+  description?: string;
+};
+
 /**
- * CAP-06 交互式站内信发送记录（用于失败通知去重、卡片状态追踪与异常对账）。
+ * Agent 运行期人工介入挂起记录：
+ * 当 Agent 因缺业务信息/决策歧义返回 `_needHuman` 时挂起当前节点（不标红报错），
+ * 收集人工选择或自定义输入后，沿用同一 `conversationId` 续发下一轮消息。
+ */
+export const agentHumanInterventions = pgTable(
+  'agent_human_interventions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .references(() => workflows.id, { onDelete: 'cascade' }),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => workflowRuns.id, { onDelete: 'cascade' }),
+    conductorWorkflowId: varchar('conductor_workflow_id', { length: 120 }).notNull(),
+    conductorTaskId: varchar('conductor_task_id', { length: 120 }).notNull(),
+    nodeId: varchar('node_id', { length: 120 }).notNull().default(''),
+    agentCode: varchar('agent_code', { length: 120 }).notNull(),
+    conversationId: varchar('conversation_id', { length: 200 }),
+    sessionMode: varchar('session_mode', { length: 16 })
+      .$type<'isolated' | 'run'>()
+      .notNull()
+      .default('isolated'),
+    outputSchema: jsonb('output_schema').$type<Record<string, unknown>[] | null>(),
+    round: integer('round').notNull().default(1),
+    question: text('question').notNull(),
+    options: jsonb('options')
+      .$type<AgentHumanOptionRecord[]>()
+      .notNull()
+      .default([]),
+    allowCustomInput: boolean('allow_custom_input').notNull().default(true),
+    inputPlaceholder: varchar('input_placeholder', { length: 300 }),
+    status: varchar('status', { length: 24 })
+      .$type<AgentHumanInterventionStatus>()
+      .notNull()
+      .default('pending'),
+    selectedOption: varchar('selected_option', { length: 200 }),
+    customInput: text('custom_input'),
+    actorUserId: varchar('actor_user_id', { length: 120 }),
+    lastError: varchar('last_error', { length: 1000 }),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('agent_human_interventions_run_status_idx').on(table.runId, table.status),
+    index('agent_human_interventions_wf_task_idx').on(
+      table.conductorWorkflowId,
+      table.conductorTaskId,
+    ),
+    index('agent_human_interventions_status_updated_idx').on(
+      table.status,
+      table.updatedAt,
+    ),
+  ],
+);
+
+/**
+ * CAP-06 交互式站内信发送记录（用于失败通知去重、人工介入卡片、状态追踪与异常对账）。
  */
 export const inboxNotificationRecords = pgTable(
   'inbox_notification_records',
@@ -451,6 +524,14 @@ export const inboxNotificationRecords = pgTable(
     runId: uuid('run_id')
       .notNull()
       .references(() => workflowRuns.id, { onDelete: 'cascade' }),
+    kind: varchar('kind', { length: 32 })
+      .$type<InboxNotificationKind>()
+      .notNull()
+      .default('run_failed'),
+    interventionId: uuid('intervention_id').references(
+      () => agentHumanInterventions.id,
+      { onDelete: 'cascade' },
+    ),
     notificationId: varchar('notification_id', { length: 120 }),
     idempotencyKey: varchar('idempotency_key', { length: 128 }).notNull().unique(),
     completionMode: varchar('completion_mode', { length: 24 })
@@ -468,6 +549,7 @@ export const inboxNotificationRecords = pgTable(
   },
   (table) => [
     index('inbox_notification_records_run_idx').on(table.runId),
+    index('inbox_notification_records_intervention_idx').on(table.interventionId),
   ],
 );
 

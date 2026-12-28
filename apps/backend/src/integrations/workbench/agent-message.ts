@@ -4,6 +4,19 @@ import type { AgentExecutionRequest } from './workbench.port.js';
 export const AGENT_SYSTEM_PROMPT =
   '你是 Workbench Workflow 中某个 Agent 节点的执行体。请严格完成节点指令，并只输出一个 json 对象，不要输出 Markdown 代码块或额外解释。';
 
+export interface AgentHumanOption {
+  label: string;
+  value: string;
+  description?: string;
+}
+
+export interface AgentNeedHumanPayload {
+  question: string;
+  options: AgentHumanOption[];
+  allowCustomInput: boolean;
+  inputPlaceholder?: string;
+}
+
 function sanitizeSchemaFieldsForPrompt(
   fields: SchemaField[],
 ): Array<Record<string, unknown>> {
@@ -46,17 +59,135 @@ export function buildAgentUserMessage(request: AgentExecutionRequest): string {
       JSON.stringify(sanitizeSchemaFieldsForPrompt(request.outputSchema), null, 2),
       '',
       '[执行与输出协议]',
-      '1. 当前运行在 Workbench Workflow 后台自动化流程中，禁止向用户反问或等待人工交互确认；如遇缺少权限、无数据或工具调用失败，直接如实写入对应输出字段，禁止编造事实。',
+      '1. 当前运行在 Workbench Workflow 后台自动化流程中，禁止在纯文本中反问或等待聊天窗口交互；如遇工具调用失败或无数据，直接如实写入对应输出字段，禁止编造事实。',
       '2. 完成所有必要工具调用后，最终回复只输出一个合法的纯 JSON 对象，不要附带任何 JSON 之外的解释文字；字段名与数据类型严格匹配上述输出约定（number 不加引号，boolean 仅使用 true/false，必填字段不可省略）。',
-      '3. 若因外部应用权限未授权（如 requires_authorization）、凭证失效或外部服务不可用等不可自动恢复的阻塞项导致无法完成本节点核心目标，请直接返回 {"_blocked": true, "_blockReason": "具体阻塞原因"}；工作流将在当前节点立即断点停机并通知管理员处理，解阻后可从当前节点继续执行。',
+      '3. 若因外部应用权限未授权（如 requires_authorization）、凭证失效或外部服务不可用等不可自动恢复的系统级阻塞项导致无法完成核心目标，请直接返回 {"_blocked": true, "_blockReason": "具体阻塞原因"}；工作流将在当前节点立即断点停机并通知管理员处理。',
+      '4. 若遇到缺少关键业务信息、多选一业务决策歧义或需人工确认下一步方向（而非系统故障/未授权），请不要编造数据，直接返回 {"_needHuman": true, "_question": "需要人工确认的具体问题与已有事实摘要", "_options": [{"label": "选项展示名", "value": "选项值"}], "_allowCustomInput": true, "_inputPlaceholder": "可选：补充说明或自定义指令"}；工作流将挂起当前节点并推送交互卡片，人工回复后将沿用同一会话继续完成本节点。',
     );
   } else {
     sections.push(
       '',
       '[执行与输出协议]',
-      '1. 当前运行在 Workbench Workflow 后台自动化流程中，禁止向用户反问或等待人工交互确认；如遇缺少权限、无数据或工具调用失败，直接如实写入结果，禁止编造事实。',
+      '1. 当前运行在 Workbench Workflow 后台自动化流程中，禁止在纯文本中反问或等待聊天窗口交互；如遇工具调用失败或无数据，直接如实写入结果，禁止编造事实。',
       '2. 最终回复只输出一个包含实际结果的合法纯 JSON 对象，不要附带任何 JSON 之外的解释文字。',
-      '3. 若因外部应用权限未授权（如 requires_authorization）、凭证失效或外部服务不可用等不可自动恢复的阻塞项导致无法完成本节点核心目标，请直接返回 {"_blocked": true, "_blockReason": "具体阻塞原因"}；工作流将在当前节点立即断点停机并通知管理员处理，解阻后可从当前节点继续执行。',
+      '3. 若因外部应用权限未授权（如 requires_authorization）、凭证失效或外部服务不可用等不可自动恢复的系统级阻塞项导致无法完成核心目标，请直接返回 {"_blocked": true, "_blockReason": "具体阻塞原因"}；工作流将在当前节点立即断点停机并通知管理员处理。',
+      '4. 若遇到缺少关键业务信息、多选一业务决策歧义或需人工确认下一步方向（而非系统故障/未授权），请不要编造数据，直接返回 {"_needHuman": true, "_question": "需要人工确认的具体问题与已有事实摘要", "_options": [{"label": "选项展示名", "value": "选项值"}], "_allowCustomInput": true, "_inputPlaceholder": "可选：补充说明或自定义指令"}；工作流将挂起当前节点并推送交互卡片，人工回复后将沿用同一会话继续完成本节点。',
+    );
+  }
+
+  return sections.join('\n');
+}
+
+/** 解析 Agent 返回的人工确认请求（_needHuman）；非人工介入返回 null */
+export function parseNeedHumanPayload(
+  outputData: Record<string, unknown>,
+): AgentNeedHumanPayload | null {
+  if (outputData._needHuman !== true) return null;
+  const rawQuestion =
+    typeof outputData._question === 'string' ? outputData._question.trim() : '';
+  const question =
+    rawQuestion.slice(0, 2000) ||
+    '当前节点缺少继续执行所需的业务信息或决策确认，请选择下一步处理方式或补充说明。';
+
+  const options: AgentHumanOption[] = [];
+  if (Array.isArray(outputData._options)) {
+    for (const item of outputData._options) {
+      if (options.length >= 6) break;
+      if (typeof item === 'string') {
+        const text = item.trim().slice(0, 120);
+        if (text) options.push({ label: text, value: text });
+      } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const obj = item as Record<string, unknown>;
+        const rawLabel =
+          typeof obj.label === 'string'
+            ? obj.label.trim()
+            : typeof obj.value === 'string'
+              ? obj.value.trim()
+              : '';
+        const rawValue =
+          typeof obj.value === 'string' ? obj.value.trim() : rawLabel;
+        if (rawLabel && rawValue) {
+          const desc =
+            typeof obj.description === 'string' && obj.description.trim()
+              ? obj.description.trim().slice(0, 200)
+              : undefined;
+          options.push({
+            label: rawLabel.slice(0, 120),
+            value: rawValue.slice(0, 120),
+            ...(desc ? { description: desc } : {}),
+          });
+        }
+      }
+    }
+  }
+
+  const allowCustomInput =
+    typeof outputData._allowCustomInput === 'boolean'
+      ? outputData._allowCustomInput
+      : true;
+  const rawPlaceholder =
+    typeof outputData._inputPlaceholder === 'string'
+      ? outputData._inputPlaceholder.trim()
+      : '';
+  const inputPlaceholder = rawPlaceholder
+    ? rawPlaceholder.slice(0, 200)
+    : undefined;
+
+  return {
+    question,
+    options,
+    allowCustomInput: options.length === 0 ? true : allowCustomInput,
+    ...(inputPlaceholder ? { inputPlaceholder } : {}),
+  };
+}
+
+/** 构造同会话续聊消息：把人工选择与补充信息注入同一 conversationId */
+export function buildHumanReplyMessage(params: {
+  question: string;
+  selectedOptionLabel?: string;
+  selectedOptionValue?: string;
+  customInput?: string;
+  outputSchema?: SchemaField[];
+}): string {
+  const sections: string[] = [
+    '[人工确认回复]',
+    `针对上一轮提问「${params.question}」，人工已给出如下确认信息：`,
+  ];
+
+  if (params.selectedOptionLabel || params.selectedOptionValue) {
+    const label = params.selectedOptionLabel ?? params.selectedOptionValue ?? '';
+    const value = params.selectedOptionValue ?? label;
+    sections.push(
+      label === value
+        ? `- 选择方案：${label}`
+        : `- 选择方案：${label}（${value}）`,
+    );
+  }
+  if (params.customInput?.trim()) {
+    sections.push(`- 补充说明/自定义输入：${params.customInput.trim()}`);
+  }
+
+  sections.push(
+    '',
+    '请基于本会话已有上下文与上述人工确认结果继续完成本节点任务（无需重复查询已确认过的只读信息，除非需要补充新数据）。',
+  );
+
+  if (params.outputSchema && params.outputSchema.length > 0) {
+    sections.push(
+      '',
+      '[输出约定]',
+      JSON.stringify(sanitizeSchemaFieldsForPrompt(params.outputSchema), null, 2),
+      '',
+      '[执行与输出协议]',
+      '1. 完成任务后只输出一个合法纯 JSON 对象，字段名与类型严格匹配上述输出约定，不要附带额外解释文字。',
+      '2. 若仍缺少其他关键业务信息需要再次确认，可再次返回 {"_needHuman": true, "_question": "...", "_options": [...], "_allowCustomInput": true}；若遇系统/权限硬阻塞，返回 {"_blocked": true, "_blockReason": "..."}。',
+    );
+  } else {
+    sections.push(
+      '',
+      '[执行与输出协议]',
+      '1. 完成任务后只输出一个包含实际结果的合法纯 JSON 对象，不要附带额外解释文字。',
+      '2. 若仍缺少其他关键业务信息需要再次确认，可再次返回 {"_needHuman": true, "_question": "...", "_options": [...], "_allowCustomInput": true}；若遇系统/权限硬阻塞，返回 {"_blocked": true, "_blockReason": "..."}。',
     );
   }
 

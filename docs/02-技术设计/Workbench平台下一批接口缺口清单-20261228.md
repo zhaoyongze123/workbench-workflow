@@ -11,7 +11,7 @@
 | --- | --- | --- | --- | --- | --- |
 | **GAP-01** | **离线委托「全自动免交互（Full-Access）」执行模式** | **P0** | **是（当前唯一强阻塞）** | 只要委托人已安装对应 App，后台委托调用直接静默放行，不需要任何授权或二次确认 | CAP-04 / Runtime |
 | **GAP-02** | **附件与跨会话产物引用输入（`artifactRefs`）** | **P0/P1** | 影响多 Agent 协同 | `invokeAgent` 支持挂载上游产物 `outputId` 或内部文件资产，跨会话只读传递 | CAP-03 / CAP-02 |
-| **GAP-03** | **阻塞/缺业务信息交互卡片增强与人工恢复** | **P1** | 影响人机协同体验 | 站内信卡片支持「选项选择 + 自定义输入」；支持收集用户输入后恢复执行 | CAP-06 / CAP-02 |
+| **GAP-03** | **阻塞/缺业务信息交互卡片控件增强** | **P1** | 影响多选项表单体验 | CAP-06 卡片 `inputFields` 扩展支持 `select` / `radio` 与 `textarea` 组合（Workflow 已自研同 `conversationId` 续聊，**不再要求平台改 Agent Runtime**） | CAP-06 |
 | **GAP-04** | **A 通道透出 Chat 端（C 通道）完整前端信息流** | **P1（可选）** | 否（体验增强） | 将 `runtime-sse-broker` 已有的工具调用、思考/分段事件流开放给 A 通道 SSE | CAP-02 |
 
 ---
@@ -54,18 +54,16 @@ Agent A 在独立会话生成的 Excel/PDF 产物，Workflow 仅传 `outputId` �
 
 ---
 
-### GAP-03 `[P1 · 人机协作]` 阻塞/缺业务信息交互卡片增强与人工恢复
+### GAP-03 `[P1 · 人机协作]` 阻塞/缺业务信息交互卡片控件增强
 
-#### 1. 现状与边界
-- **已就绪**：CAP-06 站内信 Action Card 已支持**最多 5 个动作按钮（可表达离散选项）+ 每按钮最多 5 个 `text` / `textarea` 自定义输入项**；Workflow 侧也已落地双端站内信与「从断点继续」能力。
-- **剩余缺口**：
-  1. **卡片控件增强（轻改动）**：当阻塞需要用户「在预设项中选择（如 `select` / `radio`）并附带自定义输入」时，扩展 `NotificationActionDefinition.inputFields` 支持 `type: 'select' | 'radio'`（附 `options: Array<{ label: string; value: string }>`）与 `textarea`。
-  2. **挂起恢复接口（二选一）**：
-     - **方案 A（平台原生续接同一轮会话）**：A 通道补充 `POST .../runs/{runId}/interactions/{interactionId}`（SDK `submitAgentInteraction`），将用户在站内信卡片选择/填写的 `answers` 回传给处于 `waiting_human` 的 Agent 轮次继续执行。
-     - **方案 B（轻量兜底，无需改 Agent Runtime）**：保持现有 `_blocked` 断点中止，Workflow 通过站内信卡片收集人工补充信息后，以「人工补充上下文 + 从断点重跑该节点」承接。
+#### 1. 现状与边界（已收敛，零 Agent Runtime 改造）
+- **Workflow 侧已独立实现**：Workflow 已采用**「本轮结束返回 `_needHuman` + 挂起为 `waiting_human` + 收集人工回复后沿用同一 `conversationId` 补发续聊」**方案，**不再要求平台改造 Agent Runtime 或新增 `submitInteraction` 接口**。
+- **已就绪**：CAP-06 站内信 Action Card 已支持**最多 5 个动作按钮（选项 ≤ 3 个时可直接作为一键选项按钮）+ 每按钮最多 5 个 `text` / `textarea` 输入项**；Workflow 应用内站内信与执行详情面板均已支持多选项与自定义输入。
+- **平台侧仅需的轻量缺口**：
+  - 当业务选项 > 3 个或需要「下拉/单选 + 必填自定义输入」组合表单时，扩展 CAP-06 `NotificationActionDefinition.inputFields` 支持 `type: 'select' | 'radio'`（附 `options: Array<{ label: string; value: string }>`）与 `textarea`。
 
 #### 2. 验收标准
-Agent 因缺少业务参数阻塞时，用户可在站内信卡片直接选择预设项或填写自定义文本并提交，流程可自动带入该信息从阻塞点继续跑通。
+Agent 因缺少业务参数阻塞时，Workbench 站内信卡片支持单选/下拉选择预设项或填写自定义文本并提交回调，Workflow 收到回调后沿用原 `conversationId` 继续跑通。
 
 ---
 

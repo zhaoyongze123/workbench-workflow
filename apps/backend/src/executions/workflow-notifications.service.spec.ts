@@ -8,6 +8,7 @@ import type { ExecutionControlService } from './execution-control.service.js';
 import type { WorkbenchSdkBridge } from '../integrations/workbench/workbench-sdk.bridge.js';
 
 const RUN_UUID = '11111111-1111-4111-8111-111111111111';
+const WORKFLOW_UUID = '22222222-2222-4222-8222-222222222222';
 
 function makeActor(userId: string): Actor {
   return {
@@ -300,45 +301,51 @@ describe('WorkflowNotificationsService', () => {
             from: () => ({
               innerJoin: () => ({
                 innerJoin: () => ({
-                  orderBy: () => ({
-                    limit: async () => [
-                      {
-                        id: 'rec-1',
-                        workflowId: 'wf-1',
-                        workflowName: '审批闭环',
-                        ownerUserId: '10001',
-                        runId: RUN_UUID,
-                        conductorWorkflowId: 'cw-1',
-                        workflowVersion: 2,
-                        businessIdentifier: null,
-                        engineStatus: 'FAILED',
-                        notificationId: 'notif-1',
-                        completionMode: 'shared',
-                        status: 'sent',
-                        recipientUsers: ['10002'],
-                        lastError: null,
-                        createdAt: now,
-                        updatedAt: now,
-                      },
-                      {
-                        id: 'rec-2',
-                        workflowId: 'wf-2',
-                        workflowName: '他人流程',
-                        ownerUserId: '99999',
-                        runId: RUN_UUID,
-                        conductorWorkflowId: 'cw-2',
-                        workflowVersion: 1,
-                        businessIdentifier: null,
-                        engineStatus: 'FAILED',
-                        notificationId: 'notif-2',
-                        completionMode: 'shared',
-                        status: 'completed',
-                        recipientUsers: ['99999'],
-                        lastError: null,
-                        createdAt: now,
-                        updatedAt: now,
-                      },
-                    ],
+                  leftJoin: () => ({
+                    orderBy: () => ({
+                      limit: async () => [
+                        {
+                          id: 'rec-1',
+                          kind: 'run_failed',
+                          interventionId: null,
+                          workflowId: 'wf-1',
+                          workflowName: '审批闭环',
+                          ownerUserId: '10001',
+                          runId: RUN_UUID,
+                          conductorWorkflowId: 'cw-1',
+                          workflowVersion: 2,
+                          businessIdentifier: null,
+                          engineStatus: 'FAILED',
+                          notificationId: 'notif-1',
+                          completionMode: 'shared',
+                          status: 'sent',
+                          recipientUsers: ['10002'],
+                          lastError: null,
+                          createdAt: now,
+                          updatedAt: now,
+                        },
+                        {
+                          id: 'rec-2',
+                          kind: 'run_failed',
+                          interventionId: null,
+                          workflowId: 'wf-2',
+                          workflowName: '他人流程',
+                          ownerUserId: '99999',
+                          runId: RUN_UUID,
+                          conductorWorkflowId: 'cw-2',
+                          workflowVersion: 1,
+                          businessIdentifier: null,
+                          engineStatus: 'FAILED',
+                          notificationId: 'notif-2',
+                          completionMode: 'shared',
+                          status: 'completed',
+                          recipientUsers: ['99999'],
+                          lastError: null,
+                          createdAt: now,
+                          updatedAt: now,
+                        },
+                      ],
+                    }),
                   }),
                 }),
               }),
@@ -432,5 +439,108 @@ describe('WorkflowNotificationsService', () => {
       }),
     ).resolves.toEqual({ dismissed: true, status: 'expired' });
     expect(closeSpy).toHaveBeenCalledWith(RUN_UUID, 'expired', '已关闭');
+  });
+
+  it('notifyHumanInterventionRequired 自动生成选项按钮 + 自定义输入 + 终止按钮并投递 CAP-06 卡片', async () => {
+    const sendInboxNotification = vi
+      .fn()
+      .mockResolvedValue({ notificationId: 'ntf-human-1' });
+    const sdkBridge = {
+      getWorkbenchOrigin: () => 'https://dev.workbench.aos.work',
+      sendInboxNotification,
+    } as unknown as WorkbenchSdkBridge;
+
+    let selectCount = 0;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => {
+              selectCount += 1;
+              if (selectCount === 1) {
+                return [{ id: RUN_UUID, workflowId: WORKFLOW_UUID, workflowVersion: 1 }];
+              }
+              if (selectCount === 2) {
+                return [
+                  {
+                    id: WORKFLOW_UUID,
+                    name: '采购闭环',
+                    ownerUserId: '10001',
+                    failureNotificationConfig: null,
+                  },
+                ];
+              }
+              return [];
+            },
+          }),
+        }),
+      }),
+      insert: () => ({
+        values: () => ({
+          onConflictDoNothing: () => ({
+            returning: async () => [{ id: 'rec-human-1' }],
+          }),
+        }),
+      }),
+      update: () => ({
+        set: () => ({
+          where: async () => undefined,
+        }),
+      }),
+    };
+
+    const svc = new WorkflowNotificationsService(
+      db as never,
+      {} as WorkflowsService,
+      {} as ExecutionProjectionService,
+      {} as ExecutionControlService,
+      sdkBridge,
+    );
+
+    await svc.notifyHumanInterventionRequired({
+      id: 'int-uuid-1',
+      workflowId: WORKFLOW_UUID,
+      runId: RUN_UUID,
+      conductorWorkflowId: 'cw-1',
+      conductorTaskId: 'task-1',
+      nodeId: 'collect_agent',
+      agentCode: 'wf-data-collector',
+      conversationId: 'conv-1',
+      sessionMode: 'isolated',
+      outputSchema: null,
+      round: 1,
+      question: '请选择成本中心',
+      options: [
+        { label: '研发中心', value: 'rd' },
+        { label: '市场部', value: 'mkt' },
+      ],
+      allowCustomInput: true,
+      inputPlaceholder: '填写补充说明',
+      status: 'pending',
+      selectedOption: null,
+      customInput: null,
+      actorUserId: null,
+      lastError: null,
+      resolvedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    expect(sendInboxNotification).toHaveBeenCalledTimes(1);
+    const [payload, key] = sendInboxNotification.mock.calls[0];
+    expect(key).toBe('wf-human:int-uuid-1');
+    expect(payload.recipientUsers).toEqual(['10001']);
+    expect(payload.actions).toHaveLength(4);
+    expect(payload.actions.map((a: { actionKey: string }) => a.actionKey)).toEqual([
+      'workflow.intervention.respond',
+      'workflow.intervention.respond',
+      'workflow.intervention.respond',
+      'workflow.intervention.respond',
+    ]);
+    expect(payload.actions[2].inputFields?.[0]?.name).toBe('customInput');
+    expect(payload.actions[3].payload).toEqual({
+      interventionId: 'int-uuid-1',
+      action: 'terminate',
+    });
   });
 });

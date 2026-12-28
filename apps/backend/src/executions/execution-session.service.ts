@@ -63,12 +63,19 @@ function extractInputMessage(
   execInputMessage: string | null | undefined,
   taskInput: Record<string, unknown>,
 ): string {
+  const trimmedExec = execInputMessage?.trimStart() ?? '';
+  if (trimmedExec.startsWith('[人工确认回复]')) {
+    const lines = execInputMessage!
+      .split('\n')
+      .filter((line) => line.startsWith('- 选择方案：') || line.startsWith('- 补充说明'));
+    if (lines.length > 0) {
+      return lines.join('\n');
+    }
+    return execInputMessage!;
+  }
   const instruction =
     typeof taskInput.instruction === 'string' ? taskInput.instruction.trim() : '';
-  if (
-    instruction &&
-    execInputMessage?.trimStart().startsWith('[节点任务指令]')
-  ) {
+  if (instruction && trimmedExec.startsWith('[节点任务指令]')) {
     return instruction;
   }
   if (execInputMessage?.trim()) return execInputMessage;
@@ -144,29 +151,67 @@ export class ExecutionSessionService {
       conversationId,
     );
 
-    const execByTaskId = new Map(execRows.map((e) => [e.conductorTaskId, e]));
+    const execsByTaskId = new Map<string, Array<typeof agentExecutions.$inferSelect>>();
+    for (const row of execRows) {
+      const list = execsByTaskId.get(row.conductorTaskId) ?? [];
+      list.push(row);
+      execsByTaskId.set(row.conductorTaskId, list);
+    }
 
-    const turns: AgentSessionTurnView[] = relatedTasks.map((task, index) => {
-      const exec = task.taskId ? execByTaskId.get(task.taskId) : undefined;
-      return {
-        turnIndex: index + 1,
-        taskId: task.taskId ?? '',
-        referenceTaskName: task.referenceTaskName,
-        remoteRunId: exec?.remoteRunId ?? null,
-        status: exec?.status ?? (task.status ?? 'UNKNOWN').toLowerCase(),
-        sourceLabel: `工作流 · ${normalizeNodeId(task.referenceTaskName) || '上游节点'}`,
-        inputMessage: extractInputMessage(exec?.inputMessage, task.inputData),
-        answer: extractAnswerText(exec?.answer, task.outputData),
-        inputData: task.inputData,
-        outputData: task.outputData,
-        modelName: exec?.modelName ?? null,
-        interactionRequired: exec?.interactionRequired ?? false,
-        usage: exec?.usage ?? null,
-        error: exec?.lastError ?? task.reasonForIncompletion ?? null,
-        startedAt: task.startTime,
-        endedAt: task.endTime,
-      };
-    });
+    const turns: AgentSessionTurnView[] = [];
+    for (const task of relatedTasks) {
+      const taskExecs = task.taskId ? (execsByTaskId.get(task.taskId) ?? []) : [];
+      if (taskExecs.length <= 1) {
+        const exec = taskExecs[0];
+        turns.push({
+          turnIndex: turns.length + 1,
+          taskId: task.taskId ?? '',
+          referenceTaskName: task.referenceTaskName,
+          remoteRunId: exec?.remoteRunId ?? null,
+          status: exec?.status ?? (task.status ?? 'UNKNOWN').toLowerCase(),
+          sourceLabel: `工作流 · ${normalizeNodeId(task.referenceTaskName) || '上游节点'}`,
+          inputMessage: extractInputMessage(exec?.inputMessage, task.inputData),
+          answer: extractAnswerText(exec?.answer, task.outputData),
+          inputData: task.inputData,
+          outputData: task.outputData,
+          modelName: exec?.modelName ?? null,
+          interactionRequired: exec?.interactionRequired ?? false,
+          usage: exec?.usage ?? null,
+          error: exec?.lastError ?? task.reasonForIncompletion ?? null,
+          startedAt: task.startTime,
+          endedAt: task.endTime,
+        });
+        continue;
+      }
+
+      taskExecs.forEach((exec, subIdx) => {
+        const isHumanFollowup = subIdx > 0;
+        const isLastSub = subIdx === taskExecs.length - 1;
+        turns.push({
+          turnIndex: turns.length + 1,
+          taskId: task.taskId ?? '',
+          referenceTaskName: task.referenceTaskName,
+          remoteRunId: exec.remoteRunId ?? null,
+          status: exec.status,
+          sourceLabel: isHumanFollowup
+            ? '人工确认 · 同会话续跑'
+            : `工作流 · ${normalizeNodeId(task.referenceTaskName) || '上游节点'}`,
+          inputMessage: extractInputMessage(exec.inputMessage, task.inputData),
+          answer: extractAnswerText(
+            exec.answer,
+            isLastSub ? task.outputData : null,
+          ),
+          inputData: task.inputData,
+          outputData: isLastSub ? task.outputData : null,
+          modelName: exec.modelName ?? null,
+          interactionRequired: exec.interactionRequired,
+          usage: exec.usage ?? null,
+          error: exec.lastError ?? (isLastSub ? task.reasonForIncompletion : null),
+          startedAt: exec.createdAt.getTime(),
+          endedAt: exec.updatedAt.getTime(),
+        });
+      });
+    }
 
     return {
       runId: run.runId,

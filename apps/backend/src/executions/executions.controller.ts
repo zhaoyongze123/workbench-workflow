@@ -38,6 +38,7 @@ import {
   WorkbenchAuthGuard,
   type WorkbenchAuthenticatedRequest,
 } from '../integrations/workbench/workbench-auth.guard.js';
+import { AgentInterventionsService } from './agent-interventions.service.js';
 import { ExecutionSessionService } from './execution-session.service.js';
 import { ExecutionsService } from './executions.service.js';
 import { WorkflowNotificationsService } from './workflow-notifications.service.js';
@@ -52,6 +53,20 @@ class InboxRetryRequestDto {
   reason?: string;
 }
 
+class InterventionRespondRequestDto {
+  @ApiProperty({ description: '人工确认记录 ID' })
+  interventionId!: string;
+
+  @ApiProperty({ enum: ['reply', 'terminate'], description: '处理动作' })
+  action!: 'reply' | 'terminate';
+
+  @ApiPropertyOptional({ description: '选中的预设选项值' })
+  selectedOption?: string;
+
+  @ApiPropertyOptional({ description: '自定义回复或补充信息' })
+  customInput?: string;
+}
+
 @ApiTags('executions')
 @UseGuards(WorkbenchAuthGuard)
 @Controller()
@@ -60,6 +75,7 @@ export class ExecutionsController {
     private readonly executions: ExecutionsService,
     private readonly sessionService: ExecutionSessionService,
     private readonly notifications: WorkflowNotificationsService,
+    private readonly interventions: AgentInterventionsService,
   ) {}
 
   @Post('workflows/:workflowId/runs')
@@ -321,6 +337,8 @@ export class ExecutionsController {
           const digest = JSON.stringify({
             status: run.status,
             endTime: run.endTime,
+            interventionId: run.pendingIntervention?.id ?? null,
+            interventionStatus: run.pendingIntervention?.status ?? null,
             tasks: run.tasks.map((t) => [t.taskId, t.status, t.endTime]),
           });
           if (digest !== lastDigest) {
@@ -348,7 +366,12 @@ export class ExecutionsController {
               task.taskType === 'HUMAN' &&
               (task.status === 'IN_PROGRESS' || task.status === 'SCHEDULED'),
           );
-          const nextDelay = run.status === 'PAUSED' || waitingHuman ? 1500 : 500;
+          const nextDelay =
+            run.status === 'PAUSED' ||
+            run.status === 'WAITING_HUMAN' ||
+            waitingHuman
+              ? 1500
+              : 500;
           timer = setTimeout(() => void tick(), nextDelay);
         } catch (error) {
           if (!stopped) {
@@ -429,12 +452,31 @@ export class ExecutionsController {
       req.workbenchUser,
     );
   }
+
+  @Post('interventions/:interventionId/respond')
+  @ApiOperation({ summary: '提交 Agent 挂起人工确认结果并沿用原会话继续执行' })
+  respondToIntervention(
+    @Param('interventionId') interventionId: string,
+    @Body() body: { action?: 'reply' | 'terminate'; selectedOption?: string; customInput?: string },
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.interventions.respondToIntervention({
+      interventionId,
+      action: body?.action === 'terminate' ? 'terminate' : 'reply',
+      selectedOption: body?.selectedOption,
+      customInput: body?.customInput,
+      currentUser: req.workbenchUser,
+    });
+  }
 }
 
 @ApiTags('workbench-notifications')
 @Controller('open/notifications')
 export class InboxActionsController {
-  constructor(private readonly notifications: WorkflowNotificationsService) {}
+  constructor(
+    private readonly notifications: WorkflowNotificationsService,
+    private readonly interventions: AgentInterventionsService,
+  ) {}
 
   @Post('runs/retry')
   @HttpCode(HttpStatus.OK)
@@ -457,5 +499,31 @@ export class InboxActionsController {
       idempotencyKey,
       actor,
     );
+  }
+
+  @Post('interventions/respond')
+  @HttpCode(HttpStatus.OK)
+  @ExposeApi({
+    id: 'workflow.intervention.respond',
+    scope: 'workflow.execute',
+    identities: ['user_delegated'],
+    notification: true,
+    name: '确认 Agent 人工介入并继续执行',
+    description: '在 Workbench 收件箱交互卡片中选择方案或填写补充信息后沿用原会话继续执行',
+  })
+  @ApiOperation({ summary: 'Workbench 交互式站内信回调：人工介入确认并同会话续跑' })
+  respondInterventionFromInbox(
+    @Body() body: InterventionRespondRequestDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @WorkbenchActor() actor: Actor,
+  ) {
+    return this.interventions.respondToIntervention({
+      interventionId: body.interventionId,
+      action: body.action === 'terminate' ? 'terminate' : 'reply',
+      selectedOption: body.selectedOption,
+      customInput: body.customInput,
+      actorUserId: actor?.userId(),
+      idempotencyKey,
+    });
   }
 }

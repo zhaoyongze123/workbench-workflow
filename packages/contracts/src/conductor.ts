@@ -120,6 +120,7 @@ export const conductorTaskResultSchema = z
     workflowInstanceId: z.string().min(1),
     taskId: z.string().min(1),
     status: conductorTaskResultStatusSchema,
+    callbackAfterSeconds: z.number().int().min(0).optional(),
     outputData: z.record(z.string(), jsonValueSchema).optional(),
     reasonForIncompletion: z.string().optional(),
     workerId: z.string().optional(),

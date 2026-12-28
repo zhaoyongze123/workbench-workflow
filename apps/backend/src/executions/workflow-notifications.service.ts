@@ -13,10 +13,13 @@ import { z } from 'zod';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
   agentExecutions,
+  agentHumanInterventions,
   inboxActionExecutions,
   inboxNotificationRecords,
   workflowRuns,
   workflows,
+  type AgentHumanOptionRecord,
+  type InboxNotificationKind,
   type WorkflowFailureNotificationConfig,
 } from '../common/database/schema.js';
 import { ConductorAdapter } from '../integrations/conductor/conductor.adapter.js';
@@ -43,6 +46,20 @@ const retryActionBodySchema = z.object({
 
 export interface InboxNotificationListItem {
   id: string;
+  kind: InboxNotificationKind;
+  interventionId: string | null;
+  intervention: {
+    id: string;
+    nodeId: string;
+    agentCode: string;
+    conversationId: string | null;
+    round: number;
+    question: string;
+    options: AgentHumanOptionRecord[];
+    allowCustomInput: boolean;
+    inputPlaceholder: string | null;
+    status: 'pending' | 'resuming' | 'resolved' | 'cancelled' | 'failed';
+  } | null;
   workflowId: string;
   workflowName: string;
   runId: string;
@@ -117,7 +134,10 @@ export class WorkflowNotificationsService {
       .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
       .leftJoin(
         inboxNotificationRecords,
-        eq(inboxNotificationRecords.runId, workflowRuns.id),
+        and(
+          eq(inboxNotificationRecords.runId, workflowRuns.id),
+          eq(inboxNotificationRecords.kind, 'run_failed'),
+        ),
       )
       .where(
         and(
@@ -203,6 +223,200 @@ export class WorkflowNotificationsService {
       .set({ failureNotificationConfig: config, updatedAt: new Date() })
       .where(eq(workflows.id, workflowId));
     return config;
+  }
+
+  /**
+   * 当 Agent 返回 `_needHuman` 时发送交互式人工确认卡片（支持预设选项 + 自定义输入）。
+   * 即使未开启失败通知，也会默认发送给工作流所有者，避免无人知晓挂起状态。
+   */
+  async notifyHumanInterventionRequired(
+    intervention: typeof agentHumanInterventions.$inferSelect,
+  ): Promise<void> {
+    const [run] = await this.db
+      .select()
+      .from(workflowRuns)
+      .where(eq(workflowRuns.id, intervention.runId))
+      .limit(1);
+    if (!run) return;
+
+    const [workflow] = await this.db
+      .select()
+      .from(workflows)
+      .where(eq(workflows.id, intervention.workflowId))
+      .limit(1);
+    if (!workflow) return;
+
+    const config = workflow.failureNotificationConfig ?? {
+      enabled: false,
+      completionMode: 'shared' as const,
+      recipientUsers: [],
+      recipientRoleIds: [],
+    };
+    const recipients = await this.resolveRecipients(config, workflow.ownerUserId);
+    if (recipients.length === 0) return;
+
+    const idempotencyKey = `wf-human:${intervention.id}`;
+    const [existing] = await this.db
+      .select()
+      .from(inboxNotificationRecords)
+      .where(eq(inboxNotificationRecords.idempotencyKey, idempotencyKey))
+      .limit(1);
+    if (existing && existing.status !== 'failed') return;
+
+    const claimed =
+      existing ??
+      (
+        await this.db
+          .insert(inboxNotificationRecords)
+          .values({
+            workflowId: workflow.id,
+            runId: run.id,
+            kind: 'human_intervention',
+            interventionId: intervention.id,
+            idempotencyKey,
+            completionMode: config.completionMode ?? 'shared',
+            status: 'sent',
+            recipientUsers: recipients,
+          })
+          .onConflictDoNothing()
+          .returning()
+      )[0];
+    if (!claimed) return;
+
+    if (!this.sdkBridge.getWorkbenchOrigin()) return;
+
+    try {
+      const options = intervention.options ?? [];
+      const quickOptions = options.slice(0, 3);
+      const actions: Array<{
+        actionId: string;
+        actionKey: string;
+        label: string;
+        style?: 'primary' | 'danger' | 'default';
+        confirmText?: string;
+        payload?: Record<string, unknown>;
+        inputFields?: Array<{
+          name: string;
+          label: string;
+          type: 'text' | 'textarea';
+          required?: boolean;
+          placeholder?: string;
+          maxLength?: number;
+        }>;
+      }> = quickOptions.map((opt, idx) => ({
+        actionId: `opt_${idx + 1}`,
+        actionKey: 'workflow.intervention.respond',
+        label: opt.label.slice(0, 30),
+        style: idx === 0 ? 'primary' : 'default',
+        payload: {
+          interventionId: intervention.id,
+          action: 'reply',
+          selectedOption: opt.value,
+        },
+      }));
+
+      if (intervention.allowCustomInput || quickOptions.length === 0) {
+        actions.push({
+          actionId: 'custom_reply',
+          actionKey: 'workflow.intervention.respond',
+          label: quickOptions.length > 0 ? '自定义回复' : '填写并继续',
+          style: quickOptions.length === 0 ? 'primary' : 'default',
+          payload: {
+            interventionId: intervention.id,
+            action: 'reply',
+          },
+          inputFields: [
+            {
+              name: 'customInput',
+              label: '补充说明或指定方案',
+              type: 'textarea',
+              required: true,
+              placeholder:
+                intervention.inputPlaceholder ??
+                '请填写补充业务信息或下一步处理指令',
+              maxLength: 1000,
+            },
+          ],
+        });
+      }
+
+      actions.push({
+        actionId: 'terminate',
+        actionKey: 'workflow.intervention.respond',
+        label: '终止流程',
+        style: 'danger',
+        confirmText: `确认终止工作流「${workflow.name}」的当前运行？`,
+        payload: {
+          interventionId: intervention.id,
+          action: 'terminate',
+        },
+      });
+
+      const extraOptionText =
+        options.length > 3
+          ? [
+              '可选方案（超出快捷按钮数量，可在「自定义回复」中填写对应名称）：',
+              ...options.map((opt, idx) => `${idx + 1}. ${opt.label}`),
+            ]
+          : [];
+
+      const receipt = await this.sdkBridge.sendInboxNotification(
+        {
+          kind: 'action_card',
+          completionMode: config.completionMode ?? 'shared',
+          recipientUsers: recipients,
+          businessRef: `workflow-intervention:${intervention.id}`,
+          title: `工作流「${workflow.name}」需要您确认`,
+          content: [
+            `节点：${intervention.nodeId || intervention.agentCode}（第 ${intervention.round} 轮确认）`,
+            `问题：${intervention.question}`,
+            ...extraOptionText,
+            '确认后将沿用原会话继续执行，无需从头重跑。',
+          ].join('\n'),
+          actions,
+        },
+        idempotencyKey,
+      );
+
+      await this.db
+        .update(inboxNotificationRecords)
+        .set({
+          notificationId: receipt.notificationId,
+          status: 'sent',
+          updatedAt: new Date(),
+        })
+        .where(eq(inboxNotificationRecords.id, claimed.id));
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `发送人工确认站内信失败 interventionId=${intervention.id}: ${msg}`,
+      );
+      await this.db
+        .update(inboxNotificationRecords)
+        .set({
+          status: 'failed',
+          lastError: msg.slice(0, 1000),
+          updatedAt: new Date(),
+        })
+        .where(eq(inboxNotificationRecords.id, claimed.id));
+    }
+  }
+
+  async closeInterventionNotificationCards(
+    interventionId: string,
+    status: 'completed' | 'expired',
+    badgeText: string,
+  ): Promise<void> {
+    const records = await this.db
+      .select()
+      .from(inboxNotificationRecords)
+      .where(
+        and(
+          eq(inboxNotificationRecords.interventionId, interventionId),
+          inArray(inboxNotificationRecords.status, ['sent', 'uncertain', 'failed']),
+        ),
+      );
+    await this.closeNotificationRecords(records, status, badgeText);
   }
 
   /**
@@ -498,6 +712,8 @@ export class WorkflowNotificationsService {
     const rows = await this.db
       .select({
         id: inboxNotificationRecords.id,
+        kind: inboxNotificationRecords.kind,
+        interventionId: inboxNotificationRecords.interventionId,
         workflowId: inboxNotificationRecords.workflowId,
         workflowName: workflows.name,
         ownerUserId: workflows.ownerUserId,
@@ -513,10 +729,23 @@ export class WorkflowNotificationsService {
         lastError: inboxNotificationRecords.lastError,
         createdAt: inboxNotificationRecords.createdAt,
         updatedAt: inboxNotificationRecords.updatedAt,
+        intNodeId: agentHumanInterventions.nodeId,
+        intAgentCode: agentHumanInterventions.agentCode,
+        intConversationId: agentHumanInterventions.conversationId,
+        intRound: agentHumanInterventions.round,
+        intQuestion: agentHumanInterventions.question,
+        intOptions: agentHumanInterventions.options,
+        intAllowCustomInput: agentHumanInterventions.allowCustomInput,
+        intInputPlaceholder: agentHumanInterventions.inputPlaceholder,
+        intStatus: agentHumanInterventions.status,
       })
       .from(inboxNotificationRecords)
       .innerJoin(workflows, eq(inboxNotificationRecords.workflowId, workflows.id))
       .innerJoin(workflowRuns, eq(inboxNotificationRecords.runId, workflowRuns.id))
+      .leftJoin(
+        agentHumanInterventions,
+        eq(inboxNotificationRecords.interventionId, agentHumanInterventions.id),
+      )
       .orderBy(desc(inboxNotificationRecords.createdAt))
       .limit(200);
 
@@ -575,12 +804,32 @@ export class WorkflowNotificationsService {
       const isPending = (pendingStatuses as readonly string[]).includes(
         row.status,
       );
-      const failureReason =
-        (row.conductorWorkflowId
-          ? failureReasonByConductorId.get(row.conductorWorkflowId)
-          : undefined) ?? null;
+      const isHuman =
+        row.kind === 'human_intervention' && Boolean(row.interventionId);
+      const failureReason = isHuman
+        ? null
+        : ((row.conductorWorkflowId
+            ? failureReasonByConductorId.get(row.conductorWorkflowId)
+            : undefined) ?? null);
       return {
         id: row.id,
+        kind: row.kind,
+        interventionId: row.interventionId ?? null,
+        intervention:
+          isHuman && row.interventionId
+            ? {
+                id: row.interventionId,
+                nodeId: row.intNodeId ?? '',
+                agentCode: row.intAgentCode ?? '',
+                conversationId: row.intConversationId ?? null,
+                round: row.intRound ?? 1,
+                question: row.intQuestion ?? '',
+                options: row.intOptions ?? [],
+                allowCustomInput: row.intAllowCustomInput ?? true,
+                inputPlaceholder: row.intInputPlaceholder ?? null,
+                status: row.intStatus ?? 'pending',
+              }
+            : null,
         workflowId: row.workflowId,
         workflowName: row.workflowName,
         runId: row.runId,
@@ -593,13 +842,17 @@ export class WorkflowNotificationsService {
         lastError: row.lastError ?? null,
         failureReason,
         engineStatus: row.engineStatus ?? null,
-        title: `工作流「${row.workflowName}」执行失败`,
-        content: [
-          `运行实例：${row.businessIdentifier ? `${row.businessIdentifier} (${row.runId})` : row.runId}`,
-          `版本：v${row.workflowVersion}`,
-          '请解除阻塞或排查原因后，点击下方「从断点继续」从当前节点恢复执行（已完成的上游步骤自动保留）。',
-        ].join('\n'),
-        canRetry: row.status === 'sent' || row.status === 'failed',
+        title: isHuman
+          ? `工作流「${row.workflowName}」需要您确认`
+          : `工作流「${row.workflowName}」执行失败`,
+        content: isHuman
+          ? (row.intQuestion ?? '当前节点需要您选择或补充业务信息后继续执行。')
+          : [
+              `运行实例：${row.businessIdentifier ? `${row.businessIdentifier} (${row.runId})` : row.runId}`,
+              `版本：v${row.workflowVersion}`,
+              '请解除阻塞或排查原因后，点击下方「从断点继续」从当前节点恢复执行（已完成的上游步骤自动保留）。',
+            ].join('\n'),
+        canRetry: !isHuman && (row.status === 'sent' || row.status === 'failed'),
         canDismiss: isPending,
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
@@ -777,6 +1030,15 @@ export class WorkflowNotificationsService {
           inArray(inboxNotificationRecords.status, ['sent', 'uncertain', 'failed']),
         ),
       );
+
+    await this.closeNotificationRecords(records, status, badgeText);
+  }
+
+  private async closeNotificationRecords(
+    records: Array<typeof inboxNotificationRecords.$inferSelect>,
+    status: 'completed' | 'expired',
+    badgeText: string,
+  ): Promise<void> {
 
     for (const record of records) {
       try {

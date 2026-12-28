@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildAgentUserMessage,
+  buildHumanReplyMessage,
   parseAgentOutputText,
+  parseNeedHumanPayload,
 } from './agent-message.js';
 
 describe('agent-message', () => {
@@ -41,10 +43,11 @@ describe('agent-message', () => {
     expect(msg).toContain('"sourceCount"');
     expect(msg).toContain('"passed"');
     expect(msg).toContain('[执行与输出协议]');
-    expect(msg).toContain('禁止向用户反问或等待人工交互确认');
+    expect(msg).toContain('禁止在纯文本中反问或等待聊天窗口交互');
     expect(msg).toContain('只输出一个合法的纯 JSON 对象');
     expect(msg).toContain('number 不加引号');
     expect(msg).toContain('"_blocked": true');
+    expect(msg).toContain('"_needHuman": true');
   });
 
   it('buildAgentUserMessage 在无 outputSchema 时仍附带后台非交互与纯 JSON 约束', () => {
@@ -54,7 +57,7 @@ describe('agent-message', () => {
     });
 
     expect(msg).toContain('[执行与输出协议]');
-    expect(msg).toContain('禁止向用户反问或等待人工交互确认');
+    expect(msg).toContain('禁止在纯文本中反问或等待聊天窗口交互');
     expect(msg).toContain('只输出一个包含实际结果的合法纯 JSON 对象');
   });
 
@@ -69,5 +72,45 @@ describe('agent-message', () => {
     expect(parseAgentOutputText('普通文本结论')).toEqual({
       data: '普通文本结论',
     });
+  });
+
+  it('parseNeedHumanPayload 兼容对象/字符串选项并裁剪上限', () => {
+    expect(parseNeedHumanPayload({ ok: true })).toBeNull();
+
+    const parsed = parseNeedHumanPayload({
+      _needHuman: true,
+      _question: '请选择成本中心或补充说明',
+      _options: [
+        { label: '研发部', value: 'rd' },
+        '市场部',
+      ],
+      _allowCustomInput: true,
+      _inputPlaceholder: '请输入补充说明',
+    });
+
+    expect(parsed).toEqual({
+      question: '请选择成本中心或补充说明',
+      options: [
+        { label: '研发部', value: 'rd' },
+        { label: '市场部', value: '市场部' },
+      ],
+      allowCustomInput: true,
+      inputPlaceholder: '请输入补充说明',
+    });
+  });
+
+  it('buildHumanReplyMessage 构造包含人工选择与自定义输入及输出约定的续聊消息', () => {
+    const msg = buildHumanReplyMessage({
+      question: '请选择成本中心',
+      selectedOptionLabel: '研发部',
+      selectedOptionValue: 'rd',
+      customInput: '按 Q4 预算归集',
+      outputSchema: [{ name: 'approved', type: 'boolean', required: true }],
+    });
+
+    expect(msg).toContain('[人工确认回复]');
+    expect(msg).toContain('选择方案：研发部（rd）');
+    expect(msg).toContain('补充说明/自定义输入：按 Q4 预算归集');
+    expect(msg).toContain('"approved"');
   });
 });

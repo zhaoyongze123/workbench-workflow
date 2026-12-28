@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConductorModule } from '../integrations/conductor/conductor.module.js';
 import { WorkbenchModule } from '../integrations/workbench/workbench.module.js';
 import { WorkflowsModule } from '../workflows/workflows.module.js';
+import { AgentInterventionsService } from './agent-interventions.service.js';
 import { ExecutionControlService } from './execution-control.service.js';
 import { ExecutionHumanTasksService } from './execution-human-tasks.service.js';
 import { ExecutionProjectionService } from './execution-projection.service.js';
@@ -24,6 +25,7 @@ import { WorkflowNotificationsService } from './workflow-notifications.service.j
     ExecutionSessionService,
     ExecutionsService,
     WorkflowNotificationsService,
+    AgentInterventionsService,
   ],
   exports: [
     ExecutionProjectionService,
@@ -32,6 +34,7 @@ import { WorkflowNotificationsService } from './workflow-notifications.service.j
     ExecutionSessionService,
     ExecutionsService,
     WorkflowNotificationsService,
+    AgentInterventionsService,
   ],
 })
 export class ExecutionsModule {}

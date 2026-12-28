@@ -167,6 +167,7 @@ const DEFAULT_PAGE_SIZE = 10
 
 const STATUS_OPTIONS = [
   { value: 'RUNNING', label: '运行中' },
+  { value: 'WAITING_HUMAN', label: '等待人工确认' },
   { value: 'PAUSED', label: '已暂停' },
   { value: 'COMPLETED', label: '已完成' },
   { value: 'FAILED', label: '失败' },

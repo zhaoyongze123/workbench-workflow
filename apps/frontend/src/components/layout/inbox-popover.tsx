@@ -31,6 +31,7 @@ import {
   dismissInboxNotification,
   listInboxNotifications,
   reconcileInboxNotification,
+  respondToIntervention,
   retryRunFromInbox,
   type InboxNotificationListItem,
 } from '@/features/workflows/api/workflows-api'
@@ -58,6 +59,10 @@ export function InboxPopover() {
   const [tab, setTab] = useState<'pending' | 'all'>('pending')
   const [activeRetryId, setActiveRetryId] = useState<string | null>(null)
   const [retryReason, setRetryReason] = useState('')
+  const [selectedOptions, setSelectedOptions] = useState<Record<string, string>>(
+    {}
+  )
+  const [customInputs, setCustomInputs] = useState<Record<string, string>>({})
 
   const inboxQuery = useQuery({
     queryKey: ['inbox-notifications', tab],
@@ -105,6 +110,42 @@ export function InboxPopover() {
       } else {
         toast.info(res.message ?? '当前无需对账')
       }
+      await invalidateInbox()
+    },
+    onError: (err) => {
+      toast.error(presentApiError(err).message)
+    },
+  })
+
+  const respondMutation = useMutation({
+    mutationFn: ({
+      interventionId,
+      action,
+      selectedOption,
+      customInput,
+    }: {
+      interventionId: string
+      action: 'reply' | 'terminate'
+      selectedOption?: string
+      customInput?: string
+    }) =>
+      respondToIntervention(interventionId, {
+        action,
+        selectedOption,
+        customInput,
+      }),
+    onSuccess: async (res, vars) => {
+      toast.success(res.message)
+      setSelectedOptions((prev) => {
+        const next = { ...prev }
+        delete next[vars.interventionId]
+        return next
+      })
+      setCustomInputs((prev) => {
+        const next = { ...prev }
+        delete next[vars.interventionId]
+        return next
+      })
       await invalidateInbox()
     },
     onError: (err) => {
@@ -217,7 +258,13 @@ export function InboxPopover() {
                   >
                     <div className='flex items-start justify-between gap-2'>
                       <div className='flex min-w-0 items-start gap-1.5'>
-                        <AlertTriangle className='text-destructive mt-0.5 size-3.5 shrink-0' />
+                        <AlertTriangle
+                          className={
+                            item.kind === 'human_intervention'
+                              ? 'mt-0.5 size-3.5 shrink-0 text-amber-600'
+                              : 'text-destructive mt-0.5 size-3.5 shrink-0'
+                          }
+                        />
                         <span className='leading-snug font-medium'>
                           {item.title}
                         </span>
@@ -226,7 +273,9 @@ export function InboxPopover() {
                         className='shrink-0 px-1.5 py-0 text-[10px]'
                         variant={meta.variant}
                       >
-                        {meta.label}
+                        {item.kind === 'human_intervention' && item.status === 'sent'
+                          ? '待确认'
+                          : meta.label}
                       </Badge>
                     </div>
 
@@ -254,7 +303,108 @@ export function InboxPopover() {
                       </span>
                     </div>
 
-                    {isEditingRetry ? (
+                    {item.kind === 'human_intervention' &&
+                    item.intervention &&
+                    item.intervention.status === 'pending' &&
+                    (item.status === 'sent' || item.status === 'failed') ? (
+                      <div className='bg-muted/40 space-y-2 rounded-md border p-2'>
+                        {item.intervention.options.length > 0 && (
+                          <div className='flex flex-wrap gap-1.5'>
+                            {item.intervention.options.map((opt) => {
+                              const isSelected =
+                                selectedOptions[item.intervention!.id] ===
+                                opt.value
+                              return (
+                                <Button
+                                  key={opt.value}
+                                  onClick={() =>
+                                    setSelectedOptions((prev) => ({
+                                      ...prev,
+                                      [item.intervention!.id]: isSelected
+                                        ? ''
+                                        : opt.value,
+                                    }))
+                                  }
+                                  size='sm'
+                                  type='button'
+                                  variant={isSelected ? 'default' : 'outline'}
+                                >
+                                  {opt.label}
+                                </Button>
+                              )
+                            })}
+                          </div>
+                        )}
+                        {item.intervention.allowCustomInput && (
+                          <Textarea
+                            onChange={(e) =>
+                              setCustomInputs((prev) => ({
+                                ...prev,
+                                [item.intervention!.id]: e.target.value,
+                              }))
+                            }
+                            placeholder={
+                              item.intervention.inputPlaceholder ??
+                              '输入补充业务信息或下一步处理指令…'
+                            }
+                            rows={2}
+                            value={customInputs[item.intervention.id] ?? ''}
+                          />
+                        )}
+                        <div className='flex flex-wrap items-center gap-1.5'>
+                          <Button
+                            disabled={respondMutation.isPending}
+                            onClick={() =>
+                              respondMutation.mutate({
+                                interventionId: item.intervention!.id,
+                                action: 'reply',
+                                selectedOption:
+                                  selectedOptions[item.intervention!.id] ||
+                                  undefined,
+                                customInput:
+                                  customInputs[item.intervention!.id]?.trim() ||
+                                  undefined,
+                              })
+                            }
+                            size='sm'
+                            type='button'
+                          >
+                            {respondMutation.isPending && (
+                              <Loader2 className='size-3 animate-spin' />
+                            )}
+                            确认并继续
+                          </Button>
+                          <Button
+                            disabled={respondMutation.isPending}
+                            onClick={() =>
+                              respondMutation.mutate({
+                                interventionId: item.intervention!.id,
+                                action: 'terminate',
+                              })
+                            }
+                            size='sm'
+                            type='button'
+                            variant='ghost'
+                          >
+                            终止流程
+                          </Button>
+                          <Button
+                            asChild
+                            className='ms-auto'
+                            size='sm'
+                            variant='outline'
+                          >
+                            <Link
+                              onClick={() => setOpen(false)}
+                              to='/executions'
+                            >
+                              <ExternalLink className='size-3' />
+                              查看执行
+                            </Link>
+                          </Button>
+                        </div>
+                      </div>
+                    ) : isEditingRetry ? (
                       <div className='bg-muted/40 space-y-2 rounded-md border p-2'>
                         <Textarea
                           onChange={(e) => setRetryReason(e.target.value)}

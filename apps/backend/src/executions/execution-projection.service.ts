@@ -10,6 +10,7 @@ import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import type { JsonValue } from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
+  agentHumanInterventions,
   workflowRuns,
   workflows,
   workflowVersions,
@@ -287,7 +288,26 @@ export class ExecutionProjectionService {
       // 列表保留记录，任务和详情不可用时不伪造完成或失败。
       execution = { status: run.engineStatus ?? 'UNKNOWN' };
     }
-    const status = readStatus(execution);
+    let status = readStatus(execution);
+    const [activeIntervention] = await this.db
+      .select()
+      .from(agentHumanInterventions)
+      .where(
+        and(
+          eq(agentHumanInterventions.runId, run.id),
+          inArray(agentHumanInterventions.status, ['pending', 'resuming']),
+        ),
+      )
+      .orderBy(desc(agentHumanInterventions.createdAt))
+      .limit(1);
+
+    if (
+      activeIntervention?.status === 'pending' &&
+      (status === 'PAUSED' || status === 'RUNNING')
+    ) {
+      status = 'WAITING_HUMAN';
+    }
+
     await projectStatus(this.db, run, status);
     run.engineStatus = status;
     const rawTasks = Array.isArray(execution.tasks)
@@ -320,6 +340,21 @@ export class ExecutionProjectionService {
       endTime: typeof execution.endTime === 'number' ? execution.endTime : null,
       createdAt: run.createdAt,
       tasks: rawTasks.map(mapTask),
+      pendingIntervention: activeIntervention
+        ? {
+            id: activeIntervention.id,
+            nodeId: activeIntervention.nodeId,
+            agentCode: activeIntervention.agentCode,
+            conversationId: activeIntervention.conversationId,
+            round: activeIntervention.round,
+            question: activeIntervention.question,
+            options: activeIntervention.options ?? [],
+            allowCustomInput: activeIntervention.allowCustomInput,
+            inputPlaceholder: activeIntervention.inputPlaceholder ?? null,
+            status: activeIntervention.status,
+            createdAt: activeIntervention.createdAt.toISOString(),
+          }
+        : null,
     };
   }
 }

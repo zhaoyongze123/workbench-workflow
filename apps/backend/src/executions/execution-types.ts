@@ -62,6 +62,20 @@ export interface RunTaskView {
   workflowInstanceId: string | null;
 }
 
+export interface AgentHumanInterventionSummary {
+  id: string;
+  nodeId: string;
+  agentCode: string;
+  conversationId: string | null;
+  round: number;
+  question: string;
+  options: Array<{ label: string; value: string; description?: string }>;
+  allowCustomInput: boolean;
+  inputPlaceholder: string | null;
+  status: 'pending' | 'resuming' | 'resolved' | 'cancelled' | 'failed';
+  createdAt: string;
+}
+
 export interface RunView {
   runId: string;
   workflowId: string;
@@ -83,6 +97,7 @@ export interface RunView {
   endTime: number | null;
   createdAt: Date;
   tasks: RunTaskView[];
+  pendingIntervention?: AgentHumanInterventionSummary | null;
 }
 
 export interface StartRunMeta {

@@ -156,6 +156,20 @@ export interface RunTaskView {
   workflowInstanceId: string | null
 }
 
+export interface AgentHumanInterventionSummary {
+  id: string
+  nodeId: string
+  agentCode: string
+  conversationId: string | null
+  round: number
+  question: string
+  options: Array<{ label: string; value: string; description?: string }>
+  allowCustomInput: boolean
+  inputPlaceholder: string | null
+  status: 'pending' | 'resuming' | 'resolved' | 'cancelled' | 'failed'
+  createdAt?: string
+}
+
 export interface RunView {
   runId: string
   workflowId: string
@@ -180,6 +194,7 @@ export interface RunView {
   endTime: number | null
   createdAt: string
   tasks: RunTaskView[]
+  pendingIntervention?: AgentHumanInterventionSummary | null
 }
 
 const request = apiRequest
@@ -405,6 +420,9 @@ export function listWorkflowRunInputHistory(
 
 export interface InboxNotificationListItem {
   id: string
+  kind?: 'run_failed' | 'human_intervention'
+  interventionId?: string | null
+  intervention?: AgentHumanInterventionSummary | null
   workflowId: string
   workflowName: string
   runId: string
@@ -467,5 +485,19 @@ export function reconcileInboxNotification(
   return request<{ reconciled: boolean; status?: string; message?: string }>(
     `/api/runs/${encodeURIComponent(runId)}/notifications/${encodeURIComponent(recordId)}/reconcile`,
     { method: 'POST' }
+  )
+}
+
+export function respondToIntervention(
+  interventionId: string,
+  body: {
+    action: 'reply' | 'terminate'
+    selectedOption?: string
+    customInput?: string
+  }
+): Promise<{ success: boolean; message: string }> {
+  return request<{ success: boolean; message: string }>(
+    `/api/interventions/${encodeURIComponent(interventionId)}/respond`,
+    { method: 'POST', body: JSON.stringify(body) }
   )
 }

@@ -11,6 +11,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
   agentExecutions,
+  agentHumanInterventions,
   workflows,
   workflowRuns,
 } from '../common/database/schema.js';
@@ -52,6 +53,20 @@ export class ExecutionControlService {
     currentUser?: WorkbenchUserIdentity,
     userContext?: GatewayUserContext | null,
   ): Promise<RunView> {
+    await this.db
+      .update(agentHumanInterventions)
+      .set({
+        status: 'cancelled',
+        resolvedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(agentHumanInterventions.runId, runId),
+          inArray(agentHumanInterventions.status, ['pending', 'resuming']),
+        ),
+      );
+
     const view = await this.runControlAction(
       runId,
       '取消运行',
@@ -119,6 +134,23 @@ export class ExecutionControlService {
     runId: string,
     currentUser?: WorkbenchUserIdentity,
   ): Promise<RunView> {
+    const [pending] = await this.db
+      .select({ id: agentHumanInterventions.id })
+      .from(agentHumanInterventions)
+      .where(
+        and(
+          eq(agentHumanInterventions.runId, runId),
+          eq(agentHumanInterventions.status, 'pending'),
+        ),
+      )
+      .limit(1);
+    if (pending) {
+      throw new BadRequestException({
+        code: 'WAITING_HUMAN_INTERVENTION',
+        message:
+          '当前运行正在等待人工确认，请在站内信或运行详情中提交选择或回复',
+      });
+    }
     return this.runControlAction(
       runId,
       '恢复运行',

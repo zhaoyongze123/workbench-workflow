@@ -10,6 +10,7 @@ import {
 } from 'drizzle-orm';
 import type { Database } from '../common/database/database.module.js';
 import {
+  agentHumanInterventions,
   triggerRecords,
   workflowRuns,
   workflows,
@@ -95,6 +96,21 @@ export async function refreshStatuses(
       } catch {
         // 查询失败是未知状态，不能视作已完成或不存在。
         status = 'UNKNOWN';
+      }
+      if (status === 'PAUSED' || status === 'RUNNING') {
+        const [pending] = await db
+          .select({ id: agentHumanInterventions.id })
+          .from(agentHumanInterventions)
+          .where(
+            and(
+              eq(agentHumanInterventions.runId, run.id),
+              eq(agentHumanInterventions.status, 'pending'),
+            ),
+          )
+          .limit(1);
+        if (pending) {
+          status = 'WAITING_HUMAN';
+        }
       }
       await projectStatus(db, run, status);
     });
