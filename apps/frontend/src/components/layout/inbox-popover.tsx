@@ -149,7 +149,7 @@ export function InboxPopover() {
         <TooltipContent>站内信</TooltipContent>
       </Tooltip>
 
-      <PopoverContent align='end' className='w-[380px] p-0'>
+      <PopoverContent align='end' className='w-[380px] overflow-hidden p-0'>
         <div className='flex items-center justify-between border-b px-3 py-2.5'>
           <div className='flex items-center gap-2'>
             <span className='text-sm font-medium'>站内信</span>
@@ -190,7 +190,7 @@ export function InboxPopover() {
           </Tabs>
         </div>
 
-        <ScrollArea className='max-h-[420px]'>
+        <ScrollArea className='[&_[data-slot=scroll-area-viewport]]:max-h-[420px]'>
           {inboxQuery.isPending ? (
             <div className='text-muted-foreground flex items-center justify-center gap-2 py-10 text-xs'>
               <Loader2 className='size-4 animate-spin' />
