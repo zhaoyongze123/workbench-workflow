@@ -1,0 +1,248 @@
+{
+  "format": "workbench-workflow",
+  "schemaVersion": 1,
+  "workflow": {
+    "name": "文章生成与质量反馈循环",
+    "canvas": {
+      "nodes": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "文章需求",
+          "position": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "loop",
+          "kind": "loop",
+          "label": "审核与修改循环",
+          "position": {
+            "x": 300,
+            "y": 0
+          }
+        },
+        {
+          "id": "draft",
+          "kind": "agent",
+          "label": "文章撰写",
+          "position": {
+            "x": 340,
+            "y": -70
+          },
+          "parentId": "loop"
+        },
+        {
+          "id": "review",
+          "kind": "agent",
+          "label": "质量审核",
+          "position": {
+            "x": 650,
+            "y": -70
+          },
+          "parentId": "loop"
+        },
+        {
+          "id": "finish",
+          "kind": "agent",
+          "label": "整理终稿",
+          "position": {
+            "x": 760,
+            "y": 0
+          }
+        },
+        {
+          "id": "end",
+          "kind": "end",
+          "label": "结束",
+          "position": {
+            "x": 1050,
+            "y": 0
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "e1",
+          "source": "start",
+          "target": "loop"
+        },
+        {
+          "id": "e2",
+          "source": "loop",
+          "target": "draft",
+          "sourceHandle": "body"
+        },
+        {
+          "id": "e3",
+          "source": "draft",
+          "target": "review"
+        },
+        {
+          "id": "e4",
+          "source": "review",
+          "target": "loop"
+        },
+        {
+          "id": "e5",
+          "source": "loop",
+          "target": "finish",
+          "sourceHandle": "next"
+        },
+        {
+          "id": "e6",
+          "source": "finish",
+          "target": "end"
+        }
+      ]
+    },
+    "business": {
+      "nodes": {
+        "start": {
+          "kind": "start",
+          "inputSchema": [
+            {
+              "name": "topic",
+              "label": "文章主题",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "audience",
+              "label": "目标读者",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "requirements",
+              "label": "写作要求",
+              "type": "string",
+              "required": false
+            }
+          ]
+        },
+        "loop": {
+          "kind": "loop",
+          "mode": "condition",
+          "maxIterations": 4,
+          "onMaxIterationsExceeded": "fail",
+          "variables": [
+            {
+              "name": "feedback",
+              "label": "修改意见",
+              "type": "string",
+              "initialValue": "",
+              "updateValue": "${review.output.feedback}"
+            },
+            {
+              "name": "article",
+              "label": "当前稿件",
+              "type": "string",
+              "initialValue": "",
+              "updateValue": "${draft.output.article}"
+            }
+          ],
+          "exitCondition": {
+            "combinator": "all",
+            "conditions": [
+              {
+                "left": {
+                  "kind": "nodeOutput",
+                  "nodeId": "review",
+                  "path": [
+                    "passed"
+                  ]
+                },
+                "operator": "eq",
+                "right": {
+                  "kind": "literal",
+                  "value": true
+                }
+              }
+            ]
+          },
+          "outputMappings": [
+            {
+              "name": "article",
+              "label": "审核通过稿件",
+              "value": "${draft.output.article}"
+            }
+          ]
+        },
+        "draft": {
+          "kind": "agent",
+          "agentCode": "",
+          "instruction": "根据主题、目标读者和写作要求撰写文章；如有上一轮稿件和审核意见，请按意见修订。",
+          "inputs": {
+            "topic": "${workflow.input.topic}",
+            "audience": "${workflow.input.audience}",
+            "requirements": "${workflow.input.requirements}",
+            "feedback": "${loop.vars.feedback}",
+            "article": "${loop.vars.article}"
+          },
+          "outputSchema": [
+            {
+              "name": "article",
+              "label": "文章稿件",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "inheritUpstream": false
+        },
+        "review": {
+          "kind": "agent",
+          "agentCode": "",
+          "instruction": "审核输入稿件的事实准确性、结构和表达。给出 passed（布尔值）及具体 feedback，未通过时意见要可执行。",
+          "inputs": {
+            "article": "${draft.output.article}"
+          },
+          "outputSchema": [
+            {
+              "name": "passed",
+              "label": "审核通过",
+              "type": "boolean",
+              "required": true
+            },
+            {
+              "name": "feedback",
+              "label": "修改意见",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "inheritUpstream": false
+        },
+        "finish": {
+          "kind": "agent",
+          "agentCode": "",
+          "instruction": "整理审核循环输出的最终文章。",
+          "inputs": {
+            "article": "${loop.output.article}"
+          },
+          "outputSchema": [
+            {
+              "name": "finalArticle",
+              "label": "最终文章",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "inheritUpstream": false
+        },
+        "end": {
+          "kind": "end",
+          "outputs": [
+            {
+              "name": "article",
+              "label": "最终文章",
+              "value": "${finish.output.finalArticle}"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "triggers": []
+}

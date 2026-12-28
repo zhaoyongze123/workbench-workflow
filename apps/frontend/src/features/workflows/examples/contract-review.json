@@ -1,0 +1,231 @@
+{
+  "format": "workbench-workflow",
+  "schemaVersion": 1,
+  "workflow": {
+    "name": "合同审核与人工确认",
+    "canvas": {
+      "nodes": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "提交合同",
+          "position": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "screen",
+          "kind": "agent",
+          "label": "条款初审",
+          "position": {
+            "x": 280,
+            "y": 0
+          }
+        },
+        {
+          "id": "route",
+          "kind": "condition",
+          "label": "审核路由",
+          "position": {
+            "x": 560,
+            "y": 0
+          }
+        },
+        {
+          "id": "human",
+          "kind": "human",
+          "label": "人工确认",
+          "position": {
+            "x": 850,
+            "y": -80
+          }
+        },
+        {
+          "id": "end",
+          "kind": "end",
+          "label": "结束",
+          "position": {
+            "x": 1140,
+            "y": 0
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "e1",
+          "source": "start",
+          "target": "screen"
+        },
+        {
+          "id": "e2",
+          "source": "screen",
+          "target": "route"
+        },
+        {
+          "id": "e3",
+          "source": "route",
+          "target": "human",
+          "sourceHandle": "approval"
+        },
+        {
+          "id": "e4",
+          "source": "route",
+          "target": "end",
+          "sourceHandle": "standard"
+        },
+        {
+          "id": "e5",
+          "source": "human",
+          "target": "end"
+        }
+      ]
+    },
+    "business": {
+      "nodes": {
+        "start": {
+          "kind": "start",
+          "inputSchema": [
+            {
+              "name": "contractText",
+              "label": "合同文本",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "reviewFocus",
+              "label": "审核关注点",
+              "type": "string",
+              "required": false
+            }
+          ]
+        },
+        "screen": {
+          "kind": "agent",
+          "agentCode": "",
+          "instruction": "审阅提供的合同文本，按审核关注点列出风险条款、理由，并判断是否需要法务人员确认。",
+          "inputs": {
+            "contractText": "${workflow.input.contractText}",
+            "reviewFocus": "${workflow.input.reviewFocus}"
+          },
+          "outputSchema": [
+            {
+              "name": "needsApproval",
+              "label": "需人工确认",
+              "type": "boolean",
+              "required": true
+            },
+            {
+              "name": "findings",
+              "label": "初审发现",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "inheritUpstream": false
+        },
+        "route": {
+          "kind": "condition",
+          "defaultBranchId": "standard",
+          "branches": [
+            {
+              "id": "approval",
+              "label": "需要人工确认",
+              "rule": {
+                "combinator": "all",
+                "conditions": [
+                  {
+                    "left": {
+                      "kind": "nodeOutput",
+                      "nodeId": "screen",
+                      "path": [
+                        "needsApproval"
+                      ]
+                    },
+                    "operator": "eq",
+                    "right": {
+                      "kind": "literal",
+                      "value": true
+                    }
+                  }
+                ]
+              },
+              "outputMappings": [
+                {
+                  "name": "result",
+                  "label": "人工处理意见",
+                  "value": "${human.output.decision}"
+                }
+              ]
+            },
+            {
+              "id": "standard",
+              "label": "常规审核结果",
+              "rule": {
+                "combinator": "any",
+                "conditions": [
+                  {
+                    "left": {
+                      "kind": "literal",
+                      "value": ""
+                    },
+                    "operator": "isNotEmpty"
+                  }
+                ]
+              },
+              "outputMappings": [
+                {
+                  "name": "result",
+                  "label": "初审发现",
+                  "value": "${screen.output.findings}"
+                }
+              ]
+            }
+          ],
+          "outputSchema": [
+            {
+              "name": "result",
+              "label": "审核结果",
+              "type": "string",
+              "required": true
+            }
+          ]
+        },
+        "human": {
+          "kind": "human",
+          "mode": "approval",
+          "title": "确认合同审核结论",
+          "description": "初审发现：${screen.output.findings}。请查看后补充处理意见。",
+          "assigneeRoles": [
+            "合同审核人"
+          ],
+          "outputSchema": [
+            {
+              "name": "decision",
+              "label": "处理决定",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "notes",
+              "label": "人工意见",
+              "type": "string",
+              "required": false
+            }
+          ]
+        },
+        "end": {
+          "kind": "end",
+          "outputs": [
+            {
+              "name": "result",
+              "label": "审核结果",
+              "value": "${route.output.result}"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "triggers": []
+}

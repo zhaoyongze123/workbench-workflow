@@ -1,0 +1,259 @@
+{
+  "format": "workbench-workflow",
+  "schemaVersion": 1,
+  "workflow": {
+    "name": "多维市场调研与汇总",
+    "canvas": {
+      "nodes": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "开始",
+          "position": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fork",
+          "kind": "parallel",
+          "label": "并行调研",
+          "position": {
+            "x": 250,
+            "y": 0
+          }
+        },
+        {
+          "id": "competitors",
+          "kind": "agent",
+          "label": "竞品动态",
+          "position": {
+            "x": 530,
+            "y": -130
+          }
+        },
+        {
+          "id": "industry",
+          "kind": "agent",
+          "label": "行业趋势",
+          "position": {
+            "x": 530,
+            "y": 0
+          }
+        },
+        {
+          "id": "customers",
+          "kind": "agent",
+          "label": "客户需求",
+          "position": {
+            "x": 530,
+            "y": 130
+          }
+        },
+        {
+          "id": "join",
+          "kind": "join",
+          "label": "汇聚资料",
+          "position": {
+            "x": 820,
+            "y": 0
+          }
+        },
+        {
+          "id": "synth",
+          "kind": "agent",
+          "label": "报告汇总",
+          "position": {
+            "x": 1080,
+            "y": 0
+          }
+        },
+        {
+          "id": "end",
+          "kind": "end",
+          "label": "结束",
+          "position": {
+            "x": 1360,
+            "y": 0
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "e1",
+          "source": "start",
+          "target": "fork"
+        },
+        {
+          "id": "e2",
+          "source": "fork",
+          "target": "competitors"
+        },
+        {
+          "id": "e3",
+          "source": "fork",
+          "target": "industry"
+        },
+        {
+          "id": "e4",
+          "source": "fork",
+          "target": "customers"
+        },
+        {
+          "id": "e5",
+          "source": "competitors",
+          "target": "join"
+        },
+        {
+          "id": "e6",
+          "source": "industry",
+          "target": "join"
+        },
+        {
+          "id": "e7",
+          "source": "customers",
+          "target": "join"
+        },
+        {
+          "id": "e8",
+          "source": "join",
+          "target": "synth"
+        },
+        {
+          "id": "e9",
+          "source": "synth",
+          "target": "end"
+        }
+      ]
+    },
+    "business": {
+      "nodes": {
+        "start": {
+          "kind": "start",
+          "inputSchema": [
+            {
+              "name": "market",
+              "label": "目标市场",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "question",
+              "label": "调研问题",
+              "type": "string",
+              "required": true
+            }
+          ]
+        },
+        "fork": {
+          "kind": "parallel"
+        },
+        "competitors": {
+          "kind": "agent",
+          "agentCode": "",
+          "instruction": "整理给定市场的竞品与公开动态，注明信息来源和不确定项。",
+          "inputs": {
+            "market": "${workflow.input.market}",
+            "question": "${workflow.input.question}"
+          },
+          "outputSchema": [
+            {
+              "name": "findings",
+              "label": "竞品发现",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "inheritUpstream": false
+        },
+        "industry": {
+          "kind": "agent",
+          "agentCode": "",
+          "instruction": "分析给定市场的行业趋势和影响因素。",
+          "inputs": {
+            "market": "${workflow.input.market}",
+            "question": "${workflow.input.question}"
+          },
+          "outputSchema": [
+            {
+              "name": "trends",
+              "label": "趋势摘要",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "inheritUpstream": false
+        },
+        "customers": {
+          "kind": "agent",
+          "agentCode": "",
+          "instruction": "总结给定市场的客户需求、使用场景和证据缺口。",
+          "inputs": {
+            "market": "${workflow.input.market}",
+            "question": "${workflow.input.question}"
+          },
+          "outputSchema": [
+            {
+              "name": "needs",
+              "label": "需求摘要",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "inheritUpstream": false
+        },
+        "join": {
+          "kind": "join",
+          "waitFor": "all",
+          "outputMappings": [
+            {
+              "name": "competitorFindings",
+              "label": "竞品发现",
+              "value": "${competitors.output.findings}"
+            },
+            {
+              "name": "industryTrends",
+              "label": "行业趋势",
+              "value": "${industry.output.trends}"
+            },
+            {
+              "name": "customerNeeds",
+              "label": "客户需求",
+              "value": "${customers.output.needs}"
+            }
+          ]
+        },
+        "synth": {
+          "kind": "agent",
+          "agentCode": "",
+          "instruction": "整合输入中的竞品、趋势和需求资料，形成结构化调研报告。",
+          "inputs": {
+            "competitorFindings": "${join.output.competitorFindings}",
+            "industryTrends": "${join.output.industryTrends}",
+            "customerNeeds": "${join.output.customerNeeds}"
+          },
+          "outputSchema": [
+            {
+              "name": "report",
+              "label": "调研报告",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "inheritUpstream": false
+        },
+        "end": {
+          "kind": "end",
+          "outputs": [
+            {
+              "name": "report",
+              "label": "市场调研报告",
+              "value": "${synth.output.report}"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "triggers": []
+}

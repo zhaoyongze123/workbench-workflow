@@ -1,7 +1,7 @@
 import { useRef, useState, type ChangeEvent, type DragEvent } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { FileJson, Upload, X } from 'lucide-react'
+import { ChevronDown, Download, FileJson, Upload, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   MAX_WORKFLOW_IMPORT_BYTES,
@@ -23,10 +23,17 @@ import {
   FieldGroup,
   FieldLabel,
 } from '@/components/ui/field'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { invalidateWorkflowData } from '@/features/operations/queries'
 import * as api from '../api/workflows-api'
+import { WORKFLOW_EXAMPLES } from '../examples'
+import { downloadWorkflowJson } from '../lib/download-workflow-json'
 
 interface ImportWorkflowDialogProps {
   open: boolean
@@ -57,12 +64,14 @@ export function ImportWorkflowDialog({
   const [error, setError] = useState<string | null>(null)
   const [isDragging, setIsDragging] = useState(false)
   const [importing, setImporting] = useState(false)
+  const [examplesOpen, setExamplesOpen] = useState(false)
 
   const reset = () => {
     setParsedFile(null)
     setName('')
     setError(null)
     setIsDragging(false)
+    setExamplesOpen(false)
     if (fileInputRef.current) {
       fileInputRef.current.value = ''
     }
@@ -268,6 +277,67 @@ export function ImportWorkflowDialog({
           {error && (
             <FieldError data-testid='import-workflow-error'>{error}</FieldError>
           )}
+
+          <Collapsible onOpenChange={setExamplesOpen} open={examplesOpen}>
+            <CollapsibleTrigger asChild>
+              <Button
+                className='h-auto w-full justify-between px-0 py-1 text-sm font-medium'
+                disabled={importing}
+                type='button'
+                variant='ghost'
+              >
+                <span>从示例选择</span>
+                <ChevronDown
+                  className={`size-4 text-muted-foreground transition-transform ${examplesOpen ? 'rotate-180' : ''}`}
+                />
+              </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent className='pt-1'>
+              <div className='flex flex-col gap-1 rounded-md bg-muted/25 p-1.5'>
+                {WORKFLOW_EXAMPLES.map((example) => (
+                  <div
+                    className='flex min-w-0 items-center gap-2 rounded-sm px-2 py-1.5 hover:bg-background'
+                    key={example.id}
+                  >
+                    <Button
+                      className='h-auto min-w-0 flex-1 flex-col items-start justify-start gap-0 px-0 py-0 text-left font-normal'
+                      disabled={importing}
+                      onClick={() => {
+                        setError(null)
+                        setParsedFile({
+                          fileName: `${example.name}.json`,
+                          document: example.document,
+                        })
+                        setName(example.name)
+                      }}
+                      type='button'
+                      variant='ghost'
+                    >
+                      <span className='block truncate text-sm font-medium'>
+                        {example.name}
+                      </span>
+                      <span className='line-clamp-2 block text-xs text-muted-foreground'>
+                        {example.pattern} · {example.summary}
+                      </span>
+                    </Button>
+                    <Button
+                      aria-label={`下载${example.name}示例`}
+                      disabled={importing}
+                      onClick={() => downloadWorkflowJson(example.document)}
+                      size='icon-sm'
+                      type='button'
+                      variant='ghost'
+                    >
+                      <Download />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+              <p className='px-1 pt-2 text-xs text-muted-foreground'>
+                示例会作为未启用的草稿导入；Agent 需在编辑器中绑定。
+              </p>
+            </CollapsibleContent>
+          </Collapsible>
         </FieldGroup>
 
         <DialogFooter>

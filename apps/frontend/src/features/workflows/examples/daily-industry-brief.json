@@ -1,0 +1,140 @@
+{
+  "format": "workbench-workflow",
+  "schemaVersion": 1,
+  "workflow": {
+    "name": "每日行业资讯简报",
+    "canvas": {
+      "nodes": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "开始",
+          "position": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "collect",
+          "kind": "agent",
+          "label": "资讯整理",
+          "position": {
+            "x": 280,
+            "y": 0
+          }
+        },
+        {
+          "id": "summarize",
+          "kind": "agent",
+          "label": "简报撰写",
+          "position": {
+            "x": 560,
+            "y": 0
+          }
+        },
+        {
+          "id": "end",
+          "kind": "end",
+          "label": "结束",
+          "position": {
+            "x": 840,
+            "y": 0
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "e1",
+          "source": "start",
+          "target": "collect"
+        },
+        {
+          "id": "e2",
+          "source": "collect",
+          "target": "summarize"
+        },
+        {
+          "id": "e3",
+          "source": "summarize",
+          "target": "end"
+        }
+      ]
+    },
+    "business": {
+      "nodes": {
+        "start": {
+          "kind": "start",
+          "inputSchema": [
+            {
+              "name": "industry",
+              "label": "行业",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "focus",
+              "label": "关注主题",
+              "type": "string",
+              "required": false
+            }
+          ]
+        },
+        "collect": {
+          "kind": "agent",
+          "agentCode": "",
+          "instruction": "整理给定行业和关注主题的当日资讯要点，注明来源信息和待核实事项。",
+          "inputs": {
+            "industry": "${workflow.input.industry}",
+            "focus": "${workflow.input.focus}"
+          },
+          "outputSchema": [
+            {
+              "name": "items",
+              "label": "资讯要点",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "inheritUpstream": false
+        },
+        "summarize": {
+          "kind": "agent",
+          "agentCode": "",
+          "instruction": "基于输入的资讯要点撰写简洁的每日行业资讯简报，区分事实、观点和待核实内容。",
+          "inputs": {
+            "items": "${collect.output.items}"
+          },
+          "outputSchema": [
+            {
+              "name": "brief",
+              "label": "简报正文",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "inheritUpstream": false
+        },
+        "end": {
+          "kind": "end",
+          "outputs": [
+            {
+              "name": "brief",
+              "label": "行业简报",
+              "value": "${summarize.output.brief}"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "triggers": [
+    {
+      "name": "每日定时",
+      "type": "schedule",
+      "config": {
+        "cronExpression": "0 9 * * *",
+        "zoneId": "Asia/Shanghai"
+      }
+    }
+  ]
+}

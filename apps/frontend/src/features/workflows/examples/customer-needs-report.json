@@ -1,0 +1,146 @@
+{
+  "format": "workbench-workflow",
+  "schemaVersion": 1,
+  "workflow": {
+    "name": "客户需求分析报告",
+    "canvas": {
+      "nodes": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "需求资料",
+          "position": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "extract",
+          "kind": "agent",
+          "label": "需求要点提取",
+          "position": {
+            "x": 300,
+            "y": 0
+          }
+        },
+        {
+          "id": "report",
+          "kind": "agent",
+          "label": "分析报告生成",
+          "position": {
+            "x": 600,
+            "y": 0
+          }
+        },
+        {
+          "id": "end",
+          "kind": "end",
+          "label": "结束",
+          "position": {
+            "x": 900,
+            "y": 0
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "e1",
+          "source": "start",
+          "target": "extract"
+        },
+        {
+          "id": "e2",
+          "source": "extract",
+          "target": "report"
+        },
+        {
+          "id": "e3",
+          "source": "report",
+          "target": "end"
+        }
+      ]
+    },
+    "business": {
+      "nodes": {
+        "start": {
+          "kind": "start",
+          "inputSchema": [
+            {
+              "name": "customerName",
+              "label": "客户名称",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "requestText",
+              "label": "需求原文",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "context",
+              "label": "业务背景",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "outputAudience",
+              "label": "报告读者",
+              "type": "string",
+              "required": true
+            }
+          ]
+        },
+        "extract": {
+          "kind": "agent",
+          "agentCode": "",
+          "instruction": "根据提供的客户需求原文和业务背景，提炼目标、痛点、约束、待澄清问题。",
+          "inputs": {
+            "customerName": "${workflow.input.customerName}",
+            "requestText": "${workflow.input.requestText}",
+            "context": "${workflow.input.context}"
+          },
+          "outputSchema": [
+            {
+              "name": "needs",
+              "label": "需求分析要点",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "inheritUpstream": false
+        },
+        "report": {
+          "kind": "agent",
+          "agentCode": "",
+          "instruction": "将输入的需求要点整理为面向指定读者的客户需求分析报告，区分已确认事实与待澄清项。",
+          "inputs": {
+            "customerName": "${workflow.input.customerName}",
+            "outputAudience": "${workflow.input.outputAudience}",
+            "needs": "${extract.output.needs}"
+          },
+          "outputSchema": [
+            {
+              "name": "report",
+              "label": "分析报告",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "inheritUpstream": false
+        },
+        "end": {
+          "kind": "end",
+          "outputs": [
+            {
+              "name": "report",
+              "label": "需求分析报告",
+              "value": "${report.output.report}"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "triggers": []
+}
