@@ -44,10 +44,18 @@ export function buildAgentUserMessage(request: AgentExecutionRequest): string {
       '',
       '[输出约定]',
       JSON.stringify(sanitizeSchemaFieldsForPrompt(request.outputSchema), null, 2),
-      '必须返回满足上述输出约定的 json 对象，字段名与类型严格一致。',
+      '',
+      '[执行与输出协议]',
+      '1. 当前运行在 Workbench Workflow 后台自动化流程中，禁止向用户反问或等待人工交互确认；如遇缺少权限、无数据或工具调用失败，直接如实写入对应输出字段，禁止编造事实。',
+      '2. 完成所有必要工具调用后，最终回复只输出一个合法的纯 JSON 对象，不要附带任何 JSON 之外的解释文字；字段名与数据类型严格匹配上述输出约定（number 不加引号，boolean 仅使用 true/false，必填字段不可省略）。',
     );
   } else {
-    sections.push('', '请返回一个包含实际结果的 json 对象。');
+    sections.push(
+      '',
+      '[执行与输出协议]',
+      '1. 当前运行在 Workbench Workflow 后台自动化流程中，禁止向用户反问或等待人工交互确认；如遇缺少权限、无数据或工具调用失败，直接如实写入结果，禁止编造事实。',
+      '2. 最终回复只输出一个包含实际结果的合法纯 JSON 对象，不要附带任何 JSON 之外的解释文字。',
+    );
   }
 
   return sections.join('\n');
