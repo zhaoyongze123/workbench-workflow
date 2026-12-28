@@ -17,6 +17,7 @@ import {
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -29,7 +30,6 @@ import {
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
-import { InfoTooltip } from '@/components/info-tooltip'
 import { invalidateWorkflowData } from '@/features/operations/queries'
 import * as api from '../api/workflows-api'
 import { WORKFLOW_EXAMPLES } from '../examples'
@@ -185,16 +185,16 @@ export function ImportWorkflowDialog({
         data-testid='import-workflow-dialog'
       >
         <DialogHeader>
-          <DialogTitle className='flex items-center gap-1.5'>
-            <span>导入工作流</span>
-            <InfoTooltip content='上传工作流 JSON 定义文件，将创建独立的新工作流草稿。' />
-          </DialogTitle>
+          <DialogTitle>导入工作流</DialogTitle>
+          <DialogDescription>
+            选择文件或示例，创建独立草稿。已有工作流不会被覆盖。
+          </DialogDescription>
         </DialogHeader>
 
         <FieldGroup className='gap-4'>
           <input
             accept='.json,application/json'
-            className='sr-only'
+            hidden
             data-testid='import-workflow-file-input'
             onChange={handleFileChange}
             ref={fileInputRef}
@@ -268,7 +268,6 @@ export function ImportWorkflowDialog({
                 htmlFor='import-workflow-name'
               >
                 <span>工作流名称</span>
-                <InfoTooltip content='导入将生成独立工作流，不会覆盖任何已有流程。' />
               </FieldLabel>
               <Input
                 data-testid='import-workflow-name-input'
