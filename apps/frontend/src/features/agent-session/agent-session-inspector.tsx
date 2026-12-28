@@ -53,6 +53,8 @@ import {
   type AgentSessionTurnView,
   type AgentToolTraceItem,
 } from './agent-session-reducer'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { agentInputSizeHint } from './agent-input-size'
 import { useAgentSession } from './use-agent-session'
 
 export interface AgentSessionInspectorProps {
@@ -479,12 +481,7 @@ export function AgentSessionInspector({
         </TabsContent>
 
         <TabsContent className='m-0 p-3' value='input'>
-          <RichResultView
-            compact
-            data={activeTurn?.inputData}
-            emptyText='无输入数据'
-            labels={fieldLabels}
-          />
+          <AgentTurnInput data={activeTurn?.inputData} labels={fieldLabels} />
         </TabsContent>
 
         <TabsContent className='m-0 p-3' value='output'>
@@ -509,6 +506,49 @@ export function AgentSessionInspector({
       {footerSlot && (
         <div className='border-t bg-muted/15 px-3 py-2'>{footerSlot}</div>
       )}
+    </div>
+  )
+}
+
+function inputRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+function AgentTurnInput({ data, labels }: {
+  data?: Record<string, unknown>
+  labels?: Record<string, string>
+}) {
+  const fullInput = <RichResultView compact data={data} emptyText='无输入数据' labels={labels} />
+  if (typeof data?.instruction !== 'string') return fullInput
+  const hint = agentInputSizeHint(data.instruction, data.upstreamHandoff, data.inputs)
+  const handoff = Object.entries(inputRecord(data.upstreamHandoff) ?? {})
+  const inputs = inputRecord(data.inputs)
+  return (
+    <div className='space-y-3 text-xs [overflow-wrap:anywhere]' data-testid='agent-actual-input'>
+      <p className='font-medium'>本次节点输入</p>
+      {hint && <p className='text-amber-700 dark:text-amber-400'>{hint}</p>}
+      <p className='whitespace-pre-wrap'>{data.instruction}</p>
+      {handoff.map(([id, value]) => {
+        const source = inputRecord(value)
+        return <div key={id} className='space-y-1'>
+          <p className='font-medium'>自动接收 · {typeof source?.label === 'string' ? source.label : id}</p>
+          <RichResultView compact data={inputRecord(source?.output)} labels={labels} emptyText='无输出数据' />
+        </div>
+      })}
+      {Object.keys(inputs ?? {}).length > 0 && (
+        <div className='space-y-1'>
+          <p className='font-medium'>指定输入</p>
+          <RichResultView compact data={inputs} labels={labels} />
+        </div>
+      )}
+      <Collapsible>
+        <CollapsibleTrigger asChild>
+          <Button size='sm' variant='outline' type='button'>完整任务参数</Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent className='pt-2'>{fullInput}</CollapsibleContent>
+      </Collapsible>
     </div>
   )
 }

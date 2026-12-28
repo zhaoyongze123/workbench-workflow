@@ -1,11 +1,13 @@
 import { useState } from 'react'
-import { Check, FlaskConical, Pin, PinOff, Sparkles } from 'lucide-react'
-import { toast } from 'sonner'
+import { useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import type {
   BusinessNodeConfig,
   JsonValue,
   SchemaField,
 } from '@workbench-workflow/contracts'
+import { Check, FlaskConical, Pin, PinOff, Sparkles } from 'lucide-react'
+import { toast } from 'sonner'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -33,10 +35,21 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty'
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { AgentSessionInspector } from '@/features/agent-session/agent-session-inspector'
+import {
+  invalidateRunData,
+  useRunDetailQuery,
+} from '@/features/operations/queries'
+import {
+  isActiveRunStatus,
+  runStatusLabel,
+} from '@/features/operations/run-status'
+import {
+  initialRawValues,
+  rawToStartInput,
+  StartInputFields,
+} from '@/features/operations/start-input-form'
 import * as api from '../api/workflows-api'
 import {
   WORKFLOW_INPUT_PIN_KEY,
@@ -48,6 +61,8 @@ import {
   hasConfirmedRealTestRunInSession,
   markRealTestRunConfirmedInSession,
 } from '../lib/test-safety'
+import { describeNodeTest } from '../lib/test-scope'
+import { workflowErrorMessage } from '../lib/workflow-guidance'
 import { useWorkflowEditorStore } from '../store/workflow-editor-store'
 
 interface NodePinPanelProps {
@@ -66,23 +81,15 @@ const TYPE_LABELS: Record<SchemaField['type'], string> = {
   file: '文件',
 }
 
-function StartInputPinSection({
-  inputSchema,
-}: {
-  inputSchema: SchemaField[]
-}) {
+function StartInputPinSection({ inputSchema }: { inputSchema: SchemaField[] }) {
   const { pinnedSamples, pinNodeSample, unpinNodeSample } =
     useWorkflowEditorStore()
   const existing = pinnedSamples[WORKFLOW_INPUT_PIN_KEY] ?? {}
-  const [draftValues, setDraftValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(
-      inputSchema.map((field) => [
-        field.name,
-        existing[field.name] !== undefined ? String(existing[field.name]) : '',
-      ])
-    )
+  const [draftValues, setDraftValues] = useState(() =>
+    initialRawValues(inputSchema, existing)
   )
-
+  const [showErrors, setShowErrors] = useState(false)
+  const conversion = rawToStartInput(inputSchema, draftValues)
   const isPinned = Boolean(pinnedSamples[WORKFLOW_INPUT_PIN_KEY])
 
   if (inputSchema.length === 0) {
@@ -99,19 +106,11 @@ function StartInputPinSection({
   }
 
   const handlePin = () => {
-    const sample: Record<string, unknown> = {}
-    for (const field of inputSchema) {
-      const raw = (draftValues[field.name] ?? '').trim()
-      if (!raw) continue
-      if (field.type === 'number') {
-        const num = Number(raw)
-        sample[field.name] = Number.isFinite(num) ? num : raw
-      } else if (field.type === 'boolean') {
-        sample[field.name] = raw === 'true' || raw === '是' || raw === '1'
-      } else {
-        sample[field.name] = raw
-      }
+    if (!conversion.valid) {
+      setShowErrors(true)
+      return
     }
+    const sample = conversion.value
     if (Object.keys(sample).length === 0) {
       toast.error('请先填写至少一个样本值')
       return
@@ -147,27 +146,14 @@ function StartInputPinSection({
           </Button>
         )}
       </div>
-      <FieldGroup className='gap-2.5'>
-        {inputSchema.map((field) => (
-          <Field className='gap-1' key={field.name}>
-            <FieldLabel className='text-xs' htmlFor={`pin-input-${field.name}`}>
-              {field.description || field.name}
-            </FieldLabel>
-            <Input
-              className='h-8 text-xs'
-              id={`pin-input-${field.name}`}
-              onChange={(event) =>
-                setDraftValues((prev) => ({
-                  ...prev,
-                  [field.name]: event.target.value,
-                }))
-              }
-              placeholder={field.name}
-              value={draftValues[field.name] ?? ''}
-            />
-          </Field>
-        ))}
-      </FieldGroup>
+      <StartInputFields
+        schema={inputSchema}
+        raw={draftValues}
+        onChange={setDraftValues}
+        errors={conversion.errors}
+        showErrors={showErrors}
+        idPrefix='pin-input'
+      />
       <Button
         className='w-full'
         data-testid='pin-start-sample-button'
@@ -184,7 +170,7 @@ function StartInputPinSection({
 }
 
 /**
- * 单步试跑与数据固定（Data Pinning）面板：
+ * 试跑至此与数据固定（Data Pinning）面板：
  * - 风险分级安全确认：同调试会话首次调用真实智能体时确认副作用风险，重复调试不再反复弹窗；
  * - 样本推断输出字段需用户预览确认，避免静默覆盖已有字段约定。
  */
@@ -201,15 +187,24 @@ export function NodePinPanel({
     unpinNodeSample,
     updateNodeOutputSchema,
   } = useWorkflowEditorStore()
-  const [testing, setTesting] = useState(false)
-  const [latestOutput, setLatestOutput] = useState<Record<
-    string,
-    unknown
-  > | null>(null)
-  const [lastTestRun, setLastTestRun] = useState<{
-    runId: string
-    taskId: string
-  } | null>(null)
+  const queryClient = useQueryClient()
+  const [starting, setStarting] = useState(false)
+  const [runId, setRunId] = useState<string | null>(null)
+  const { data: run, isError, refetch } = useRunDetailQuery(runId)
+  const testing =
+    starting || Boolean(runId && (!run || isActiveRunStatus(run.status)))
+  const task = run?.tasks
+    .slice()
+    .reverse()
+    .find((item) => item.referenceTaskName === nodeId)
+  // 仅允许使用本次成功执行的目标输出，避免误把工作流输出或失败重试的结果当作样本。
+  const latestOutput =
+    run?.status === 'COMPLETED' &&
+    task?.status === 'COMPLETED' &&
+    task.outputData &&
+    Object.keys(task.outputData).length
+      ? task.outputData
+      : null
   const [showSafetyConfirm, setShowSafetyConfirm] = useState(false)
   const [pendingInferredSchema, setPendingInferredSchema] = useState<
     SchemaField[] | null
@@ -233,11 +228,13 @@ export function NodePinPanel({
   const activeSample = latestOutput ?? pinnedData
   const discoveredFields = extractSampleFields(activeSample, 2)
   const isPinned = Boolean(pinnedData)
-  const hasRealAgentSideEffects =
-    config.kind === 'agent' || config.kind === 'supervisor'
+  const scope = describeNodeTest(canvas, nodeId)
+  if (scope.disabled) {
+    return <p className='text-xs text-muted-foreground'>{scope.warning}</p>
+  }
 
   const executeTestStep = async () => {
-    setTesting(true)
+    setStarting(true)
     try {
       const startInput = (pinnedSamples[WORKFLOW_INPUT_PIN_KEY] ??
         {}) as Record<string, JsonValue>
@@ -248,49 +245,17 @@ export function NodePinPanel({
         business,
       })
 
-      let run = await api.getWorkflowRun(started.runId)
-      for (let attempt = 0; attempt < 12; attempt += 1) {
-        if (['COMPLETED', 'FAILED', 'TERMINATED'].includes(run.status)) {
-          break
-        }
-        await new Promise((resolve) => window.setTimeout(resolve, 350))
-        run = await api.getWorkflowRun(started.runId)
-      }
-
-      const task = run.tasks.find(
-        (item) =>
-          item.referenceTaskName?.replace(/(__\d+)+$/, '') === nodeId ||
-          item.referenceTaskName === nodeId
-      )
-      if (task?.taskId) {
-        setLastTestRun({ runId: started.runId, taskId: task.taskId })
-      }
-      const output =
-        task?.outputData &&
-        typeof task.outputData === 'object' &&
-        !Array.isArray(task.outputData)
-          ? (task.outputData as Record<string, unknown>)
-          : run.output && typeof run.output === 'object'
-            ? (run.output as Record<string, unknown>)
-            : null
-
-      if (!output || Object.keys(output).length === 0) {
-        toast.info('试跑已完成，未返回结构化字段')
-        return
-      }
-      setLatestOutput(output)
-      toast.success('单步试跑完成')
+      setRunId(started.runId)
+      void invalidateRunData(queryClient, started.runId)
     } catch (error) {
-      toast.error(
-        `试跑失败：${error instanceof Error ? error.message : String(error)}`
-      )
+      toast.error(workflowErrorMessage(error))
     } finally {
-      setTesting(false)
+      setStarting(false)
     }
   }
 
   const requestTestStep = () => {
-    if (hasRealAgentSideEffects && !hasConfirmedRealTestRunInSession()) {
+    if (scope.callsAgent && !hasConfirmedRealTestRunInSession()) {
       setShowSafetyConfirm(true)
       return
     }
@@ -347,12 +312,12 @@ export function NodePinPanel({
           <Pin
             className={
               isPinned
-                ? 'text-foreground size-3.5'
-                : 'text-muted-foreground size-3.5'
+                ? 'size-3.5 text-foreground'
+                : 'size-3.5 text-muted-foreground'
             }
           />
-          <span>输出样本</span>
-          {isPinned && (
+          <span>{latestOutput ? '本次输出' : '输出样本'}</span>
+          {isPinned && (!latestOutput || latestOutput === pinnedData) && (
             <Badge className='px-1.5 py-0 text-[10px]' variant='secondary'>
               已固定
             </Badge>
@@ -371,14 +336,42 @@ export function NodePinPanel({
           ) : (
             <FlaskConical className='size-3.5' />
           )}
-          {testing ? '试跑中…' : '试跑此步'}
+          {testing ? '试跑中…' : '试跑至此'}
         </Button>
       </div>
 
-      {hasRealAgentSideEffects && (
-        <p className='text-muted-foreground text-[11px] leading-snug'>
-          单步试跑会调用真实智能体并可能触发外部工具副作用。
-        </p>
+      <p
+        className='text-xs leading-relaxed [overflow-wrap:anywhere] text-muted-foreground'
+        data-testid='test-scope'
+      >
+        {scope.warning}仅使用固定的启动输入，上游输出样本只供预览。
+      </p>
+      {runId && (
+        <div
+          className='flex flex-wrap items-center gap-2 text-xs'
+          role='status'
+        >
+          {isError ? (
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              onClick={() => void refetch()}
+            >
+              查询失败，重新查询
+            </Button>
+          ) : (
+            <span>
+              {run ? runStatusLabel(run.status) : '查询中…'}
+              {run?.status === 'COMPLETED' &&
+                !latestOutput &&
+                ' · 本节点没有可固定的输出'}
+            </span>
+          )}
+          <Link className='underline' to='/executions' search={{ runId }}>
+            查看运行详情
+          </Link>
+        </div>
       )}
 
       {!activeSample ? (
@@ -387,7 +380,9 @@ export function NodePinPanel({
             <EmptyMedia variant='icon'>
               <FlaskConical className='size-4' />
             </EmptyMedia>
-            <EmptyTitle className='text-xs'>尚无样本输出</EmptyTitle>
+            <EmptyTitle className='text-xs'>
+              {testing ? '正在获取输出…' : '尚无样本输出'}
+            </EmptyTitle>
           </EmptyHeader>
           <EmptyContent>
             <Button
@@ -404,11 +399,11 @@ export function NodePinPanel({
       ) : (
         <div className='flex flex-col gap-2.5'>
           <div className='flex items-center justify-between gap-2'>
-            <span className='text-muted-foreground text-xs tabular-nums'>
+            <span className='text-xs text-muted-foreground tabular-nums'>
               {discoveredFields.length} 个字段
             </span>
             <ButtonGroup>
-              {(!isPinned || latestOutput !== null) && (
+              {(!isPinned || (latestOutput && latestOutput !== pinnedData)) && (
                 <Button
                   data-testid='pin-sample-button'
                   onClick={handlePinOutput}
@@ -436,7 +431,7 @@ export function NodePinPanel({
                   aria-label='取消固定样本'
                   onClick={() => {
                     unpinNodeSample(nodeId)
-                    setLatestOutput(null)
+                    if (!testing) setRunId(null)
                     toast.success('已取消固定')
                   }}
                   size='icon-sm'
@@ -451,7 +446,7 @@ export function NodePinPanel({
           </div>
 
           <div
-            className='bg-background max-h-56 divide-y overflow-auto rounded-md border text-xs'
+            className='max-h-56 divide-y overflow-auto rounded-md border bg-background text-xs'
             data-testid='pinned-sample-fields'
           >
             {discoveredFields.slice(0, 12).map((field) => (
@@ -462,7 +457,7 @@ export function NodePinPanel({
                 <span className='shrink-0 font-mono text-[11px] font-medium'>
                   {field.path.join('.')}
                 </span>
-                <span className='text-muted-foreground min-w-0 truncate text-right text-[11px]'>
+                <span className='min-w-0 truncate text-right text-[11px] text-muted-foreground'>
                   {formatSamplePreview(field.sampleValue, 36)}
                 </span>
               </div>
@@ -471,28 +466,26 @@ export function NodePinPanel({
         </div>
       )}
 
-      {config.kind === 'agent' && lastTestRun && (
+      {config.kind === 'agent' && runId && task?.taskId && (
         <AgentSessionInspector
+          key={task.taskId}
           headerExtra={
             <Badge className='px-1.5 py-0 text-[10px]' variant='outline'>
-              单步试跑
+              试跑至此
             </Badge>
           }
-          runId={lastTestRun.runId}
-          taskId={lastTestRun.taskId}
+          runId={runId}
+          taskId={task.taskId}
         />
       )}
 
       {/* 风险分级安全确认：同一调试会话仅首次弹窗 */}
-      <AlertDialog
-        onOpenChange={setShowSafetyConfirm}
-        open={showSafetyConfirm}
-      >
+      <AlertDialog onOpenChange={setShowSafetyConfirm} open={showSafetyConfirm}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>确认执行单步试跑</AlertDialogTitle>
+            <AlertDialogTitle>确认试跑至此</AlertDialogTitle>
             <AlertDialogDescription>
-              单步试跑将真实调用当前智能体，可能产生外部写入或调用副作用。本次调试会话确认后，重复试跑将不再反复弹窗。
+              {scope.warning}本次调试会话确认后不再重复提醒。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

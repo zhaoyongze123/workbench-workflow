@@ -305,7 +305,7 @@ function NodeQuickToolbar({
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
-                  aria-label='单步试跑'
+                  aria-label='试跑至此'
                   data-testid='node-toolbar-test'
                   onClick={(event) => {
                     event.stopPropagation()
@@ -318,7 +318,7 @@ function NodeQuickToolbar({
                   <FlaskConical />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>单步试跑</TooltipContent>
+              <TooltipContent>试跑至此</TooltipContent>
             </Tooltip>
           )}
           {canAddBranch && (
@@ -519,7 +519,7 @@ function LoopSubCanvasContainer({
 
 /**
  * 画布节点：
- * - 悬浮 NodeToolbar 提供单步试跑 / 添加分支 / 复制 / 删除（撤销）
+ * - 悬浮 NodeToolbar 提供试跑至此 / 添加分支 / 复制 / 删除（撤销）
  * - 标题支持双击就地改名
  * - 右上角展示真实运行状态、实时校验错误/提醒或已固定样本图标
  */

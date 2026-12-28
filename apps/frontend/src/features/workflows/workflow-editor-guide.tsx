@@ -1,11 +1,11 @@
 import { useState } from 'react'
-import { Check, ChevronLeft, ChevronRight, CircleHelp } from 'lucide-react'
 import type {
   EditorCanvasDocument,
   WorkbenchBusinessConfig,
 } from '@workbench-workflow/contracts'
-import { Button } from '@/components/ui/button'
+import { Check, ChevronLeft, ChevronRight, CircleHelp } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
 
 const GUIDE_STEPS: Array<{
   title: string
@@ -14,17 +14,20 @@ const GUIDE_STEPS: Array<{
 }> = [
   {
     title: '开始输入',
-    detail: '选中「开始」节点，定义运行时需要用户提供的字段。后续步骤可用 @ 引用这些输入。',
+    detail:
+      '选中「开始」节点，定义运行时需要用户提供的字段。后续步骤可用 @ 引用这些输入。',
     target: 'start',
   },
   {
     title: '添加智能体',
-    detail: '从左侧节点库添加 Agent，或在画布上连线后用「+」插入；再选择实际可用的智能体。',
+    detail:
+      '选中画布上的智能体，在「执行 Agent」中选择可用的智能体。要增加步骤，点击连线上的「+」。',
     target: 'agent',
   },
   {
     title: '写任务指令',
-    detail: '选中 Agent，在右侧写清目标、约束和交付格式；需要上游数据时用 @ 插入引用。',
+    detail:
+      '选中 Agent，写清任务目标，用 @ 插入所需字段。如果后续步骤要引用结果，请在「输出结果」中添加字段。',
     target: 'agent',
   },
   {
@@ -34,7 +37,8 @@ const GUIDE_STEPS: Array<{
   },
   {
     title: '试跑并发布',
-    detail: '点击工具栏「测试」检查草稿的真实结果；确认后发布，正式运行固定使用已发布版本。',
+    detail:
+      '点击「测试」检查草稿结果。确认结果和外部操作无误后，再发布正式版本。',
   },
 ] as const
 
@@ -92,29 +96,48 @@ export function markWorkflowGuideSeen(): void {
   }
 }
 
-export function WorkflowGuideContent({
-  step,
-  onStepChange,
+export function WorkflowEditorGuide({
+  open,
+  onClose,
   onFocusTarget,
-  onComplete,
 }: {
-  step: number
-  onStepChange: (step: number) => void
-  onFocusTarget: (target: NonNullable<(typeof GUIDE_STEPS)[number]['target']>) => void
-  onComplete: () => void
+  open: boolean
+  onClose: () => void
+  onFocusTarget: (
+    target: NonNullable<(typeof GUIDE_STEPS)[number]['target']>
+  ) => void
 }) {
+  const [step, setStep] = useState(0)
+  if (!open) return null
+  const finish = () => {
+    markWorkflowGuideSeen()
+    setStep(0)
+    onClose()
+  }
   const current = GUIDE_STEPS[step]
   const target = current.target
   return (
-    <div className='flex flex-col gap-3'>
+    <aside
+      aria-label='工作流快速上手引导'
+      className='absolute right-4 bottom-4 z-10 flex max-h-[calc(100%-2rem)] w-[min(21rem,calc(100%-2rem))] flex-col gap-3 overflow-y-auto rounded-lg border bg-background p-4 shadow-lg'
+      data-testid='workflow-editor-guide'
+    >
       <div className='flex items-center justify-between gap-3'>
         <div className='flex items-center gap-2 text-xs font-medium text-muted-foreground'>
           <CircleHelp className='size-4' />
-          <span>快速上手</span>
+          <span>
+            快速上手 · {step + 1} / {GUIDE_STEPS.length}
+          </span>
         </div>
-        <span className='text-xs tabular-nums text-muted-foreground'>
-          {step + 1} / {GUIDE_STEPS.length}
-        </span>
+        <Button
+          type='button'
+          variant='ghost'
+          size='sm'
+          className='h-7 px-2 text-xs'
+          onClick={finish}
+        >
+          跳过
+        </Button>
       </div>
       <div className='flex gap-1' aria-label='引导进度'>
         {GUIDE_STEPS.map((item, index) => (
@@ -130,11 +153,17 @@ export function WorkflowGuideContent({
       </div>
       <div>
         <h2 className='text-sm font-semibold'>{current.title}</h2>
-        <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>{current.detail}</p>
+        <p className='mt-1 text-xs leading-relaxed text-muted-foreground'>
+          {current.detail}
+        </p>
       </div>
       {target && (
         <Button
-          onClick={() => onFocusTarget(target)}
+          onClick={() => {
+            markWorkflowGuideSeen()
+            onFocusTarget(target)
+            onClose()
+          }}
           size='sm'
           type='button'
           variant='outline'
@@ -145,75 +174,29 @@ export function WorkflowGuideContent({
       <div className='flex items-center justify-between border-t pt-2'>
         <Button
           disabled={step === 0}
-          onClick={() => onStepChange(step - 1)}
+          onClick={() => setStep(step - 1)}
           size='sm'
           type='button'
           variant='ghost'
         >
-          <ChevronLeft data-icon='inline-start' />上一步
+          <ChevronLeft data-icon='inline-start' />
+          上一步
         </Button>
         {step < GUIDE_STEPS.length - 1 ? (
-          <Button
-            onClick={() => onStepChange(step + 1)}
-            size='sm'
-            type='button'
-          >
-            下一步<ChevronRight data-icon='inline-end' />
+          <Button onClick={() => setStep(step + 1)} size='sm' type='button'>
+            下一步
+            <ChevronRight data-icon='inline-end' />
           </Button>
         ) : (
-          <Button onClick={onComplete} size='sm' type='button'>
-            <Check data-icon='inline-start' />完成引导
+          <Button onClick={finish} size='sm' type='button'>
+            <Check data-icon='inline-start' />
+            完成引导
           </Button>
         )}
       </div>
-      <p className='text-[11px] leading-relaxed text-muted-foreground'>列表导入工作流时，也可以先选一个示例，再按自己的场景调整。</p>
-    </div>
-  )
-}
-
-export function WorkflowEditorGuide({
-  open,
-  onClose,
-  onFocusTarget,
-}: {
-  open: boolean
-  onClose: () => void
-  onFocusTarget: (target: NonNullable<(typeof GUIDE_STEPS)[number]['target']>) => void
-}) {
-  const [step, setStep] = useState(0)
-  if (!open) return null
-  return (
-    <aside
-      aria-label='工作流快速上手引导'
-      className='absolute bottom-4 right-4 z-10 w-[min(21rem,calc(100%-5rem))] rounded-lg border bg-background/95 p-4 shadow-lg backdrop-blur-sm'
-      data-testid='workflow-editor-guide'
-    >
-      <div className='absolute right-2 top-2'>
-        <Button
-          className='h-7 px-2 text-xs'
-          onClick={() => {
-            markWorkflowGuideSeen()
-            onClose()
-          }}
-          type='button'
-          variant='ghost'
-        >
-          跳过
-        </Button>
-      </div>
-      <WorkflowGuideContent
-        onComplete={() => {
-          markWorkflowGuideSeen()
-          onClose()
-        }}
-        onFocusTarget={(target) => {
-          onFocusTarget(target)
-          onClose()
-        }}
-        onStepChange={setStep}
-        step={step}
-      />
-      <p className='mt-1 text-center text-[11px] text-muted-foreground'>可随时从工具栏「操作帮助」重新打开</p>
+      <p className='text-[11px] leading-relaxed text-muted-foreground'>
+        在工作流列表点「导入」可选择示例。编辑器「更多」中的「操作帮助」可重看引导。
+      </p>
     </aside>
   )
 }

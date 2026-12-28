@@ -1,3 +1,4 @@
+import { failureSuggestion } from '@/features/workflows/lib/workflow-guidance'
 import { lazy, Suspense } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
@@ -120,6 +121,7 @@ export function ExecutionDetailSheet({
     (node) => node.id === failureId
   )
   const reason = failed?.reasonForIncompletion || detail?.reasonForIncompletion
+  const suggestion = failureSuggestion(reason, failed?.status ?? detail?.status)
   return (
     <Sheet onOpenChange={onOpenChange} open={open}>
       <SheetContent
@@ -296,6 +298,7 @@ export function ExecutionDetailSheet({
                       {readableReason(reason)}
                     </span>
                   )}
+                  {suggestion && <span className='text-foreground'>{suggestion}</span>}
                   <div className='flex flex-wrap gap-2'>
                     {detail.tasks.length > 0 && (
                       <Button

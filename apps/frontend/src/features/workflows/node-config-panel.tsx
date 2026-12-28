@@ -125,8 +125,8 @@ const NODE_KIND_META: Record<
 
 const SAMPLE_TAB_LABEL: Partial<Record<WorkflowNodeKind, string>> = {
   start: '输入样本',
-  agent: '单步试跑',
-  supervisor: '单步试跑',
+  agent: '试跑至此',
+  supervisor: '试跑至此',
   human: '试跑样本',
   loop: '试跑样本',
   join: '试跑样本',
@@ -329,6 +329,7 @@ function AgentPrimaryEditor({
         </Field>
 
         <AgentInputConfigSection
+          nodeId={nodeId}
           inheritUpstream={inheritUpstream}
           inputs={config.inputs ?? {}}
           onInheritUpstreamChange={(checked) =>
@@ -369,8 +370,8 @@ function AgentPrimaryEditor({
                 <InfoTooltip
                   content={
                     sessionMode === 'run'
-                      ? '与同一工作流内的前序步骤共享对话上下文。'
-                      : '每次执行使用独立上下文，互不干扰。'
+                      ? '同一次运行中，只有同一节点再次调用同一智能体时才复用会话，例如循环中的下一轮。不会共享其他节点的对话。'
+                      : '每次调用新建会话。自动接收和指定输入仍会传入。'
                   }
                 />
               </div>
@@ -390,7 +391,7 @@ function AgentPrimaryEditor({
                   独立会话
                 </ToggleGroupItem>
                 <ToggleGroupItem className='text-xs' value='run'>
-                  复用流程会话
+                  复用本节点会话
                 </ToggleGroupItem>
               </ToggleGroup>
             </Field>
@@ -546,7 +547,7 @@ export function NodeConfigPanel({
     setInnerTab('basic')
   }, [selectedNodeId])
 
-  // 画布快捷工具条点击“单步试跑”时自动切换到当前节点的单步试跑页签
+  // 画布快捷工具条点击“试跑至此”时自动切换到当前节点的试跑至此页签
   useEffect(() => {
     if (
       !testStepRequest ||
@@ -865,7 +866,7 @@ export function NodeConfigPanel({
 
     return (
       <div className='flex flex-col gap-3.5 p-4'>
-        {/* 统一节点头部：图标类型 + 状态 + 显性单步试跑入口 + 溢出菜单 */}
+        {/* 统一节点头部：图标类型 + 状态 + 显性试跑至此入口 + 溢出菜单 */}
         <div className='flex items-center justify-between gap-2'>
           <div className='flex min-w-0 items-center gap-2'>
             <span className='inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground'>
@@ -893,7 +894,7 @@ export function NodeConfigPanel({
                 variant='outline'
               >
                 <FlaskConical className='size-3.5' />
-                单步试跑
+                试跑至此
               </Button>
             )}
 
@@ -1012,6 +1013,7 @@ export function NodeConfigPanel({
 
             <TabsContent className='mt-0' value='sample'>
               <NodePinPanel
+                key={selectedNode.id}
                 config={selectedConfig}
                 nodeId={selectedNode.id}
                 workflowId={workflowId}

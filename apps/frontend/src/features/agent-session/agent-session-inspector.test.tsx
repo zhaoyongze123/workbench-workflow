@@ -39,7 +39,7 @@ const mockSession: AgentSessionView = {
       sourceLabel: '工作流 · 报价计算',
       inputMessage: '请审核第 2 版报价单',
       answer: '第 2 版符合合规要求，审核通过。',
-      inputData: { amount: 1200 },
+      inputData: { instruction: '按合同复核', upstreamHandoff: { quote: { label: '报价计算', output: { amount: 1200 } } }, inputs: { standard: '合同附件' } },
       outputData: { approved: true },
       modelName: 'gemini-pro',
       interactionRequired: false,
@@ -86,6 +86,11 @@ describe('AgentSessionInspector', () => {
     await expect
       .element(screen.getByRole('button', { name: '固定为下游样本' }))
       .toBeVisible()
+
+    await screen.getByRole('tab', { name: '输入' }).click()
+    await expect.element(screen.getByTestId('agent-actual-input')).toHaveTextContent('自动接收 · 报价计算')
+    await expect.element(screen.getByTestId('agent-actual-input')).toHaveTextContent('合同附件')
+    await expect.element(screen.getByText('报价金额')).toBeVisible()
 
     // 切换到「输出」Tab 展示结构化业务字段
     await screen.getByRole('tab', { name: '输出' }).click()

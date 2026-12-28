@@ -163,10 +163,7 @@ export function resolveTokenFromPinned(
       : { found: false, value: undefined }
   }
 
-  if (parsed.kind === 'loopIndex') {
-    return { found: true, value: 0 }
-  }
-
+  // 轮次和循环项只在实际运行时确定，不能用固定的第 0 轮代替。
   return { found: false, value: undefined }
 }
 
@@ -183,7 +180,8 @@ export interface TemplatePreviewResult {
  */
 export function renderTemplatePreview(
   template: string,
-  pinnedSamples: Record<string, Record<string, unknown>>
+  pinnedSamples: Record<string, Record<string, unknown>>,
+  missingLabel?: (token: string) => string
 ): TemplatePreviewResult {
   const pattern = /\$\{([^}]+)\}/g
   let tokenCount = 0
@@ -195,7 +193,7 @@ export function renderTemplatePreview(
     const resolved = resolveTokenFromPinned(fullMatch, pinnedSamples)
     if (!resolved.found) {
       missingTokens.push(fullMatch)
-      return `[待试跑固定: ${fullMatch.slice(2, -1)}]`
+      return missingLabel?.(fullMatch) ?? `[待试跑固定: ${fullMatch.slice(2, -1)}]`
     }
     resolvedCount += 1
     if (

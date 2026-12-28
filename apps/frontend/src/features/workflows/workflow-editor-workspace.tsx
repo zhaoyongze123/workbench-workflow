@@ -165,7 +165,7 @@ export function WorkflowEditorWorkspace({
     Boolean(nodeId) && !isDesktopPanel
   )
   const [guideOpen, setGuideOpen] = useState(() =>
-    shouldShowFirstWorkflowGuide(
+    !nodeId && !testRunId && !importWarnings.length && shouldShowFirstWorkflowGuide(
       initialWorkflow.canvas,
       initialWorkflow.business
     )
@@ -490,7 +490,7 @@ export function WorkflowEditorWorkspace({
     void invalidateRunData(queryClient, started.runId)
     toast.success(
       options?.nodeId
-        ? '已启动单节点测试（基于当前草稿快照）'
+        ? '已从开始节点启动试跑'
         : '已启动草稿流程测试（不影响已发布版本）'
     )
   }
@@ -574,6 +574,23 @@ export function WorkflowEditorWorkspace({
       if (timer) window.clearTimeout(timer)
     }
   }, [activeRunId, streamState, queryClient, setNodeRunStatuses])
+
+  const guide = (
+    <WorkflowEditorGuide
+      onClose={() => setGuideOpen(false)}
+      onFocusTarget={(kind) => {
+        const node = canvas.nodes.find((item) => item.kind === kind)
+        if (!node) {
+          toast.info('请先在画布中添加对应节点')
+          return
+        }
+        focusNode(node.id)
+        setActiveTab('properties')
+        if (!isDesktopPanel) setMobilePanelOpen(true)
+      }}
+      open={guideOpen}
+    />
+  )
 
   const configPanel = (
     <NodeConfigPanel
@@ -667,18 +684,7 @@ export function WorkflowEditorWorkspace({
                   <div className='absolute inset-0'>
                     <WorkflowCanvas nodeId={nodeId} />
                   </div>
-                  <WorkflowEditorGuide
-                    onClose={() => setGuideOpen(false)}
-                    onFocusTarget={(target) => {
-                      const targetNode = canvas.nodes.find((node) => {
-                        return target === 'agent'
-                          ? node.kind === 'agent'
-                          : node.kind === target
-                      })
-                      if (targetNode) focusNode(targetNode.id)
-                    }}
-                    open={guideOpen}
-                  />
+                  {guide}
                 </div>
               </ResizablePanel>
               <ResizableHandle withHandle />
@@ -710,20 +716,7 @@ export function WorkflowEditorWorkspace({
                 <div className='absolute inset-0'>
                   <WorkflowCanvas nodeId={nodeId} />
                 </div>
-                <WorkflowEditorGuide
-                  onClose={() => setGuideOpen(false)}
-                  onFocusTarget={(target) => {
-                    const targetNode = canvas.nodes.find((node) => {
-                      return target === 'agent'
-                        ? node.kind === 'agent'
-                        : node.kind === target
-                    })
-                    if (!targetNode) return
-                    focusNode(targetNode.id)
-                    setMobilePanelOpen(true)
-                  }}
-                  open={guideOpen}
-                />
+                {guide}
               </div>
               <Sheet onOpenChange={setMobilePanelOpen} open={mobilePanelOpen}>
                 <SheetContent

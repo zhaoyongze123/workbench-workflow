@@ -41,6 +41,7 @@ import { ButtonGroup } from '@/components/ui/button-group'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -92,6 +93,8 @@ import {
   type WorkflowSummary,
 } from './api/workflows-api'
 import { summarizePublishChanges } from './lib/publish-change-summary'
+import { describeNodeTest } from './lib/test-scope'
+import { workflowErrorMessage } from './lib/workflow-guidance'
 import { useWorkflowEditorStore } from './store/workflow-editor-store'
 
 export type AutoSaveStatus = 'idle' | 'saving' | 'saved' | 'error'
@@ -152,6 +155,7 @@ function RunDialog({
   onRun,
   title,
   submitLabel,
+  scopeHint,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -163,6 +167,7 @@ function RunDialog({
   onRun: (input: Record<string, JsonValue>) => Promise<void>
   title: string
   submitLabel: string
+  scopeHint?: string
 }) {
   const [raw, setRaw] = useState<StartInputRaw>(() =>
     initialRawValues(inputSchema, initialInput)
@@ -211,7 +216,7 @@ function RunDialog({
       await onRun(input)
       onOpenChange(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(workflowErrorMessage(err))
     } finally {
       setRunning(false)
     }
@@ -221,7 +226,14 @@ function RunDialog({
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent className='max-h-[85dvh] overflow-y-auto sm:max-w-lg'>
         <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
+          <DialogTitle className='[overflow-wrap:anywhere]'>
+            {title}
+          </DialogTitle>
+          {scopeHint && (
+            <DialogDescription className='[overflow-wrap:anywhere]'>
+              {scopeHint}
+            </DialogDescription>
+          )}
         </DialogHeader>
         <form
           className='flex flex-col gap-4'
@@ -468,9 +480,8 @@ export function WorkflowToolbar({
     selectedNodeIds.length === 1
       ? (canvas.nodes.find((node) => node.id === selectedNodeIds[0]) ?? null)
       : null
-  const canTestSelectedNode = Boolean(
-    selectedNode && selectedNode.kind !== 'start'
-  )
+  const scope = selectedNode && describeNodeTest(canvas, selectedNode.id)
+  const canTestSelectedNode = scope && !scope.disabled
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -770,8 +781,8 @@ export function WorkflowToolbar({
                   >
                     <Play />
                     {canTestSelectedNode
-                      ? `单步测试「${selectedNode?.label}」`
-                      : '单步测试（先选节点）'}
+                      ? `试跑至「${selectedNode?.label}」`
+                      : (scope?.warning ?? '试跑至此（先选节点）')}
                   </DropdownMenuItem>
                 </DropdownMenuGroup>
                 <DropdownMenuSeparator />
@@ -926,12 +937,19 @@ export function WorkflowToolbar({
           )
         }}
         open={runDialog.open}
+        scopeHint={
+          runDialog.mode === 'test-node' && runDialog.nodeId
+            ? describeNodeTest(canvas, runDialog.nodeId).warning
+            : runDialog.mode === 'test-draft'
+              ? '将从开始节点测试整个草稿。智能体可能发送消息或写入外部数据。'
+              : undefined
+        }
         submitLabel={runDialog.mode === 'formal' ? '启动运行' : '开始测试'}
         title={
           runDialog.mode === 'formal'
             ? `运行正式版 ${formatWorkflowVersion(runDialog.expectedVersion, runDialog.expectedLabel)}`
             : runDialog.mode === 'test-node'
-              ? `单步测试：${selectedNode?.label ?? ''}`
+              ? `试跑至：${canvas.nodes.find((node) => node.id === runDialog.nodeId)?.label ?? ''}`
               : '测试当前草稿'
         }
       />

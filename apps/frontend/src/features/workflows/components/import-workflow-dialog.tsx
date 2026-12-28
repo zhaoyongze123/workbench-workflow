@@ -1,15 +1,19 @@
 import { useRef, useState, type ChangeEvent, type DragEvent } from 'react'
-import { useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, Download, FileJson, Upload, X } from 'lucide-react'
-import { toast } from 'sonner'
+import { useNavigate } from '@tanstack/react-router'
 import {
   MAX_WORKFLOW_IMPORT_BYTES,
   workflowExportDocumentSchema,
   type WorkflowExportDocument,
 } from '@workbench-workflow/contracts'
-import { InfoTooltip } from '@/components/info-tooltip'
+import { ChevronDown, Download, FileJson, Upload, X } from 'lucide-react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import {
   Dialog,
   DialogContent,
@@ -23,13 +27,9 @@ import {
   FieldGroup,
   FieldLabel,
 } from '@/components/ui/field'
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
+import { InfoTooltip } from '@/components/info-tooltip'
 import { invalidateWorkflowData } from '@/features/operations/queries'
 import * as api from '../api/workflows-api'
 import { WORKFLOW_EXAMPLES } from '../examples'
@@ -177,7 +177,10 @@ export function ImportWorkflowDialog({
 
   return (
     <Dialog onOpenChange={handleOpenChange} open={open}>
-      <DialogContent className='sm:max-w-md' data-testid='import-workflow-dialog'>
+      <DialogContent
+        className='max-h-[90dvh] overflow-y-auto sm:max-w-md'
+        data-testid='import-workflow-dialog'
+      >
         <DialogHeader>
           <DialogTitle className='flex items-center gap-1.5'>
             <span>导入工作流</span>
@@ -219,7 +222,9 @@ export function ImportWorkflowDialog({
               }}
             >
               <Upload className='size-5 text-muted-foreground' />
-              <div className='text-sm font-medium'>点击选择或拖入 JSON 文件</div>
+              <div className='text-sm font-medium'>
+                点击选择或拖入 JSON 文件
+              </div>
               <p className='text-xs text-muted-foreground'>
                 支持导出的草稿或已发布工作流定义，最大 2 MB
               </p>
@@ -304,6 +309,7 @@ export function ImportWorkflowDialog({
                       disabled={importing}
                       onClick={() => {
                         setError(null)
+                        setExamplesOpen(false)
                         setParsedFile({
                           fileName: `${example.name}.json`,
                           document: example.document,
@@ -313,10 +319,10 @@ export function ImportWorkflowDialog({
                       type='button'
                       variant='ghost'
                     >
-                      <span className='block truncate text-sm font-medium'>
+                      <span className='max-w-full truncate text-sm font-medium'>
                         {example.name}
                       </span>
-                      <span className='line-clamp-2 block text-xs text-muted-foreground'>
+                      <span className='text-xs whitespace-normal text-muted-foreground'>
                         {example.pattern} · {example.summary}
                       </span>
                     </Button>
@@ -334,7 +340,7 @@ export function ImportWorkflowDialog({
                 ))}
               </div>
               <p className='px-1 pt-2 text-xs text-muted-foreground'>
-                示例会作为未启用的草稿导入；Agent 需在编辑器中绑定。
+                导入后请绑定自己的智能体。触发器默认停用。
               </p>
             </CollapsibleContent>
           </Collapsible>

@@ -373,7 +373,7 @@ export function LoopNodeEditor({
   return (
     <div className='flex flex-col gap-5' data-testid='loop-node-editor'>
       <p className='text-xs leading-relaxed text-muted-foreground'>
-        循环内步骤在容器里连接；设置退出规则或遍历列表，并为循环次数设上限。
+        逐条处理数据时选择列表遍历。多轮修改时设置退出条件和次数上限，用跨轮变量保留上轮意见。
       </p>
       <FieldGroup className='gap-4'>
         <Field className='gap-1.5'>

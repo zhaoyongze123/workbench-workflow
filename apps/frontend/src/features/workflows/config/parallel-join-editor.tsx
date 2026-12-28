@@ -176,7 +176,7 @@ export function ParallelNodeEditor({ nodeId }: { nodeId: string }) {
   return (
     <div className='flex flex-col gap-4' data-testid='parallel-node-editor'>
       <p className='text-xs leading-relaxed text-muted-foreground'>
-        各分支完成后都连到同一个「分支汇聚」，下游步骤再引用汇聚结果。
+        将互不依赖的任务放在不同分支，例如财务和法务同时审核。
       </p>
       <div className='flex flex-col gap-2'>
         <div className='flex items-center justify-between gap-2'>
@@ -395,7 +395,7 @@ export function JoinNodeEditor({
               汇聚输出映射
               {outputMappings.length > 0 ? `（${outputMappings.length}）` : ''}
             </span>
-            <InfoTooltip content='将各并行分支结果统一打包输出，下游步骤可直接通过 @ 引用。' />
+            <InfoTooltip content='配置后，直接下游智能体自动接收的汇聚成果只包含映射字段。用 @ 可以单独引用这些字段。' />
           </div>
           <Button
             className='h-7 shrink-0 px-2 text-xs'
@@ -412,7 +412,7 @@ export function JoinNodeEditor({
 
         {outputMappings.length === 0 ? (
           <p className='rounded-md border border-dashed px-2.5 py-2 text-xs text-muted-foreground'>
-            暂无汇聚输出
+            未配置映射时，自动接收会传入各分支的原始结果。只想传递部分字段时，请添加汇聚输出。
           </p>
         ) : (
           <div className='flex flex-col gap-2'>

@@ -24,20 +24,43 @@ describe('AgentInputConfigSection', () => {
       <WorkflowEditorProvider
         initialBusiness={{
           nodes: {
+            first: {
+              kind: 'agent',
+              agentCode: '',
+              instruction: '处理主题',
+              inputs: { standard: '${workflow.input.standard}' },
+            },
             start: { kind: 'start', inputSchema: [] },
             end: { kind: 'end', outputs: [] },
           },
         }}
         initialCanvas={{
           nodes: [
-            { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 0 } },
-            { id: 'end', kind: 'end', label: '结束', position: { x: 100, y: 0 } },
+            {
+              id: 'start',
+              kind: 'start',
+              label: '开始',
+              position: { x: 0, y: 0 },
+            },
+            {
+              id: 'first',
+              kind: 'agent',
+              label: '初审',
+              position: { x: 50, y: 0 },
+            },
+            {
+              id: 'end',
+              kind: 'end',
+              label: '结束',
+              position: { x: 100, y: 0 },
+            },
           ],
-          edges: [{ id: 'e1', source: 'start', target: 'end' }],
+          edges: [{ id: 'e1', source: 'start', target: 'first' }],
         }}
         workflowId='test-wf'
       >
         <AgentInputConfigSection
+          nodeId='first'
           inheritUpstream={true}
           inputs={{ standard: '${workflow.input.standard}' }}
           onInheritUpstreamChange={onInheritUpstreamChange}
@@ -48,8 +71,15 @@ describe('AgentInputConfigSection', () => {
 
     await expect
       .element(screen.getByTestId('agent-input-summary'))
-      .toHaveTextContent('当前输入：上游任务成果 + 1 个指定输入')
+      .toHaveTextContent('当前输入：1 个指定输入')
 
+    await screen.getByTestId('agent-input-preview-trigger').click()
+    await expect
+      .element(screen.getByTestId('agent-input-preview'))
+      .toHaveTextContent('处理主题')
+    await expect
+      .element(screen.getByTestId('agent-input-preview'))
+      .toHaveTextContent('引用不可用')
     await screen.getByTestId('agent-inherit-upstream-switch').click()
     expect(onInheritUpstreamChange).toHaveBeenCalledWith(false)
   })

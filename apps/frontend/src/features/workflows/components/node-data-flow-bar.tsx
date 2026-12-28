@@ -15,7 +15,7 @@ interface NodeDataFlowBarProps {
 
 /**
  * 节点数据流轻量摘要条：
- * 默认仅占一行安静呈现「N 个输入来源 · M 个下游引用」（有失效引用时标红），
+ * 默认仅占一行安静呈现「N 个可引用来源 · M 个下游引用」（有失效引用时标红），
  * 点击按需展开查看具体上游来源与引用本节点输出的下游步骤，支持点击跳转定位。
  */
 export function NodeDataFlowBar({ nodeId }: NodeDataFlowBarProps) {
@@ -38,7 +38,7 @@ export function NodeDataFlowBar({ nodeId }: NodeDataFlowBarProps) {
 
   const parts: string[] = []
   if (summary.upstreamSources.length > 0) {
-    parts.push(`${summary.upstreamSources.length} 个输入来源`)
+    parts.push(`${summary.upstreamSources.length} 个可引用来源`)
   }
   if (summary.downstreamConsumers.length > 0) {
     parts.push(`${summary.downstreamConsumers.length} 个下游引用`)

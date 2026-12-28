@@ -133,7 +133,11 @@
       "type": "schedule",
       "config": {
         "cronExpression": "0 9 * * *",
-        "zoneId": "Asia/Shanghai"
+        "zoneId": "Asia/Shanghai",
+        "staticInput": {
+          "industry": "智能制造",
+          "focus": "技术进展和行业政策"
+        }
       }
     }
   ]

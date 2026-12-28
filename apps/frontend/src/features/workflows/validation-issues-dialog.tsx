@@ -13,6 +13,7 @@ import type {
   WorkflowValidationIssue,
   WorkflowValidationResponse,
 } from './api/workflows-api'
+import { workflowSuggestion } from './lib/workflow-guidance'
 import { useWorkflowEditorStore } from './store/workflow-editor-store'
 
 interface ValidationIssuesDialogProps {
@@ -60,7 +61,10 @@ export function ValidationIssuesDialog({
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogContent className='sm:max-w-xl' data-testid='validation-dialog'>
+      <DialogContent
+        className='max-h-[90dvh] overflow-y-auto sm:max-w-xl'
+        data-testid='validation-dialog'
+      >
         <DialogHeader>
           <DialogTitle className='flex items-center gap-1.5'>
             <span>问题与待配置项</span>
@@ -113,6 +117,11 @@ export function ValidationIssuesDialog({
                       <p className='text-xs leading-relaxed text-red-700 dark:text-red-400'>
                         {issue.message}
                       </p>
+                      {workflowSuggestion(issue.code) && (
+                        <p className='mt-1 text-xs text-foreground'>
+                          {workflowSuggestion(issue.code)}
+                        </p>
+                      )}
                       {(issue.nodeId || issue.edgeId) && (
                         <p className='mt-1 font-mono text-[11px] text-muted-foreground'>
                           {issue.nodeId
@@ -144,6 +153,11 @@ export function ValidationIssuesDialog({
                     <Info className='mt-0.5 size-3.5 shrink-0 text-amber-600' />
                     <div className='min-w-0 flex-1'>
                       <p className='text-xs leading-relaxed'>{issue.message}</p>
+                      {workflowSuggestion(issue.code) && (
+                        <p className='mt-1 text-xs text-foreground'>
+                          {workflowSuggestion(issue.code)}
+                        </p>
+                      )}
                       {issue.nodeId && (
                         <p className='mt-1 font-mono text-[11px] text-muted-foreground'>
                           定位节点：{nodeLabel(issue.nodeId)}
