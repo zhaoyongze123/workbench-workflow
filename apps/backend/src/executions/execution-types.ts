@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   businessConfigSchema,
   editorCanvasDocumentSchema,
+  getNodeTestScope,
   jsonValueSchema,
   type EditorCanvasDocument,
   type JsonValue,
@@ -163,51 +164,9 @@ export function buildNodeTestDraft(
   business: WorkbenchBusinessConfig,
   targetNodeId: string,
 ): { canvas: EditorCanvasDocument; business: WorkbenchBusinessConfig } {
-  const target = canvas.nodes.find((node) => node.id === targetNodeId);
-  if (!target) {
-    throw new BadRequestException({
-      code: 'TEST_NODE_NOT_FOUND',
-      message: `测试节点不存在: ${targetNodeId}`,
-    });
-  }
-  if (target.kind === 'start') {
-    throw new BadRequestException({
-      code: 'START_NODE_NOT_TESTABLE',
-      message: 'Start 节点无需单独测试，请测试后续节点或整个草稿',
-    });
-  }
-  if (
-    target.kind === 'parallel' ||
-    target.kind === 'join' ||
-    target.kind === 'loop'
-  ) {
-    throw new BadRequestException({
-      code: 'CONTROL_NODE_NEEDS_FULL_TEST',
-      message: `${target.kind} 节点依赖分支/循环体结构，请使用“测试整个草稿”`,
-    });
-  }
-
-  const included = new Set<string>([targetNodeId]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const edge of canvas.edges) {
-      if (included.has(edge.target) && !included.has(edge.source)) {
-        included.add(edge.source);
-        changed = true;
-      }
-    }
-  }
-
-  const start = canvas.nodes.find((node) => node.kind === 'start');
-  if (!start || !included.has(start.id)) {
-    throw new BadRequestException({
-      code: 'TEST_NODE_NOT_CONNECTED',
-      message: `节点 ${target.label}（${target.id}）未连接到 Start 节点，无法单独测试`,
-    });
-  }
-
-  const nodes = canvas.nodes.filter((node) => included.has(node.id));
+  const scope = getNodeTestScope(canvas, targetNodeId);
+  if (scope.code) throw new BadRequestException(scope);
+  const { target, included, nodes } = scope;
   const edges = canvas.edges.filter(
     (edge) => included.has(edge.source) && included.has(edge.target),
   );

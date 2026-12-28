@@ -90,22 +90,20 @@ type CanvasEdge = EditorCanvasDocument['edges'][number];
 export function getAgentHandoffSources(
   draft: WorkflowDraft,
   nodeId: string,
-  nodeIndex?: ReadonlyMap<EntityId, CanvasNode>,
+  index?: { nodes: ReadonlyMap<EntityId, CanvasNode>; incoming: ReadonlyMap<EntityId, CanvasEdge[]> },
 ): CanvasNode[] {
-  const target = draft.canvas.nodes.find((node) => node.id === nodeId);
-  const targetConfig = draft.business.nodes[nodeId];
-  if (
-    !target ||
-    target.kind !== 'agent' ||
-    targetConfig?.kind !== 'agent' ||
-    targetConfig.inheritUpstream === false
-  ) return [];
+  const config = draft.business.nodes[nodeId];
+  if (config?.kind !== 'agent' || config.inheritUpstream === false) return [];
 
-  const handoffKinds = new Set(['agent', 'human', 'supervisor', 'join']);
-  return draft.canvas.edges
-    .filter((edge) => edge.target === nodeId)
-    .map((edge) => nodeIndex?.get(edge.source) ?? draft.canvas.nodes.find((node) => node.id === edge.source))
-    .filter((source): source is CanvasNode => Boolean(source && handoffKinds.has(source.kind)));
+  const edges = index
+    ? index.incoming.get(nodeId) ?? []
+    : draft.canvas.edges.filter((edge) => edge.target === nodeId);
+  const sources = new Set<CanvasNode>();
+  for (const edge of edges) {
+    const source = index ? index.nodes.get(edge.source) : draft.canvas.nodes.find((node) => node.id === edge.source);
+    if (source && ['agent', 'human', 'supervisor', 'join'].includes(source.kind)) sources.add(source);
+  }
+  return [...sources];
 }
 
 function sanitizeLoopVarSegment(segment: string): string {
@@ -330,7 +328,6 @@ class DraftCompiler {
   private readonly incoming = new Map<EntityId, CanvasEdge[]>();
   private readonly order = new Map<EntityId, number>();
   private readonly visited = new Set<EntityId>();
-  private readonly draft: WorkflowDraft;
   private readonly startId: EntityId;
   private readonly endId: EntityId;
   private postDominatorsCache: Map<EntityId, Set<EntityId>> | null = null;
@@ -348,7 +345,6 @@ class DraftCompiler {
     private readonly business: WorkbenchBusinessConfig,
     private readonly visibility: ReturnType<typeof computeVariableVisibility>,
   ) {
-    this.draft = { canvas, business };
     canvas.nodes.forEach((node, index) => {
       this.nodes.set(node.id, node);
       this.outgoing.set(node.id, []);
@@ -525,24 +521,23 @@ class DraftCompiler {
     }
     const inheritUpstream = config.inheritUpstream ?? true;
     const upstreamHandoff: Record<string, JsonValue> = {};
-    if (inheritUpstream) {
-      for (const src of getAgentHandoffSources(this.draft, node.id, this.nodes)) {
-        const sourceConfig = this.business.nodes[src.id];
-        const outputMappings = sourceConfig?.kind === 'join' ? sourceConfig.outputMappings ?? [] : [];
-        upstreamHandoff[src.id] = {
-          nodeId: src.id,
-          label: src.label,
-          kind: src.kind,
-          ...(outputMappings.length > 0
-            ? {
-                // 复用显式 Join 输出引用，最终由同一映射改写为工作流变量。
-                output: Object.fromEntries(
-                  outputMappings.map((mapping) => [mapping.name, `\${${src.id}.output.${mapping.name}}`]),
-                ),
-              }
-            : { output: `\${${src.id}.output}` }),
-        };
-      }
+    const sources = getAgentHandoffSources(
+      { canvas: this.canvas, business: this.business },
+      node.id,
+      { nodes: this.nodes, incoming: this.incoming },
+    );
+    for (const src of sources) {
+      const sourceConfig = this.business.nodes[src.id];
+      const mappings = sourceConfig?.kind === 'join' ? sourceConfig.outputMappings : undefined;
+      // 映射后的汇聚字段沿用显式引用的改写规则，避免额外传入原始分支数据。
+      upstreamHandoff[src.id] = {
+        nodeId: src.id,
+        label: src.label,
+        kind: src.kind,
+        output: mappings?.length
+          ? Object.fromEntries(mappings.map(({ name }) => [name, `\${${src.id}.output.${name}}`]))
+          : `\${${src.id}.output}`,
+      };
     }
 
     return {

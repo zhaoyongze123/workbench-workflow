@@ -56,3 +56,30 @@ export const editorCanvasDocumentSchema = z
   })
   .strict();
 export type EditorCanvasDocument = z.infer<typeof editorCanvasDocumentSchema>;
+
+/** 试跑保留所有可能到达目标的路径。实际执行哪些分支仍由引擎根据输入决定。 */
+export function getNodeTestScope(canvas: EditorCanvasDocument, targetId: string) {
+  const target = canvas.nodes.find((node) => node.id === targetId);
+  if (!target) return { code: 'TEST_NODE_NOT_FOUND', message: '测试节点不存在，请重新选择节点' } as const;
+  if (target.kind === 'start') {
+    return { code: 'START_NODE_NOT_TESTABLE', message: '请测试后续节点或整个草稿' } as const;
+  }
+  if (target.parentId || ['parallel', 'join', 'loop'].includes(target.kind)) {
+    return { code: 'CONTROL_NODE_NEEDS_FULL_TEST', message: '此节点依赖完整的分支或循环结构，请测试整个草稿' } as const;
+  }
+  const parents = new Map<string, string[]>();
+  for (const edge of canvas.edges) {
+    const list = parents.get(edge.target) ?? [];
+    list.push(edge.source);
+    parents.set(edge.target, list);
+  }
+  const included = new Set([targetId]);
+  for (const id of included) {
+    for (const source of parents.get(id) ?? []) included.add(source);
+  }
+  const nodes = canvas.nodes.filter((node) => included.has(node.id));
+  if (!nodes.some((node) => node.kind === 'start')) {
+    return { code: 'TEST_NODE_NOT_CONNECTED', message: '请先将此节点连接到开始节点' } as const;
+  }
+  return { target, included, nodes } as const;
+}

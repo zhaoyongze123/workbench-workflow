@@ -324,6 +324,13 @@ describe('compileWorkflowDraft', () => {
       },
     });
 
+    business.nodes.join_1 = { kind: 'join', waitFor: 'all' };
+    business.nodes.summary = { kind: 'agent', agentCode: 'summary-agent', instruction: '总结', outputSchema: [{ name: 'result', type: 'string' }] };
+    const raw = compileWorkflowDraft({ workflowId: 'demo', version: 1, canvas, business });
+    expect(raw.workflowDef.tasks[2].inputParameters).toMatchObject({
+      upstreamHandoff: { join_1: { output: '${join_1.output}' } },
+    });
+
     business.nodes.join_1 = { kind: 'join', waitFor: 'any' };
     expect(() =>
       compileWorkflowDraft({ workflowId: 'demo', version: 1, canvas, business }),

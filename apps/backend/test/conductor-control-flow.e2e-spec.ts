@@ -1356,4 +1356,46 @@ describe('Conductor 控制流真实端到端回归测试', () => {
     },
     35_000,
   );
+
+  it('多智能体调度只传一份目标和历史，保留步骤顺序', async () => {
+    let workflowId: string | null = null;
+    const goal = '汇总季度回款差额';
+    const note = '唯一的首轮分析结果';
+    stubWorkbench.reset((req) => req.agentId === 'finance-agent' ? { note } : { report: '已复核' });
+    try {
+      workflowId = await createAndPublishWorkflow(app, {
+        name: `e2e-supervisor-context-${Date.now()}`,
+        canvas: {
+          nodes: [
+            { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 0 } },
+            { id: 'review', kind: 'supervisor', label: '复核', position: { x: 200, y: 0 } },
+            { id: 'end', kind: 'end', label: '结束', position: { x: 400, y: 0 } },
+          ],
+          edges: [
+            { id: 'e1', source: 'start', target: 'review' },
+            { id: 'e2', source: 'review', target: 'end' },
+          ],
+        },
+        business: { nodes: {
+          start: { kind: 'start', inputSchema: [] },
+          review: {
+            kind: 'supervisor', goal, allowedAgents: ['finance-agent', 'summary-agent'], maxSteps: 2,
+            outputSchema: [{ name: 'report', type: 'string', required: true }],
+          },
+          end: { kind: 'end', outputs: [{ name: 'report', value: '${review.output.report}' }] },
+        } },
+      });
+      const runId = await startWorkflowRun(app, workflowId, {});
+      const run = await waitForRun(app, runId, (r) => TERMINAL_STATUSES.has(r.status));
+      expect(run.output).toEqual({ report: '已复核' });
+      expect(stubWorkbench.calls).toHaveLength(2);
+      const second = stubWorkbench.calls[1];
+      expect(second.input).toMatchObject({ goal, previousResults: [{ note }] });
+      expect(second.instruction).not.toContain(goal);
+      expect(second.instruction).not.toContain(note);
+      expect(second.instruction).toContain('finance-agent');
+    } finally {
+      await deleteWorkflowQuietly(app, workflowId);
+    }
+  }, 35_000);
 });

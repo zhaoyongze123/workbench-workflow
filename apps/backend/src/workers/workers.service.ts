@@ -241,22 +241,15 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
       let lastOutput: Record<string, JsonValue> | null = null;
       for (let step = 1; step <= maxSteps; step += 1) {
         const agentCode = allowedAgents[(step - 1) % allowedAgents.length];
-        const previous =
-          history.length === 0
-            ? '（无前序步骤）'
-            : history
-                .map(
-                  (item) =>
-                    `第 ${item.step} 步 ${item.agentCode}: ${JSON.stringify(item.output)}`,
-                )
-                .join('\n');
+        // 大段目标与历史只通过指定输入传一次，保留步骤和执行者的对应关系。
         const isLast = step === maxSteps;
         const instruction = [
           '你是 Supervisor 受控调度中的执行 Agent。',
-          `总体目标：${goal}`,
+          '请按指定输入中的 goal 完成总体目标。',
           `当前步骤：第 ${step}/${maxSteps} 步（执行 Agent：${agentCode}）`,
-          '前序步骤结果：',
-          previous,
+          history.length
+            ? `请按顺序参考指定输入中的 previousResults，对应执行者为：${history.map((item) => item.agentCode).join('、')}。`
+            : '这是第一步，尚无前序结果。',
           isLast
             ? '这是最后一步，请综合前序结果完成目标并按要求输出。'
             : '请完成本步骤；如目标已达成，请在输出 JSON 中包含 "done": true。',
@@ -301,11 +294,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         ...finalOutput,
         supervisor: {
           steps: history.length,
-          results: history.map((item) => ({
-            step: item.step,
-            agentCode: item.agentCode,
-            output: item.output,
-          })),
+          results: history,
         },
       };
       await this.conductor.updateTask({
