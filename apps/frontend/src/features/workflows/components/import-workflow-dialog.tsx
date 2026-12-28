@@ -96,14 +96,16 @@ export function ImportWorkflowDialog({
       const raw = JSON.parse(text) as unknown
       const checked = workflowExportDocumentSchema.safeParse(raw)
       if (!checked.success) {
-        const firstIssue = checked.error.issues[0]
-        const detail = firstIssue
-          ? `${firstIssue.path.join('.') || '结构'}：${firstIssue.message}`
-          : '结构校验未通过'
+        const field = checked.error.issues[0]?.path[0]
         setParsedFile(null)
-        setError(`工作流 JSON 格式不合法（${detail}）`)
+        setError(
+          field === 'schemaVersion' || field === 'format'
+            ? '无法识别工作流文件版本。请从工作流列表重新导出 JSON，或从下方选择示例。'
+            : '工作流定义不完整。请检查节点、连线和触发器配置，或重新导出后再导入。'
+        )
         return
       }
+      setExamplesOpen(false)
       setParsedFile({ fileName: file.name, document: checked.data })
       setName(checked.data.workflow.name)
     } catch {
@@ -115,6 +117,7 @@ export function ImportWorkflowDialog({
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (file) {
+      event.target.value = ''
       void processFile(file)
     }
   }
