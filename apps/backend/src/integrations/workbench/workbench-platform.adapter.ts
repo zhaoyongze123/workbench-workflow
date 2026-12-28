@@ -17,6 +17,7 @@ import {
 import {
   PlatformIntegrationError,
   classifyHttpStatus,
+  sanitizePlatformMessage,
 } from './platform-error.js';
 import { WorkbenchSdkBridge } from './workbench-sdk.bridge.js';
 import {
@@ -78,6 +79,9 @@ const workbenchResultSchema = z.object({
   runId: idStringSchema,
   status: z.string().min(1),
   answer: z.string().optional(),
+  errorCode: z.string().nullable().optional(),
+  errorMessage: z.string().nullable().optional(),
+  retryable: z.boolean().nullable().optional(),
   modelId: idStringSchema.nullable().optional(),
   modelName: z.string().nullable().optional(),
   agentVersion: z.string().optional(),
@@ -385,6 +389,12 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
 
     let accepted: z.infer<typeof workbenchAcceptedSchema>;
     try {
+      if (response.status === 404) {
+        throw new PlatformIntegrationError(
+          'RESOURCE_NOT_FOUND',
+          `未找到智能体「${request.agentId}」或该智能体未对当前应用开放，请在节点属性中重新选择可用的 Workbench Agent`,
+        );
+      }
       accepted = await this.parseEnvelope(response, workbenchAcceptedSchema);
     } catch (error) {
       const classified =
@@ -516,7 +526,10 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
       };
     }
     if (result.status === 'failed') {
-      const errorMsg = `Workbench Agent 执行失败 (runId=${result.runId})`;
+      const safeErrorMsg = sanitizePlatformMessage(result.errorMessage);
+      const errorMsg = safeErrorMsg
+        ? `Workbench Agent 执行失败：${safeErrorMsg} (runId=${result.runId})`
+        : `Workbench Agent 执行失败 (runId=${result.runId})`;
       if (state) {
         await this.db
           .update(agentExecutions)
@@ -814,7 +827,22 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     dataSchema: z.ZodType<T>,
   ): Promise<T> {
     if (!response.ok) {
-      throw new PlatformIntegrationError(classifyHttpStatus(response.status));
+      const code = classifyHttpStatus(response.status);
+      if (
+        response.status === 400 ||
+        response.status === 404 ||
+        response.status === 409 ||
+        response.status === 422
+      ) {
+        const body = (await response.json().catch(() => null)) as {
+          message?: unknown;
+        } | null;
+        throw new PlatformIntegrationError(
+          code,
+          sanitizePlatformMessage(body?.message),
+        );
+      }
+      throw new PlatformIntegrationError(code);
     }
     let rawJson: unknown;
     try {
@@ -823,8 +851,14 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
       throw new WorkbenchError('invalid_response', 'Invalid Workbench response');
     }
     const envelope = workbenchEnvelopeSchema.safeParse(rawJson);
-    if (!envelope.success || envelope.data.code !== 0) {
+    if (!envelope.success) {
       throw new PlatformIntegrationError('CONTRACT_MISMATCH');
+    }
+    if (envelope.data.code !== 0) {
+      throw new PlatformIntegrationError(
+        'INVALID_REQUEST',
+        sanitizePlatformMessage(envelope.data.message),
+      );
     }
     const parsedData = dataSchema.safeParse(envelope.data.data);
     if (!parsedData.success) {

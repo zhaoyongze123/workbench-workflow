@@ -59,8 +59,24 @@ export type AgentStreamEvent =
       type: 'run.snapshot'
       runId: string
       status: string
-      answer: string
+      answer?: string
       interactionRequired: boolean
+    }
+  | {
+      type: 'run.started'
+      runId: string
+      summary?: string
+    }
+  | {
+      type: 'run.progress'
+      runId: string
+      summary?: string
+    }
+  | {
+      type: 'artifact.created'
+      runId: string
+      outputId?: string
+      name?: string
     }
   | {
       type: 'message.delta'
@@ -143,6 +159,7 @@ export interface AgentTurnLiveOverlay {
   status?: string
   interactionRequired?: boolean
   error?: string | null
+  progressSummary?: string
   /** 已确认的快照基线文本 */
   baselineAnswer?: string
   /** 正在流式接收的分段（按 messageId 归集） */
@@ -262,10 +279,31 @@ export function reduceAgentStreamEvent(
         ...prev,
         status: event.status,
         interactionRequired: event.interactionRequired,
-        baselineAnswer: event.answer,
+        ...(typeof event.answer === 'string'
+          ? { baselineAnswer: event.answer }
+          : {}),
         segmentOrder: [],
         segmentsById: {},
       }
+      break
+    }
+    case 'run.started': {
+      next = {
+        ...prev,
+        status: 'streaming',
+        ...(event.summary ? { progressSummary: event.summary } : {}),
+      }
+      break
+    }
+    case 'run.progress': {
+      next = {
+        ...prev,
+        ...(event.summary ? { progressSummary: event.summary } : {}),
+      }
+      break
+    }
+    case 'artifact.created': {
+      next = prev
       break
     }
     case 'message.delta': {

@@ -91,4 +91,46 @@ describe('agent-sse-parser (Workbench Channel-A & Tool Events)', () => {
       message: 'query timeout',
     });
   });
+
+  it('parses real platform run.snapshot without answer, run.started, run.progress, and artifact.created', async () => {
+    const stream = streamFromChunks([
+      'event: run.snapshot\ndata: {"type":"run.snapshot","runId":"9010","status":"completed"}\n\n',
+      'id: 1\nevent: run.progress\ndata: {"type":"run.progress","runId":"9010","summary":"run.queued"}\n\n',
+      'id: 2\nevent: run.started\ndata: {"type":"run.started","runId":"9010","summary":"run.started"}\n\n',
+      'id: 3\nevent: artifact.created\ndata: {"type":"artifact.created","runId":"9010","outputId":"out-1","name":"report.md"}\n\n',
+    ]);
+
+    const events: AgentStreamEvent[] = [];
+    for await (const ev of parseSseEventStream(stream)) {
+      events.push(ev);
+    }
+
+    expect(events).toEqual([
+      {
+        type: 'run.snapshot',
+        runId: '9010',
+        status: 'completed',
+        interactionRequired: false,
+      },
+      {
+        type: 'run.progress',
+        runId: '9010',
+        summary: 'run.queued',
+        sseId: '1',
+      },
+      {
+        type: 'run.started',
+        runId: '9010',
+        summary: 'run.started',
+        sseId: '2',
+      },
+      {
+        type: 'artifact.created',
+        runId: '9010',
+        outputId: 'out-1',
+        name: 'report.md',
+        sseId: '3',
+      },
+    ]);
+  });
 });

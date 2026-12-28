@@ -153,4 +153,41 @@ describe('agent-session-reducer', () => {
       errorMessage: '查询超时',
     })
   })
+
+  it('handles run.started, run.progress, and run.snapshot without answer without wiping baseline', () => {
+    let state = createInitialAgentSessionState(baseSession)
+
+    state = reduceAgentStreamEvent(state, {
+      type: 'run.snapshot',
+      runId: 'remote-2',
+      status: 'streaming',
+      answer: '已生成草稿',
+      interactionRequired: false,
+    })
+    state = reduceAgentStreamEvent(state, {
+      type: 'run.started',
+      runId: 'remote-2',
+      summary: 'run.started',
+    })
+    state = reduceAgentStreamEvent(state, {
+      type: 'run.progress',
+      runId: 'remote-2',
+      summary: 'attempt.started',
+    })
+    state = reduceAgentStreamEvent(state, {
+      type: 'run.snapshot',
+      runId: 'remote-2',
+      status: 'completed',
+      interactionRequired: false,
+    })
+
+    expect(state.liveByTaskId['task-2'].status).toBe('completed')
+    expect(state.liveByTaskId['task-2'].progressSummary).toBe('attempt.started')
+    expect(
+      resolveTurnDisplayAnswer(
+        state.session!.turns[1],
+        state.liveByTaskId['task-2']
+      )
+    ).toBe('已生成草稿')
+  })
 })

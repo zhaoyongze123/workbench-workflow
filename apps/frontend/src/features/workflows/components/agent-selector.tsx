@@ -8,6 +8,7 @@ import {
   RefreshCw,
   ShieldAlert,
 } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Command,
@@ -158,91 +159,115 @@ export function AgentSelector({
           {renderPreservedBadge()}
         </div>
       ) : (
-        <Popover onOpenChange={setOpen} open={open}>
-          <PopoverTrigger asChild>
-            <Button
-              aria-expanded={open}
-              className='h-auto min-h-9 w-full justify-between px-3 py-1.5 text-left font-normal'
-              id={id}
-              role='combobox'
-              type='button'
-              variant='outline'
-            >
-              <div className='flex min-w-0 items-center gap-2'>
-                <Bot className='text-muted-foreground size-4 shrink-0' />
-                {selectedAgent ? (
-                  <div className='min-w-0'>
-                    <div className='truncate text-sm font-medium'>
-                      {selectedAgent.name}
-                    </div>
-                    <div className='text-muted-foreground truncate text-[11px]'>
-                      {selectedAgent.role} · {selectedAgent.code}
-                    </div>
-                  </div>
-                ) : preservedValue ? (
-                  <span className='truncate text-sm font-medium'>
-                    {preservedValue}
-                  </span>
-                ) : (
-                  <span className='text-muted-foreground text-sm'>
-                    选择 Agent…
-                  </span>
+        <div className='space-y-1.5'>
+          <Popover onOpenChange={setOpen} open={open}>
+            <PopoverTrigger asChild>
+              <Button
+                aria-expanded={open}
+                className={cn(
+                  'h-auto min-h-9 w-full justify-between px-3 py-1.5 text-left font-normal',
+                  preservedValue && !selectedAgent && 'border-amber-500/60'
                 )}
-              </div>
-              <ChevronsUpDown className='text-muted-foreground size-3.5 shrink-0' />
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align='start' className='w-80 p-0'>
-            <Command>
-              <CommandInput
-                onValueChange={setSearch}
-                placeholder='搜索 Agent…'
-                value={search}
-              />
-              <CommandList>
-                <CommandEmpty>未找到匹配的 Agent</CommandEmpty>
-                <CommandGroup heading='可用 Agent'>
-                  {agents.map((agent) => {
-                    const isSelected = agent.code === value
-                    return (
-                      <CommandItem
-                        key={agent.code}
-                        onSelect={() => {
-                          onChange(agent.code)
-                          setOpen(false)
-                          setSearch('')
-                        }}
-                        value={`${agent.name} ${agent.code} ${agent.role}`}
+                id={id}
+                role='combobox'
+                type='button'
+                variant='outline'
+              >
+                <div className='flex min-w-0 items-center gap-2'>
+                  <Bot className='text-muted-foreground size-4 shrink-0' />
+                  {selectedAgent ? (
+                    <div className='min-w-0'>
+                      <div className='truncate text-sm font-medium'>
+                        {selectedAgent.name}
+                      </div>
+                      <div className='text-muted-foreground truncate text-[11px]'>
+                        {selectedAgent.role} · {selectedAgent.code}
+                      </div>
+                    </div>
+                  ) : preservedValue ? (
+                    <div className='flex min-w-0 flex-1 items-center justify-between gap-2'>
+                      <span className='truncate font-mono text-sm font-medium'>
+                        {preservedValue}
+                      </span>
+                      <Badge
+                        className='shrink-0 border-amber-500/40 bg-amber-500/10 px-1.5 py-0 text-[10px] font-normal text-amber-700 dark:text-amber-400'
+                        variant='outline'
                       >
-                        <Check
-                          className={cn(
-                            'size-3.5 shrink-0',
-                            isSelected ? 'opacity-100' : 'opacity-0'
-                          )}
-                        />
-                        <div className='flex min-w-0 flex-1 flex-col gap-0.5'>
-                          <div className='flex items-center justify-between gap-2'>
-                            <span className='truncate text-xs font-medium'>
-                              {agent.name}
-                            </span>
-                            <span className='text-muted-foreground shrink-0 font-mono text-[10px]'>
-                              {agent.code}
-                            </span>
+                        未在目录中
+                      </Badge>
+                    </div>
+                  ) : (
+                    <span className='text-muted-foreground text-sm'>
+                      选择 Agent…
+                    </span>
+                  )}
+                </div>
+                <ChevronsUpDown className='text-muted-foreground size-3.5 shrink-0' />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align='start' className='w-80 p-0'>
+              <Command>
+                <CommandInput
+                  onValueChange={setSearch}
+                  placeholder='搜索 Agent…'
+                  value={search}
+                />
+                <CommandList>
+                  <CommandEmpty>未找到匹配的 Agent</CommandEmpty>
+                  <CommandGroup heading='可用 Agent'>
+                    {agents.map((agent) => {
+                      const isSelected = agent.code === value
+                      return (
+                        <CommandItem
+                          key={agent.code}
+                          onSelect={() => {
+                            onChange(agent.code)
+                            setOpen(false)
+                            setSearch('')
+                          }}
+                          value={`${agent.name} ${agent.code} ${agent.role}`}
+                        >
+                          <Check
+                            className={cn(
+                              'size-3.5 shrink-0',
+                              isSelected ? 'opacity-100' : 'opacity-0'
+                            )}
+                          />
+                          <div className='flex min-w-0 flex-1 flex-col gap-0.5'>
+                            <div className='flex items-center justify-between gap-2'>
+                              <span className='truncate text-xs font-medium'>
+                                {agent.name}
+                              </span>
+                              <span className='text-muted-foreground shrink-0 font-mono text-[10px]'>
+                                {agent.code}
+                              </span>
+                            </div>
+                            {agent.role && (
+                              <span className='text-muted-foreground truncate text-[11px]'>
+                                {agent.role}
+                              </span>
+                            )}
                           </div>
-                          {agent.role && (
-                            <span className='text-muted-foreground truncate text-[11px]'>
-                              {agent.role}
-                            </span>
-                          )}
-                        </div>
-                      </CommandItem>
-                    )
-                  })}
-                </CommandGroup>
-              </CommandList>
-            </Command>
-          </PopoverContent>
-        </Popover>
+                        </CommandItem>
+                      )
+                    })}
+                  </CommandGroup>
+                </CommandList>
+              </Command>
+            </PopoverContent>
+          </Popover>
+          {preservedValue && !selectedAgent && (
+            <p
+              className='flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-400'
+              role='alert'
+            >
+              <AlertCircle className='mt-0.5 size-3.5 shrink-0' />
+              <span>
+                当前配置的「{preservedValue}」不在 Workbench 可用目录中，运行将会失败，请重新选择
+              </span>
+            </p>
+          )}
+        </div>
       )}
     </Field>
   )

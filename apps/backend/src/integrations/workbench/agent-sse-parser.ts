@@ -11,8 +11,27 @@ export type AgentStreamEvent =
       type: 'run.snapshot';
       runId: string;
       status: string;
-      answer: string;
+      answer?: string;
       interactionRequired: boolean;
+      sseId?: string;
+    }
+  | {
+      type: 'run.started';
+      runId: string;
+      summary?: string;
+      sseId?: string;
+    }
+  | {
+      type: 'run.progress';
+      runId: string;
+      summary?: string;
+      sseId?: string;
+    }
+  | {
+      type: 'artifact.created';
+      runId: string;
+      outputId?: string;
+      name?: string;
       sseId?: string;
     }
   | {
@@ -134,8 +153,32 @@ function parseSseFrame(rawFrame: string): AgentStreamEvent | null {
         type: 'run.snapshot',
         runId,
         status: typeof record.status === 'string' ? record.status : 'queued',
-        answer: typeof record.answer === 'string' ? record.answer : '',
+        ...(typeof record.answer === 'string' ? { answer: record.answer } : {}),
         interactionRequired: record.interactionRequired === true,
+        ...base,
+      };
+    case 'run.started':
+      return {
+        type: 'run.started',
+        runId,
+        ...(typeof record.summary === 'string' ? { summary: record.summary } : {}),
+        ...base,
+      };
+    case 'run.progress':
+      return {
+        type: 'run.progress',
+        runId,
+        ...(typeof record.summary === 'string' ? { summary: record.summary } : {}),
+        ...base,
+      };
+    case 'artifact.created':
+      return {
+        type: 'artifact.created',
+        runId,
+        ...(typeof record.outputId === 'string'
+          ? { outputId: record.outputId }
+          : {}),
+        ...(typeof record.name === 'string' ? { name: record.name } : {}),
         ...base,
       };
     case 'message.delta':

@@ -63,9 +63,17 @@ function extractInputMessage(
   execInputMessage: string | null | undefined,
   taskInput: Record<string, unknown>,
 ): string {
+  const instruction =
+    typeof taskInput.instruction === 'string' ? taskInput.instruction.trim() : '';
+  if (
+    instruction &&
+    execInputMessage?.trimStart().startsWith('[节点任务指令]')
+  ) {
+    return instruction;
+  }
   if (execInputMessage?.trim()) return execInputMessage;
-  if (typeof taskInput.instruction === 'string' && taskInput.instruction.trim()) {
-    return taskInput.instruction;
+  if (instruction) {
+    return instruction;
   }
   return '';
 }

@@ -28,6 +28,7 @@ import { workbenchUsers } from '../../common/database/schema.js';
 import {
   PlatformIntegrationError,
   classifyHttpStatus,
+  sanitizePlatformMessage,
 } from './platform-error.js';
 import {
   UnsupportedCapabilityError,
@@ -1129,7 +1130,22 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     dataSchema: z.ZodType<T>,
   ): Promise<T> {
     if (!response.ok) {
-      throw new PlatformIntegrationError(classifyHttpStatus(response.status));
+      const code = classifyHttpStatus(response.status);
+      if (
+        response.status === 400 ||
+        response.status === 404 ||
+        response.status === 409 ||
+        response.status === 422
+      ) {
+        const body = (await response.json().catch(() => null)) as {
+          message?: unknown;
+        } | null;
+        throw new PlatformIntegrationError(
+          code,
+          sanitizePlatformMessage(body?.message),
+        );
+      }
+      throw new PlatformIntegrationError(code);
     }
     let rawJson: unknown;
     try {
@@ -1138,8 +1154,14 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
       throw new WorkbenchError('invalid_response', 'Invalid Workbench response');
     }
     const envelope = envelopeSchema.safeParse(rawJson);
-    if (!envelope.success || envelope.data.code !== 0) {
+    if (!envelope.success) {
       throw new PlatformIntegrationError('CONTRACT_MISMATCH');
+    }
+    if (envelope.data.code !== 0) {
+      throw new PlatformIntegrationError(
+        'INVALID_REQUEST',
+        sanitizePlatformMessage(envelope.data.message),
+      );
     }
     const parsedData = dataSchema.safeParse(envelope.data.data);
     if (!parsedData.success) {

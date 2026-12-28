@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   PlatformIntegrationError,
   classifyPlatformError,
+  sanitizePlatformMessage,
 } from './platform-error.js';
 import { UnsupportedCapabilityError } from './workbench.port.js';
 
@@ -95,12 +96,25 @@ describe('classifyPlatformError', () => {
     expect(netClassified?.retryable).toBe(true);
     expect(netClassified?.message).not.toContain('10.0.0.5');
 
-    for (const status of [400, 404, 409, 422]) {
+    const notFound = classifyPlatformError(
+      new WorkbenchError('http_error', 'status 404', 404),
+    );
+    expect(notFound?.code).toBe('RESOURCE_NOT_FOUND');
+    expect(notFound?.httpStatus).toBe(404);
+    expect(notFound?.retryable).toBe(false);
+
+    for (const status of [400, 409, 422]) {
       const classified = classifyPlatformError(
         new WorkbenchError('http_error', `status ${status}`, status),
       );
-      expect(classified?.code).toBe('CONTRACT_MISMATCH');
+      expect(classified?.code).toBe('INVALID_REQUEST');
+      expect(classified?.httpStatus).toBe(400);
       expect(classified?.retryable).toBe(false);
     }
+
+    expect(
+      sanitizePlatformMessage('bad input at https://internal.local/v1 at fn (file.ts:1:2)'),
+    ).toBe('bad input at');
+    expect(sanitizePlatformMessage('https://only-url.local/path')).toBeUndefined();
   });
 });

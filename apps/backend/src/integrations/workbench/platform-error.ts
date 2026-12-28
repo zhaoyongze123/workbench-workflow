@@ -11,6 +11,8 @@ export type PlatformErrorCode =
   | 'TIMEOUT'
   | 'RATE_LIMITED'
   | 'UPSTREAM_ERROR'
+  | 'RESOURCE_NOT_FOUND'
+  | 'INVALID_REQUEST'
   | 'CONTRACT_MISMATCH';
 
 export type PlatformActionHint = 'retry' | 'relogin' | 'contact_admin' | 'none';
@@ -32,6 +34,8 @@ const DEFAULT_MESSAGES: Record<PlatformErrorCode, string> = {
   TIMEOUT: 'Workbench 平台响应超时，请稍后重试',
   RATE_LIMITED: 'Workbench 平台请求过于频繁，请稍后再试',
   UPSTREAM_ERROR: 'Workbench 平台服务暂时不可用，请稍后重试',
+  RESOURCE_NOT_FOUND: '请求的 Workbench 资源不存在或未对当前应用开放，请检查配置后重试',
+  INVALID_REQUEST: '请求参数不符合 Workbench 平台要求，请检查配置后重试',
   CONTRACT_MISMATCH: 'Workbench 平台返回格式与契约不匹配，请联系技术人员排查',
 };
 
@@ -44,6 +48,8 @@ const HTTP_STATUS_MAP: Record<PlatformErrorCode, number> = {
   TIMEOUT: HttpStatus.GATEWAY_TIMEOUT,
   RATE_LIMITED: HttpStatus.TOO_MANY_REQUESTS,
   UPSTREAM_ERROR: HttpStatus.BAD_GATEWAY,
+  RESOURCE_NOT_FOUND: HttpStatus.NOT_FOUND,
+  INVALID_REQUEST: HttpStatus.BAD_REQUEST,
   CONTRACT_MISMATCH: HttpStatus.BAD_GATEWAY,
 };
 
@@ -56,6 +62,8 @@ const ACTION_HINT_MAP: Record<PlatformErrorCode, PlatformActionHint> = {
   TIMEOUT: 'retry',
   RATE_LIMITED: 'retry',
   UPSTREAM_ERROR: 'retry',
+  RESOURCE_NOT_FOUND: 'none',
+  INVALID_REQUEST: 'none',
   CONTRACT_MISMATCH: 'contact_admin',
 };
 
@@ -96,9 +104,22 @@ export function makePlatformError(
   };
 }
 
+export function sanitizePlatformMessage(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw
+    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/\bat\s+\S+\s+\([^)]+\)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return undefined;
+  return cleaned.slice(0, 200);
+}
+
 export function classifyHttpStatus(status: number): PlatformErrorCode {
   if (status === 401) return 'AUTH_EXPIRED';
   if (status === 403) return 'APP_UNAUTHORIZED';
+  if (status === 404) return 'RESOURCE_NOT_FOUND';
+  if (status === 400 || status === 409 || status === 422) return 'INVALID_REQUEST';
   if (status === 429) return 'RATE_LIMITED';
   if (status === 501) return 'CAPABILITY_UNSUPPORTED';
   if (status === 408 || status === 504) return 'TIMEOUT';

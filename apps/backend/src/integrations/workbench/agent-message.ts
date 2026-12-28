@@ -1,7 +1,27 @@
+import type { SchemaField } from '@workbench-workflow/contracts';
 import type { AgentExecutionRequest } from './workbench.port.js';
 
 export const AGENT_SYSTEM_PROMPT =
   '你是 Workbench Workflow 中某个 Agent 节点的执行体。请严格完成节点指令，并只输出一个 json 对象，不要输出 Markdown 代码块或额外解释。';
+
+function sanitizeSchemaFieldsForPrompt(
+  fields: SchemaField[],
+): Array<Record<string, unknown>> {
+  return fields.map((field) => ({
+    name: field.name,
+    ...(field.label ? { label: field.label } : {}),
+    type: field.type,
+    ...(field.required !== undefined ? { required: field.required } : {}),
+    ...(field.description ? { description: field.description } : {}),
+    ...(field.defaultValue !== undefined
+      ? { defaultValue: field.defaultValue }
+      : {}),
+    ...(field.itemType ? { itemType: field.itemType } : {}),
+    ...(field.fields && field.fields.length > 0
+      ? { fields: sanitizeSchemaFieldsForPrompt(field.fields) }
+      : {}),
+  }));
+}
 
 /** 构造与具体平台无关的节点消息：指令 + 上游交接成果 + 显式输入 + 输出约定 */
 export function buildAgentUserMessage(request: AgentExecutionRequest): string {
@@ -23,7 +43,7 @@ export function buildAgentUserMessage(request: AgentExecutionRequest): string {
     sections.push(
       '',
       '[输出约定]',
-      JSON.stringify(request.outputSchema, null, 2),
+      JSON.stringify(sanitizeSchemaFieldsForPrompt(request.outputSchema), null, 2),
       '必须返回满足上述输出约定的 json 对象，字段名与类型严格一致。',
     );
   } else {

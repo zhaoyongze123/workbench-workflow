@@ -95,4 +95,22 @@ describe('AgentSelector', () => {
     await expect.element(screen.getByRole('button', { name: '刷新' })).toBeVisible()
     await expect.element(screen.getByText('saved-agent')).toBeVisible()
   })
+
+  it('目录加载成功但当前配置的 Agent 不在目录中时显示「未在目录中」与重选提示', async () => {
+    vi.mocked(listAgents).mockResolvedValue([
+      { code: 'report-kit-ask', name: 'Report Kit · Ask', role: '问答', description: '' },
+    ])
+    const screen = await renderWithQuery(
+      <AgentSelector onChange={vi.fn()} value='calc-agent' />
+    )
+    await expect.element(screen.getByText('calc-agent')).toBeVisible()
+    await expect.element(screen.getByText('未在目录中')).toBeVisible()
+    await expect
+      .element(
+        screen.getByText(
+          '当前配置的「calc-agent」不在 Workbench 可用目录中，运行将会失败，请重新选择'
+        )
+      )
+      .toBeVisible()
+  })
 })

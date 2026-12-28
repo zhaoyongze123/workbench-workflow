@@ -257,4 +257,103 @@ describe('WorkbenchPlatformAdapter', () => {
       ['agents.invoke'],
     );
   });
+
+  it('executeAgent 在平台返回 404 时抛出 RESOURCE_NOT_FOUND 并写入 failed 记录', async () => {
+    const invokeAgentMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          code: 404,
+          message: 'Public agent or conversation unavailable',
+          data: null,
+        }),
+        { status: 404 },
+      ),
+    );
+    const bridge = {
+      resolveAgentPlatform: vi.fn().mockResolvedValue({ invokeAgent: invokeAgentMock }),
+    } as unknown as WorkbenchSdkBridge;
+    const { db, updates } = createDbStub();
+    const adapter = new WorkbenchPlatformAdapter(
+      createConfigMock(),
+      bridge,
+      db as never,
+    );
+
+    await expect(
+      adapter.executeAgent({
+        agentId: 'calc-agent',
+        instruction: 'hi',
+        idempotencyKey: 'wf-1:node_a:0',
+      }),
+    ).rejects.toMatchObject({
+      code: 'RESOURCE_NOT_FOUND',
+      retryable: false,
+      message: expect.stringContaining('calc-agent'),
+    });
+    expect(updates).toContainEqual(
+      expect.objectContaining({
+        status: 'failed',
+        lastError: expect.stringContaining('calc-agent'),
+      }),
+    );
+  });
+
+  it('getExecution 在远端 failed 且带 errorMessage 时透传脱敏失败原因', async () => {
+    const getAgentRunMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            conversationId: '8001',
+            runId: '9001',
+            status: 'failed',
+            errorCode: 'MODEL_ERROR',
+            errorMessage: '模型额度不足 https://internal.local/quota',
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+    const bridge = {
+      resolveAgentPlatform: vi.fn().mockResolvedValue({ getAgentRun: getAgentRunMock }),
+    } as unknown as WorkbenchSdkBridge;
+    const { db } = createDbStub({ idempotencyKey: 'k1', remoteRunId: '9001' });
+    const adapter = new WorkbenchPlatformAdapter(
+      createConfigMock(),
+      bridge,
+      db as never,
+    );
+
+    const res = await adapter.getExecution('9001');
+    expect(res.status).toBe('failed');
+    expect(res.error).toContain('模型额度不足');
+    expect(res.error).not.toContain('https://internal.local');
+  });
+
+  it('parseEnvelope 遇到 code !== 0 时抛出 INVALID_REQUEST 并保留脱敏 message', async () => {
+    const listAgentsMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          code: 40001,
+          message: 'cursor 参数无效',
+          data: null,
+        }),
+        { status: 200 },
+      ),
+    );
+    const bridge = {
+      resolveAgentPlatform: vi.fn().mockResolvedValue({ listAgents: listAgentsMock }),
+    } as unknown as WorkbenchSdkBridge;
+    const { db } = createDbStub();
+    const adapter = new WorkbenchPlatformAdapter(
+      createConfigMock(),
+      bridge,
+      db as never,
+    );
+
+    await expect(adapter.listAgents()).rejects.toMatchObject({
+      code: 'INVALID_REQUEST',
+      message: 'cursor 参数无效',
+    });
+  });
 });

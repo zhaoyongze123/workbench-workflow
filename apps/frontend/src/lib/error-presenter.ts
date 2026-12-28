@@ -21,6 +21,8 @@ const CODE_MESSAGES: Record<string, string> = {
   TIMEOUT: '服务响应超时，请稍后重试',
   RATE_LIMITED: '请求过于频繁，请稍后再试',
   UPSTREAM_ERROR: 'Workbench 平台服务暂时不可用，请稍后重试',
+  RESOURCE_NOT_FOUND: '请求的 Workbench 资源不存在或未对当前应用开放，请检查配置后重试',
+  INVALID_REQUEST: '请求参数不符合 Workbench 平台要求，请检查配置后重试',
   CONTRACT_MISMATCH: '平台返回格式与预期不匹配，请联系技术人员排查',
 }
 
@@ -35,9 +37,13 @@ export function presentApiError(error: unknown): PresentedError {
   if (error instanceof ApiError) {
     const code = error.code ?? ''
     if (code && CODE_MESSAGES[code]) {
+      const customMessage =
+        code === 'RESOURCE_NOT_FOUND' || code === 'INVALID_REQUEST'
+          ? sanitizeText(error.message) || CODE_MESSAGES[code]
+          : CODE_MESSAGES[code]
       return {
         code,
-        message: CODE_MESSAGES[code],
+        message: customMessage,
         retryable:
           error.retryable ??
           ['NETWORK_ERROR', 'TIMEOUT', 'RATE_LIMITED', 'UPSTREAM_ERROR'].includes(code),
@@ -45,9 +51,11 @@ export function presentApiError(error: unknown): PresentedError {
           (error.actionHint as ErrorActionHint | undefined) ??
           (code === 'AUTH_EXPIRED' || code === 'WORKBENCH_AUTH_REQUIRED'
             ? 'relogin'
-            : ['NETWORK_ERROR', 'TIMEOUT', 'RATE_LIMITED', 'UPSTREAM_ERROR'].includes(code)
-              ? 'retry'
-              : 'contact_admin'),
+            : code === 'RESOURCE_NOT_FOUND' || code === 'INVALID_REQUEST'
+              ? 'none'
+              : ['NETWORK_ERROR', 'TIMEOUT', 'RATE_LIMITED', 'UPSTREAM_ERROR'].includes(code)
+                ? 'retry'
+                : 'contact_admin'),
       }
     }
     if (error.status === 501) {
