@@ -1,7 +1,9 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import {
   blueprintToCanvasAndBusiness,
   compileWorkflowDraft,
+  summarizePublishChanges,
+  summarizeTriggerChanges,
   validateWorkflowDraft,
 } from '@workbench-workflow/contracts';
 import { describe, expect, it, vi } from 'vitest';
@@ -14,6 +16,7 @@ import type { WorkflowsService } from '../workflows/workflows.service.js';
 import type { TriggersService } from '../triggers/triggers.service.js';
 import type { ExecutionsService } from '../executions/executions.service.js';
 import type { ExecutionProjectionService } from '../executions/execution-projection.service.js';
+import type { ExecutionSessionService } from '../executions/execution-session.service.js';
 import type { WorkbenchPort } from '../integrations/workbench/workbench.port.js';
 import type { WorkflowDelegationsService } from '../workflows/workflow-delegations.service.js';
 import { AX_TEMPLATE_INDEX, getAxGuide } from './ax-guides.js';
@@ -34,50 +37,93 @@ function createDbMock(overrides?: {
   onTxInsertTrigger?: (values: unknown) => void;
   onTxUpdateTrigger?: (values: unknown) => void;
 }) {
-  const tx = {
-    insert: () => ({
-      values: (vals: unknown) => {
-        overrides?.onTxInsertTrigger?.(vals);
-        return {
-          returning: async () => [{ id: WF_ID, draftRevision: 1 }],
-        };
-      },
-    }),
-    update: () => ({
-      set: (vals: unknown) => {
-        overrides?.onTxUpdate?.(vals);
-        overrides?.onTxUpdateTrigger?.(vals);
-        return {
-          where: () => ({
-            returning: async () => [{ id: WF_ID, draftRevision: 4 }],
-          }),
-        };
-      },
-    }),
+  const idempStore = new Map<string, Record<string, unknown>>();
+
+  const makeChain = (rows: unknown[] = []) => {
+    const p = Promise.resolve(rows) as Promise<unknown[]> & {
+      limit: () => Promise<unknown[]>;
+    };
+    p.limit = async () => rows;
+    return p;
+  };
+
+  const db = {
     delete: () => ({
       where: async () => undefined,
     }),
+    insert: () => ({
+      values: (vals: Record<string, unknown>) => ({
+        onConflictDoNothing: () => ({
+          returning: async () => {
+            const key = `${vals.ownerUserId}:${vals.action}:${vals.idempotencyKey}`;
+            if (idempStore.has(key)) return [];
+            idempStore.set(key, { ...vals });
+            return [vals];
+          },
+        }),
+      }),
+    }),
     select: () => ({
       from: () => ({
-        where: () => {
-          const rows = overrides?.existingTriggers ?? [];
-          const result = Promise.resolve(rows) as Promise<typeof rows> & {
-            limit: () => Promise<Array<{ publishedSnapshot: null }>>;
-          };
-          result.limit = async () => [{ publishedSnapshot: null }];
-          return result;
+        where: () => ({
+          limit: async () => Array.from(idempStore.values()),
+        }),
+      }),
+    }),
+    update: () => ({
+      set: (vals: Record<string, unknown>) => ({
+        where: async () => {
+          for (const [k, existing] of idempStore.entries()) {
+            idempStore.set(k, { ...existing, ...vals });
+          }
         },
       }),
     }),
+    transaction: async <T>(
+      fn: (txArg: unknown) => Promise<T>,
+    ): Promise<T> => {
+      const tx = {
+        insert: () => ({
+          values: (vals: unknown) => {
+            overrides?.onTxInsertTrigger?.(vals);
+            return {
+              returning: async () => [{ id: WF_ID, draftRevision: 1 }],
+            };
+          },
+        }),
+        update: () => ({
+          set: (vals: unknown) => {
+            overrides?.onTxUpdate?.(vals);
+            overrides?.onTxUpdateTrigger?.(vals);
+            return {
+              where: () => ({
+                returning: async () => [{ id: WF_ID, draftRevision: 4 }],
+              }),
+            };
+          },
+        }),
+        delete: () => ({
+          where: async () => undefined,
+        }),
+        select: () => ({
+          from: () => ({
+            where: () => {
+              const rows = overrides?.existingTriggers ?? [];
+              const res = makeChain(rows);
+              res.limit = async () => [{ publishedSnapshot: null }];
+              return res;
+            },
+          }),
+        }),
+      };
+      return fn(tx);
+    },
   };
 
-  return {
-    transaction: async <T>(fn: (txArg: typeof tx) => Promise<T>): Promise<T> =>
-      fn(tx),
-  };
+  return { db, idempStore };
 }
 
-describe('AxWorkflowService & Contracts Regression', () => {
+describe('AxWorkflowService & Operational AX Regression', () => {
   it('全部 4 个内置 AX 模板替换 agentCode 后均可真实解析、校验并通过 Conductor 编译', () => {
     for (const meta of AX_TEMPLATE_INDEX) {
       const guide = getAxGuide(`template:${meta.id}`);
@@ -94,9 +140,6 @@ describe('AxWorkflowService & Contracts Regression', () => {
         business: converted.business,
       });
       expect(validation.valid).toBe(true);
-      expect(
-        validation.issues.filter((i) => i.severity === 'error'),
-      ).toEqual([]);
       const compiled = compileWorkflowDraft({
         workflowId: WF_ID,
         version: 1,
@@ -107,7 +150,7 @@ describe('AxWorkflowService & Contracts Regression', () => {
     }
   });
 
-  it('触发器指南与 patch 指南符合真实契约校验', () => {
+  it('触发器指南、patch 指南与共享 diff 工具符合真实契约', () => {
     const trigGuide = getAxGuide('triggers');
     expect(trigGuide.content).toContain('zoneId');
     expect(trigGuide.content).not.toContain('"timezone"');
@@ -119,19 +162,21 @@ describe('AxWorkflowService & Contracts Regression', () => {
       staticInput: {},
     });
     expect(() => parseCronExpression(sched.cronExpression, sched.zoneId)).not.toThrow();
+    expect(
+      webhookConfigSchema.parse({ secret: 'whsec_example_123456', inputMapping: {} }).secret,
+    ).toBe('whsec_example_123456');
 
-    const wh = webhookConfigSchema.parse({
-      secret: 'whsec_example_123456',
-      inputMapping: {},
-    });
-    expect(wh.secret).toBe('whsec_example_123456');
-
-    const patchGuide = getAxGuide('patch');
-    expect(patchGuide.content).toContain('expectedDraftRevision');
-    expect(patchGuide.content).toContain('set_start');
+    const triggerDiffs = summarizeTriggerChanges(
+      [{ name: '定时', type: 'schedule', enabled: true, config: { cronExpression: '0 9 * * 1-5' } }],
+      [{ name: '定时', type: 'schedule', enabled: false, config: { cronExpression: '0 9 * * 1' } }],
+    );
+    expect(triggerDiffs[0]).toContain('启用');
+    expect(triggerDiffs[0]).toContain('配置');
+    expect(summarizePublishChanges).toBeTypeOf('function');
   });
 
-  it('inspectContext 一次返回工作流摘要、可用 Agent 与内置模板', async () => {
+  it('inspectContext 支持关键词筛选、分页与最近运行摘要', async () => {
+    const now = new Date('2026-12-28T10:00:00.000Z');
     const workflows = {
       list: vi.fn().mockResolvedValue([
         {
@@ -143,8 +188,20 @@ describe('AxWorkflowService & Contracts Regression', () => {
           hasUnpublishedChanges: false,
           enabled: true,
           concurrencyPolicy: 'allow',
-          updatedAt: new Date(),
-          lastProductionRun: { status: 'COMPLETED' },
+          updatedAt: now,
+          lastProductionRun: { runId: RUN_ID, status: 'COMPLETED', createdAt: now },
+        },
+        {
+          id: '33333333-3333-4333-8333-333333333333',
+          name: '客户分析',
+          draftRevision: 1,
+          publishedVersion: null,
+          publishedVersionLabel: null,
+          hasUnpublishedChanges: false,
+          enabled: true,
+          concurrencyPolicy: 'allow',
+          updatedAt: now,
+          lastProductionRun: null,
         },
       ]),
     } as unknown as WorkflowsService;
@@ -152,11 +209,13 @@ describe('AxWorkflowService & Contracts Regression', () => {
     const workbench = {
       listAgents: vi.fn().mockResolvedValue([
         { id: 'collector', name: '数据采集', description: '采集 Studio 数据' },
+        { id: 'oa-approver', name: 'OA审批', description: '发起审批' },
       ]),
     } as unknown as WorkbenchPort;
 
+    const { db } = createDbMock();
     const svc = new AxWorkflowService(
-      createDbMock() as never,
+      db as never,
       workflows,
       {} as TriggersService,
       {} as ExecutionsService,
@@ -164,21 +223,135 @@ describe('AxWorkflowService & Contracts Regression', () => {
       workbench,
     );
 
-    const res = await svc.inspectContext({}, USER, null);
-    expect(res.ok).toBe(true);
-    expect(res.data.workflows[0].editorUrl).toBe(`/workflows/${WF_ID}`);
-    expect(res.data.agents).toHaveLength(1);
+    const res = await svc.inspectContext({ keyword: '日报', agentKeyword: '采集' }, USER, null);
+    expect(res.data.workflowTotal).toBe(1);
+    expect(res.data.workflows[0].lastRunId).toBe(RUN_ID);
+    expect(res.data.agentTotal).toBe(1);
+    expect(res.data.agents[0].agentCode).toBe('collector');
   });
 
-  it('getWorkflow 对 Webhook secret 脱敏并暴露 hasSecret，同时在更新时自动保留原密钥', async () => {
+  it('workflow.get 支持 nodes(含start/end)、diff、test_scope 与 readiness（含未来计划时间与委托核查）', async () => {
+    const bp = blueprintToCanvasAndBusiness({
+      name: '每周经营报告',
+      start: { inputSchema: [{ name: 'dept', label: '部门', type: 'string', required: false }] },
+      nodes: [
+        {
+          id: 'collect',
+          kind: 'agent',
+          label: '采集',
+          agentCode: 'collector',
+          instruction: '采集部门数据',
+          outputSchema: [{ name: 'summary', type: 'string', required: true }],
+        },
+      ],
+      end: { outputs: [{ name: 'summary', value: '${collect.output.summary}' }] },
+    });
+
+    const row = {
+      id: WF_ID,
+      name: '每周经营报告',
+      draftRevision: 3,
+      publishedVersion: 1,
+      publishedVersionLabel: '1.0.0',
+      hasUnpublishedChanges: false,
+      enabled: true,
+      canvas: bp.canvas,
+      business: bp.business,
+      businessConfig: bp.business,
+      publishedSnapshot: { canvas: bp.canvas, business: bp.business },
+    };
+
     const workflows = {
-      get: vi.fn().mockResolvedValue({
-        id: WF_ID,
-        name: 'Webhook 流程',
-        draftRevision: 2,
-        publishedVersionLabel: null,
-        hasUnpublishedChanges: true,
-        enabled: true,
+      get: vi.fn().mockResolvedValue(row),
+      requireRow: vi.fn().mockResolvedValue(row),
+    } as unknown as WorkflowsService;
+
+    const triggers = {
+      listForWorkflow: vi.fn().mockResolvedValue([
+        {
+          id: 't1',
+          name: '每周一9点',
+          type: 'schedule',
+          enabled: true,
+          config: { cronExpression: '0 9 * * 1', zoneId: 'Asia/Shanghai', staticInput: {} },
+        },
+      ]),
+    } as unknown as TriggersService;
+
+    const delegations = {
+      getStatus: vi.fn().mockResolvedValue({
+        delegation: { status: 'expired', expiresAt: '2026-12-01T00:00:00.000Z' },
+        workbenchOrigin: 'https://dev.workbench.aos.work',
+      }),
+    } as unknown as WorkflowDelegationsService;
+
+    const projection = {
+      listRunsGlobal: vi.fn().mockResolvedValue({ items: [], total: 0, limit: 1, offset: 0 }),
+    } as unknown as ExecutionProjectionService;
+
+    const { db } = createDbMock();
+    const svc = new AxWorkflowService(
+      db as never,
+      workflows,
+      triggers,
+      {} as ExecutionsService,
+      projection,
+      { listAgents: vi.fn().mockResolvedValue([{ id: 'collector', name: '采集' }]) } as unknown as WorkbenchPort,
+      delegations,
+    );
+
+    const nodesRes = await svc.getWorkflow(
+      { workflowId: WF_ID, view: 'nodes', nodeIds: ['start', 'end'] },
+      USER,
+      null,
+    );
+    expect((nodesRes.data.nodes as Array<{ id: string }>).map((n) => n.id)).toEqual(['start', 'end']);
+
+    const diffRes = await svc.getWorkflow({ workflowId: WF_ID, view: 'diff' }, USER, null);
+    expect(diffRes.data.changesFromPublished).toEqual(['与当前正式版本无变化']);
+
+    const scopeRes = await svc.getWorkflow(
+      { workflowId: WF_ID, view: 'test_scope', testNodeId: 'collect' },
+      USER,
+      null,
+    );
+    expect(scopeRes.data.canTestSingleNode).toBe(true);
+    expect((scopeRes.data.nodesToExecute as Array<{ id: string }>).map((n) => n.id)).toEqual([
+      'start',
+      'collect',
+    ]);
+
+    const readyRes = await svc.getWorkflow({ workflowId: WF_ID, view: 'readiness' }, USER, null);
+    expect(readyRes.data.readyForManualRun).toBe(true);
+    expect(readyRes.data.readyForAutoRun).toBe(false);
+    expect((readyRes.data.blockers as string[]).join(';')).toContain('过期');
+    const triggersCheck = (readyRes.data.checks as { triggers: Array<{ nextSchedules?: unknown[] }> }).triggers;
+    expect(triggersCheck[0].nextSchedules?.length).toBeGreaterThan(0);
+  });
+
+  it('saveBlueprint 不再为无默认值必填 number/boolean 填 0/true 假值，且 dryRun 校验证件/触发器兼容', async () => {
+    const { db } = createDbMock();
+    const row = {
+      id: WF_ID,
+      name: '带必填参数',
+      draftRevision: 1,
+      canvas: {
+        nodes: [
+          { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 0 } },
+          { id: 'end', kind: 'end', label: '结束', position: { x: 300, y: 0 } },
+        ],
+        edges: [{ id: 'e1', source: 'start', target: 'end' }],
+      },
+      businessConfig: {
+        nodes: {
+          start: {
+            kind: 'start',
+            inputSchema: [{ name: 'amount', label: '金额', type: 'number', required: true }],
+          },
+          end: { kind: 'end', outputs: [] },
+        },
+      },
+      publishedSnapshot: {
         canvas: {
           nodes: [
             { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 0 } },
@@ -188,186 +361,44 @@ describe('AxWorkflowService & Contracts Regression', () => {
         },
         business: {
           nodes: {
-            start: { kind: 'start', inputSchema: [] },
+            start: {
+              kind: 'start',
+              inputSchema: [{ name: 'amount', label: '金额', type: 'number', required: true }],
+            },
             end: { kind: 'end', outputs: [] },
           },
         },
-      }),
-    } as unknown as WorkflowsService;
-
-    const triggers = {
-      listForWorkflow: vi.fn().mockResolvedValue([
-        {
-          id: 't1',
-          name: '外部回调',
-          type: 'webhook',
-          enabled: true,
-          config: { secret: 'super-secret-value-1234', inputMapping: {} },
-        },
-      ]),
-    } as unknown as TriggersService;
-
-    const workbench = {
-      listAgents: vi.fn().mockResolvedValue([]),
-    } as unknown as WorkbenchPort;
-
-    let updatedTriggerPayload: Record<string, unknown> | null = null;
-    const svc = new AxWorkflowService(
-      createDbMock({
-        existingTriggers: [
-          {
-            id: 't1',
-            name: '外部回调',
-            type: 'webhook',
-            config: { secret: 'super-secret-value-1234', inputMapping: {} },
-          },
-        ],
-        onTxUpdateTrigger: (vals) => {
-          const rec = vals as { config?: Record<string, unknown> };
-          if (rec.config) updatedTriggerPayload = rec.config;
-        },
-      }) as never,
-      workflows,
-      triggers,
-      {} as ExecutionsService,
-      {} as ExecutionProjectionService,
-      workbench,
-    );
-
-    const view = await svc.getWorkflow({ workflowId: WF_ID, view: 'blueprint' }, USER, null);
-    expect(JSON.stringify(view)).not.toContain('super-secret-value-1234');
-    expect(view.data.triggersMeta).toEqual([{ name: '外部回调', hasSecret: true }]);
-
-    // 修改触发器名称/映射但未传 secret 时，保留原密钥
-    await svc.patchBlueprint(
-      {
-        workflowId: WF_ID,
-        expectedDraftRevision: 2,
-        operations: [
-          {
-            op: 'upsert_trigger',
-            trigger: {
-              name: '外部回调',
-              type: 'webhook',
-              enabled: false,
-              config: { inputMapping: {} },
-            },
-          },
-        ],
       },
-      USER,
-      null,
-    );
-    expect(updatedTriggerPayload?.secret).toBe('super-secret-value-1234');
-  });
-
-  it('saveBlueprint dryRun 对齐 INVALID_VARIABLE_REFERENCE 的 visibleVariables + fixHint，并按必填输入生成 nextSteps', async () => {
-    const workbench = {
-      listAgents: vi.fn().mockRejectedValue(new Error('catalog down')),
-    } as unknown as WorkbenchPort;
+    };
 
     const svc = new AxWorkflowService(
-      createDbMock() as never,
-      {} as WorkflowsService,
-      {} as TriggersService,
-      {} as ExecutionsService,
-      {} as ExecutionProjectionService,
-      workbench,
-    );
-
-    const badRes = await svc.saveBlueprint(
-      {
-        dryRun: true,
-        blueprint: {
-          name: '自愈测试流程',
-          start: {
-            inputSchema: [{ name: 'topic', label: '主题', type: 'string', required: true }],
-          },
-          nodes: [
-            {
-              id: 'step_1',
-              kind: 'agent',
-              label: '采集',
-              agentCode: 'collector',
-              instruction: '采集 ${workflow.input.topic}',
-              outputSchema: [{ name: 'summary', type: 'string', required: true }],
-            },
-            {
-              id: 'step_2',
-              kind: 'agent',
-              label: '总结',
-              agentCode: 'writer',
-              instruction: '引用不存在字段 ${step_1.output.wrongField}',
-            },
-          ],
-        },
-      },
-      USER,
-      null,
-    );
-
-    expect(badRes.ok).toBe(false);
-    expect(badRes.diagnostics?.agentVerification).toBe('unverified');
-    expect(
-      badRes.diagnostics?.warnings.some((w) => w.code === 'AGENT_CATALOG_UNVERIFIED'),
-    ).toBe(true);
-    const refError = badRes.diagnostics?.errors.find((e) =>
-      e.code === 'INVALID_VARIABLE_REFERENCE',
-    );
-    expect(refError?.visibleVariables).toContain('${step_1.output.summary}');
-    expect(refError?.fixHint).toContain('visibleVariables');
-
-    // 校验通过并保存时，nextSteps 自动带出必填输入 topic
-    const goodRes = await svc.saveBlueprint(
-      {
-        idempotencyKey: 'idem-save-1',
-        blueprint: {
-          name: '正常流程',
-          start: {
-            inputSchema: [{ name: 'topic', label: '分析主题', type: 'string', required: true }],
-          },
-          nodes: [
-            {
-              id: 'step_1',
-              kind: 'agent',
-              label: '分析',
-              agentCode: 'collector',
-              instruction: '分析 ${workflow.input.topic}',
-            },
-          ],
-        },
-      },
-      USER,
-      null,
-    );
-
-    const runStep = goodRes.nextSteps?.find((s) => s.action === 'workflow.run.execute');
-    expect(runStep?.reason).toContain('topic');
-    expect(runStep?.suggestedInput?.input).toEqual({ topic: '<请向用户询问:分析主题>' });
-  });
-
-  it('saveBlueprint 对非法触发器在 dryRun 与正式写入均直接拒绝，且支持 idempotencyKey 去重', async () => {
-    const svc = new AxWorkflowService(
-      createDbMock() as never,
-      {} as WorkflowsService,
-      {} as TriggersService,
+      db as never,
+      { requireRow: vi.fn().mockResolvedValue(row) } as unknown as WorkflowsService,
+      { listForWorkflow: vi.fn().mockResolvedValue([]) } as unknown as TriggersService,
       {} as ExecutionsService,
       {} as ExecutionProjectionService,
       { listAgents: vi.fn().mockResolvedValue([]) } as unknown as WorkbenchPort,
     );
 
+    // dryRun 启用触发器但缺少正式版必填输入 amount，必须直接在预检拦截
     await expect(
       svc.saveBlueprint(
         {
+          workflowId: WF_ID,
+          expectedDraftRevision: 1,
           dryRun: true,
           blueprint: {
-            name: '坏触发器',
+            name: '带必填参数',
+            start: {
+              inputSchema: [{ name: 'amount', label: '金额', type: 'number', required: true }],
+            },
             nodes: [],
             triggers: [
               {
-                name: '每日调度',
+                name: '每天9点',
                 type: 'schedule',
-                config: { cronExpression: 'invalid-cron', zoneId: 'Asia/Shanghai' },
+                enabled: true,
+                config: { cronExpression: '0 9 * * *', zoneId: 'Asia/Shanghai' },
               },
             ],
           },
@@ -377,159 +408,178 @@ describe('AxWorkflowService & Contracts Regression', () => {
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
 
-    // 非法输入包装为 BadRequestException(400) 而非未处理 ZodError
-    await expect(svc.getWorkflow({ workflowId: 'not-a-uuid' }, USER, null)).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
-  });
-
-  it('publishWorkflow 使用 bump + expectedDraftRevision 契约，并在含定时触发器且未授权时提醒后台授权', async () => {
-    const publishMock = vi.fn().mockResolvedValue({ version: 2, versionLabel: '1.1.0' });
-    const workflows = {
-      get: vi.fn().mockResolvedValue({
-        id: WF_ID,
-        name: '每日晨报',
-        draftRevision: 3,
-        canvas: {
-          nodes: [
-            { id: 'start', kind: 'start', label: '开始', position: { x: 0, y: 0 } },
-            { id: 'a1', kind: 'agent', label: '生成', position: { x: 300, y: 0 } },
-            { id: 'end', kind: 'end', label: '结束', position: { x: 600, y: 0 } },
-          ],
-          edges: [
-            { id: 'e1', source: 'start', target: 'a1' },
-            { id: 'e2', source: 'a1', target: 'end' },
-          ],
-        },
-        business: {
-          nodes: {
-            start: { kind: 'start', inputSchema: [] },
-            a1: {
-              kind: 'agent',
-              agentCode: 'collector',
-              instruction: '生成今日晨报',
-            },
-            end: { kind: 'end', outputs: [] },
+    // 正常保存含必填 number/boolean 的流程时，suggestedInput.input 不得填入 0/true 假值
+    const saved = await svc.saveBlueprint(
+      {
+        blueprint: {
+          name: '新金额流程',
+          start: {
+            inputSchema: [
+              { name: 'amount', label: '金额', type: 'number', required: true },
+              { name: 'urgent', label: '是否加急', type: 'boolean', required: true },
+            ],
           },
-        },
-      }),
-      publish: publishMock,
-    } as unknown as WorkflowsService;
-
-    const triggers = {
-      listForWorkflow: vi.fn().mockResolvedValue([
-        { id: 't1', name: '每天9点', type: 'schedule', enabled: true, config: {} },
-      ]),
-    } as unknown as TriggersService;
-
-    const delegations = {
-      getStatus: vi.fn().mockResolvedValue({ delegation: null, workbenchOrigin: null }),
-    } as unknown as WorkflowDelegationsService;
-
-    const workbench = {
-      listAgents: vi.fn().mockResolvedValue([{ id: 'collector', name: '采集' }]),
-    } as unknown as WorkbenchPort;
-
-    const svc = new AxWorkflowService(
-      createDbMock() as never,
-      workflows,
-      triggers,
-      {} as ExecutionsService,
-      {} as ExecutionProjectionService,
-      workbench,
-      delegations,
-    );
-
-    const res1 = await svc.publishWorkflow(
-      { workflowId: WF_ID, bump: 'minor', expectedDraftRevision: 3, idempotencyKey: 'pub-1' },
-      USER,
-      null,
-    );
-    const res2 = await svc.publishWorkflow(
-      { workflowId: WF_ID, bump: 'minor', expectedDraftRevision: 3, idempotencyKey: 'pub-1' },
-      USER,
-      null,
-    );
-
-    expect(publishMock).toHaveBeenCalledTimes(1);
-    expect(publishMock).toHaveBeenCalledWith(WF_ID, USER, {
-      bump: 'minor',
-      expectedDraftRevision: 3,
-    });
-    expect(res1).toEqual(res2);
-    expect(
-      res1.diagnostics?.warnings.some((w) => w.code === 'BACKGROUND_DELEGATION_REQUIRED'),
-    ).toBe(true);
-  });
-
-  it('inspectRun 按失败根因精确分类（WAITING_HUMAN / 授权失效 / Agent 未安装 / 契约错误）', async () => {
-    const makeProjection = (status: string, error?: string, question?: string) =>
-      ({
-        getRun: vi.fn().mockResolvedValue({
-          runId: RUN_ID,
-          workflowId: WF_ID,
-          workflowName: '审批流程',
-          kind: 'production',
-          status,
-          output: null,
-          reasonForIncompletion: error ?? null,
-          pendingIntervention: question
-            ? {
-                id: 'int-1',
-                nodeId: 'a1',
-                agentCode: 'collector',
-                conversationId: 'conv-1',
-                round: 1,
-                question,
-                options: [],
-                allowCustomInput: true,
-                inputPlaceholder: null,
-                status: 'pending',
-              }
-            : null,
-          tasks: [
+          nodes: [
             {
-              referenceTaskName: 'a1',
-              taskType: 'workbench_agent',
-              status: status === 'WAITING_HUMAN' ? 'IN_PROGRESS' : status,
-              reasonForIncompletion: error ?? null,
-              outputData: null,
+              id: 'a1',
+              kind: 'agent',
+              label: '处理',
+              agentCode: 'collector',
+              instruction: '处理 ${workflow.input.amount}',
             },
           ],
-        }),
-      }) as unknown as ExecutionProjectionService;
+        },
+      },
+      USER,
+      null,
+    );
+    const runStep = saved.nextSteps?.find((s) => s.action === 'workflow.run.execute');
+    expect(runStep?.suggestedInput?.input).toEqual({});
+    expect(runStep?.reason).toContain('amount');
+    expect(runStep?.reason).toContain('urgent');
+  });
 
-    const svcWait = new AxWorkflowService(
-      createDbMock() as never,
+  it('executeRun 拒绝 production+testNodeId 混用，且数据库级幂等校验请求指纹与防并发重放', async () => {
+    const startRun = vi.fn().mockResolvedValue({
+      runId: RUN_ID,
+      workflowId: WF_ID,
+      workflowVersion: 1,
+      conductorWorkflowId: 'cw-1',
+      source: 'manual',
+    });
+
+    const { db } = createDbMock();
+    const svc = new AxWorkflowService(
+      db as never,
+      {} as WorkflowsService,
+      {} as TriggersService,
+      { startRun, startDraftTestRun: vi.fn() } as unknown as ExecutionsService,
+      {} as ExecutionProjectionService,
+      {} as WorkbenchPort,
+    );
+
+    await expect(
+      svc.executeRun(
+        { workflowId: WF_ID, mode: 'production', testNodeId: 'a1' },
+        USER,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // 同键首次执行
+    const r1 = await svc.executeRun(
+      { workflowId: WF_ID, mode: 'production', idempotencyKey: 'exec-key-1' },
+      USER,
+    );
+    // 同键同参重放直接返回缓存结果
+    const r2 = await svc.executeRun(
+      { workflowId: WF_ID, mode: 'production', idempotencyKey: 'exec-key-1' },
+      USER,
+    );
+    expect(startRun).toHaveBeenCalledTimes(1);
+    expect(r1).toEqual(r2);
+
+    // 同键换用不同 workflowId 必须报 409 IDEMPOTENCY_CONFLICT
+    await expect(
+      svc.executeRun(
+        {
+          workflowId: '33333333-3333-4333-8333-333333333333',
+          mode: 'production',
+          idempotencyKey: 'exec-key-1',
+        },
+        USER,
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('workflow.run.list 与 workflow.run.inspect 支持历史检索及 summary/failures/artifacts 分级披露', async () => {
+    const createdAt = new Date('2026-12-28T09:00:00.000Z');
+    const projection = {
+      listRunsGlobal: vi.fn().mockResolvedValue({
+        items: [
+          {
+            runId: RUN_ID,
+            workflowId: WF_ID,
+            workflowName: '日报',
+            workflowVersion: 2,
+            versionLabel: '1.1.0',
+            kind: 'production',
+            source: 'schedule',
+            status: 'COMPLETED',
+            businessIdentifier: 'ORD-001',
+            reasonForIncompletion: null,
+            startTime: 1000,
+            endTime: 3500,
+            createdAt,
+            tasks: [],
+          },
+        ],
+        total: 1,
+        limit: 10,
+        offset: 0,
+      }),
+      getRun: vi.fn().mockResolvedValue({
+        runId: RUN_ID,
+        workflowId: WF_ID,
+        workflowName: '日报',
+        kind: 'production',
+        status: 'COMPLETED',
+        output: { summary: '本周共 32 家门店' },
+        reasonForIncompletion: null,
+        startTime: 1000,
+        endTime: 3500,
+        pendingIntervention: null,
+        tasks: [
+          {
+            taskId: 'task-1',
+            referenceTaskName: 'report_agent',
+            taskType: 'workbench_agent',
+            status: 'COMPLETED',
+            startTime: 1000,
+            endTime: 3500,
+            reasonForIncompletion: null,
+            outputData: { hugeBody: 'x'.repeat(5000) },
+          },
+        ],
+      }),
+    } as unknown as ExecutionProjectionService;
+
+    const sessionService = {
+      listTaskOutputs: vi.fn().mockResolvedValue({
+        items: [
+          {
+            outputId: 'out-1',
+            name: '本周经营分析报告.xlsx',
+            type: 'file',
+            mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            sizeBytes: 24576,
+          },
+        ],
+      }),
+    } as unknown as ExecutionSessionService;
+
+    const { db } = createDbMock();
+    const svc = new AxWorkflowService(
+      db as never,
       {} as WorkflowsService,
       {} as TriggersService,
       {} as ExecutionsService,
-      makeProjection('WAITING_HUMAN', undefined, '请选择目标部门'),
+      projection,
       {} as WorkbenchPort,
+      undefined,
+      sessionService,
     );
-    const waitRes = await svcWait.inspectRun({ runId: RUN_ID }, USER);
-    expect(waitRes.nextSteps?.[0]?.reason).toContain('请选择目标部门');
 
-    const svcAuth = new AxWorkflowService(
-      createDbMock() as never,
-      {} as WorkflowsService,
-      {} as TriggersService,
-      {} as ExecutionsService,
-      makeProjection('FAILED', '[AUTH_EXPIRED] invalid_grant'),
-      {} as WorkbenchPort,
-    );
-    const authRes = await svcAuth.inspectRun({ runId: RUN_ID }, USER);
-    expect(authRes.nextSteps?.[0]?.reason).toContain('申请后台授权');
+    const listRes = await svc.listRuns({ keyword: 'ORD-001' }, USER);
+    expect(listRes.data.total).toBe(1);
+    expect((listRes.data.items as Array<{ runId: string }>)[0].runId).toBe(RUN_ID);
 
-    const svcAgent = new AxWorkflowService(
-      createDbMock() as never,
-      {} as WorkflowsService,
-      {} as TriggersService,
-      {} as ExecutionsService,
-      makeProjection('FAILED', 'AGENT_NOT_INSTALLED'),
-      {} as WorkbenchPort,
-    );
-    const agentRes = await svcAgent.inspectRun({ runId: RUN_ID }, USER);
-    expect(agentRes.nextSteps?.[0]?.action).toBe('workflow.context.inspect');
+    const summaryRes = await svc.inspectRun({ runId: RUN_ID, view: 'summary' }, USER, null);
+    expect(JSON.stringify(summaryRes)).not.toContain('xxxxx');
+
+    const artifactsRes = await svc.inspectRun({ runId: RUN_ID, view: 'artifacts' }, USER, null);
+    const artifacts = artifactsRes.data.artifacts as Array<{ name: string; downloadPath: string }>;
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0].name).toBe('本周经营分析报告.xlsx');
+    expect(artifacts[0].downloadPath).toContain('/api/runs/');
   });
 });

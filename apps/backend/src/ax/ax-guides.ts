@@ -480,9 +480,10 @@ export function getAxGuide(topicInput?: string): AxGuideContent {
         title: 'Workbench Workflow AX 快速搭建指南',
         content: [
           '【黄金 3 步路径】',
-          '1) 调用 workflow.context.inspect 获取当前用户已有工作流与可用 Agent 目录（禁止编造 agentCode）。',
-          '2) 需要循环/条件/并行等复杂结构时，按需调用 workflow.guide.get(topic="nodes.loop" 等) 或参考 templates。',
-          '3) 一次性提交声明式 WorkflowBlueprint 给 workflow.blueprint.save（无需写 x/y 坐标、无需写 edge.id，线性流程甚至可省略 start/end/edges）；局部修改优先用 workflow.blueprint.patch。',
+          '1) 调用 workflow.context.inspect 获取当前用户已有工作流与可用 Agent 目录（支持 keyword / agentKeyword 过滤，禁止编造 agentCode）。',
+          '2) 需要循环/条件/并行等复杂结构时，按需调用 workflow.guide.get(topic="nodes.loop" / "patch" / "templates")。',
+          '3) 提交声明式 Blueprint 给 workflow.blueprint.save 或用 workflow.blueprint.patch 增量修改（自动保留原画布坐标）。',
+          '4) 运营排查：用 workflow.run.list 查找历史运行，用 workflow.run.inspect(view="summary|failures|artifacts") 定位异常或交付产物，用 workflow.get(view="readiness|diff|test_scope") 检查上线就绪与差异。',
           '【安全边界】默认建好草稿并确认 diagnostics.canPublish=true 后汇报给用户（附 editorUrl），仅在用户明确要求“发布”时才调用 workflow.publish。',
         ].join('\n'),
         blueprintExample: AX_TEMPLATES['linear-report'],

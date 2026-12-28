@@ -572,3 +572,32 @@ export const inboxActionExecutions = pgTable(
     index('inbox_action_executions_run_idx').on(table.runId),
   ],
 );
+
+/**
+ * AX 写操作数据库级并发安全幂等记录：
+ * 绑定 (ownerUserId, action, idempotencyKey) 与请求指纹 requestHash，
+ * 防止并发、进程重启或多实例场景下的重复创建/发布/执行与跨资源键误用。
+ */
+export const axIdempotencyRecords = pgTable(
+  'ax_idempotency_records',
+  {
+    ownerUserId: varchar('owner_user_id', { length: 120 }).notNull(),
+    action: varchar('action', { length: 64 }).notNull(),
+    idempotencyKey: varchar('idempotency_key', { length: 128 }).notNull(),
+    requestHash: varchar('request_hash', { length: 64 }).notNull(),
+    status: varchar('status', { length: 20 })
+      .$type<'processing' | 'completed'>()
+      .notNull(),
+    responseJson: jsonb('response_json').$type<Record<string, unknown> | null>(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      name: 'ax_idempotency_records_pk',
+      columns: [table.ownerUserId, table.action, table.idempotencyKey],
+    }),
+    index('ax_idempotency_records_expires_idx').on(table.expiresAt),
+  ],
+);

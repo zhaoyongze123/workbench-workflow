@@ -434,11 +434,12 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
         },
         {
           scope: 'workflow.ax.read',
-          description: 'AX: 读取工作流上下文、编排规范、分级蓝图及运行诊断结果',
+          description: 'AX: 读取工作流上下文、编排规范、分级蓝图、运行历史及诊断结果',
           endpoints: [
             'POST /api/open/ax/workflows/context',
             'POST /api/open/ax/workflows/guide',
             'POST /api/open/ax/workflows/get',
+            'POST /api/open/ax/workflows/runs/list',
             'POST /api/open/ax/workflows/runs/inspect',
           ],
         },
