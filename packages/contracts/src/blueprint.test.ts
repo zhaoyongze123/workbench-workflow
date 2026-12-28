@@ -199,4 +199,72 @@ describe('WorkflowBlueprint & auto-layout', () => {
       ]),
     );
   });
+
+  it('set_start 仅修改 label 时保留原 inputSchema，且 preserveLayout 100% 保留既有节点坐标', () => {
+    const base = blueprintToCanvasAndBusiness({
+      name: '布局保真测试',
+      start: {
+        inputSchema: [{ name: 'orderId', label: '订单号', type: 'string', required: true }],
+      },
+      nodes: [
+        {
+          id: 'step_a',
+          kind: 'agent',
+          label: '步骤 A',
+          agentCode: 'a',
+          instruction: '处理 ${workflow.input.orderId}',
+        },
+      ],
+    });
+
+    // 模拟用户手工拖拽后的自定义坐标
+    const customCanvas = {
+      ...base.canvas,
+      nodes: base.canvas.nodes.map((n, idx) => ({
+        ...n,
+        position: { x: 100 + idx * 420, y: 260 + idx * 15 },
+      })),
+    };
+
+    const bp = canvasAndBusinessToBlueprint({
+      name: base.name,
+      canvas: customCanvas,
+      business: base.business,
+    });
+    const patched = applyBlueprintPatch(bp, [
+      { op: 'set_start', start: { label: '订单启动' } },
+      {
+        op: 'add_node',
+        afterNodeId: 'step_a',
+        node: {
+          id: 'step_b',
+          kind: 'agent',
+          label: '步骤 B',
+          agentCode: 'b',
+          instruction: '复核 ${workflow.input.orderId}',
+        },
+      },
+    ]);
+
+    expect(patched.start?.inputSchema).toHaveLength(1);
+    expect(patched.start?.inputSchema?.[0]?.name).toBe('orderId');
+
+    const preserved = blueprintToCanvasAndBusiness(patched, {
+      existingCanvas: customCanvas,
+      preserveLayout: true,
+    });
+
+    for (const oldNode of customCanvas.nodes) {
+      const nextNode = preserved.canvas.nodes.find((n) => n.id === oldNode.id);
+      expect(nextNode?.position).toEqual(oldNode.position);
+    }
+
+    const newNode = preserved.canvas.nodes.find((n) => n.id === 'step_b');
+    expect(newNode).toBeDefined();
+    for (const oldNode of customCanvas.nodes) {
+      const dx = Math.abs((newNode?.position.x ?? 0) - oldNode.position.x);
+      const dy = Math.abs((newNode?.position.y ?? 0) - oldNode.position.y);
+      expect(dx >= 240 || dy >= 82).toBe(true);
+    }
+  });
 });

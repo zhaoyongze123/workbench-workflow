@@ -24,10 +24,11 @@
   - 对齐前端 `dagre-layout.ts` 尺寸常量（`240x82`、Loop 容器自动包裹），先排子画布再排主干，用户打开编辑器即呈现整洁拓扑。
 - **增量语义补丁**（`applyBlueprintPatch`）：
   - 支持 `add_node`（含 `afterNodeId` / `beforeNodeId` 自动插队连线）、`update_node`、`remove_node`（含 `reconnectBridge` 自动缝合上下游）、`connect` / `disconnect`、`upsert_trigger` / `remove_trigger`，避免改一处重传整图。
+  - **原画布布局保真**：`workflow.blueprint.patch` 默认保留已有节点的 `{ x, y }` 坐标（仅对新增节点就近定位），仅在显式传 `relayout: true` 时全图重排；`set_start` / `set_end` 仅更新显式传入字段。
 
 ### 2. 渐进式披露（Progressive Disclosure：L0 → L1 → L2）
 - **L0 常驻极简面**：仅通过 `@ExposeApi` 对外暴露 **8 个高内聚意图型 Action**（3 个业务 Scope：`workflow.ax.read` / `workflow.ax.write` / `workflow.ax.execute`）及精简 `SKILL.md`。
-- **L1 按需拉取规范与模板（`workflow.guide.get(topic)`）**：只有需要 `nodes.loop`、`nodes.condition`、`nodes.parallel`、`nodes.supervisor`、`triggers` 或内置 4 套业务模板（`template:<id>`）时才按需加载，不常驻占用上下文。
+- **L1 按需拉取规范与模板（`workflow.guide.get(topic)`）**：只有需要 `nodes.loop`、`nodes.condition`、`nodes.parallel`、`nodes.supervisor`、`patch`、`triggers` 或内置 4 套业务模板（`template:<id>`）时才按需加载，不常驻占用上下文。
 - **L2 实例分级投影（`workflow.get(workflowId, view)`）**：
   - `view='summary'`：仅节点列表与版本摘要；
   - `view='blueprint'`：无坐标声明式蓝图（剔除 `publishedDefinition` 与 `x/y`）；
@@ -82,9 +83,10 @@
 
 ## 三、发布与安全边界
 
-1. **严格按 `user_delegated` 身份执行**：所有创建、修改、发布、运行均受 `workflows.ownerUserId === actor.userId()` 隔离约束，不会越权访问他人工作流。
-2. **默认只建草稿、不擅自发布**：Agent 建好草稿并确认 `diagnostics.canPublish === true` 后汇报 `editorUrl`；仅在用户明确要求发布时才调用 `workflow.publish`。
-3. **触发器默认停用 + 委托提醒**：新建定时/Webhook 触发器默认 `enabled: false`；若工作流包含自动触发器且尚未完成 CAP-04 后台离线委托，`workflow.publish` 会在 `warnings` 与 `nextSteps` 中显式提示用户点击「申请后台授权」。
+1. **严格按 `user_delegated` 身份执行**：Controller 透传用户在线委托上下文 `tryReadUserContext`，所有创建、修改、发布、运行均受 `workflows.ownerUserId === actor.userId()` 隔离约束；`agentVerification` 明确区分 `verified` / `unverified` / `has_missing`。
+2. **默认只建草稿、不擅自发布**：Agent 建好草稿并确认 `diagnostics.canPublish === true` 后汇报 `editorUrl`；仅在用户明确要求发布时才调用 `workflow.publish`（传入 `bump` 与 `expectedDraftRevision` 锁定版本）。
+3. **敏感配置脱敏 + 事务一致性 + 请求级幂等**：`workflow.get` 复用 `sanitizeTriggerConfigForTransfer` 脱敏触发器密钥并返回 `hasSecret`，更新时服务端自动保留原密钥；草稿与触发器在同一数据库事务中原子更新；写操作支持 `idempotencyKey` 防重。
+4. **触发器默认停用 + 委托提醒**：新建定时/Webhook 触发器默认 `enabled: false`；若工作流包含自动触发器且尚未完成 CAP-04 后台离线委托，`workflow.publish` 会在 `warnings` 与 `nextSteps` 中显式提示用户点击「申请后台授权」。
 
 ---
 

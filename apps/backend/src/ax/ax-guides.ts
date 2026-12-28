@@ -210,7 +210,16 @@ const AX_TEMPLATES: Record<string, WorkflowBlueprint> = {
           {
             id: 'normal_branch',
             label: '常规处理',
-            rule: { combinator: 'all', conditions: [] },
+            rule: {
+              combinator: 'all',
+              conditions: [
+                {
+                  left: { kind: 'nodeOutput', nodeId: 'classify', path: ['level'] },
+                  operator: 'neq',
+                  right: { kind: 'literal', value: 'urgent' },
+                },
+              ],
+            },
             outputMappings: [
               { name: 'result', value: '${normal_agent.output.reply}' },
             ],
@@ -331,6 +340,7 @@ const AVAILABLE_TOPICS = [
   'nodes.condition',
   'nodes.parallel',
   'nodes.supervisor',
+  'patch',
   'triggers',
   'templates',
   ...AX_TEMPLATE_INDEX.map((t) => `template:${t.id}`),
@@ -388,7 +398,7 @@ export function getAxGuide(topicInput?: string): AxGuideContent {
         title: 'Condition 条件分支节点声明规范',
         content: [
           '1. 每个 branch 定义 id、label 与 rule，edges 中必须用 { from: "条件节点id", to: "分支首节点id", handle: "branch_id" } 显式连出。',
-          '2. defaultBranchId 指向兜底分支 id（其 rule.conditions 可为空数组）。',
+          '2. defaultBranchId 指向兜底分支 id；注意底层契约要求每个分支的 rule.conditions 至少包含 1 个条件（不要写空数组），兜底分支可写对立条件或 isNotEmpty 兜底。',
           '3. 若分支合流后下游需要统一读取结果，可在各 branch 配置 outputMappings 归一化映射到条件节点输出，下游用 ${条件节点id.output.字段名} 引用。',
         ].join('\n'),
         blueprintExample: AX_TEMPLATES['condition-triage'],
@@ -418,14 +428,35 @@ export function getAxGuide(topicInput?: string): AxGuideContent {
         availableTopics: AVAILABLE_TOPICS,
       };
 
+    case 'patch':
+      return {
+        topic,
+        title: 'Blueprint 局部增量修改（workflow.blueprint.patch）规范',
+        content: [
+          '1. 修改已有工作流时，优先使用 workflow.blueprint.patch 并传入 expectedDraftRevision，服务端默认保留原画布坐标（仅对新增节点就近排版，传 relayout: true 才全图重排）。',
+          '2. 支持的操作（operations 数组）：',
+          '   - { "op": "rename", "name": "新名称" }',
+          '   - { "op": "set_start", "start": { "label": "新标题" } }  // 仅更新显式传入字段，不会清空原 inputSchema',
+          '   - { "op": "set_end", "end": { "outputs": [...] } }',
+          '   - { "op": "add_node", "node": { ... }, "afterNodeId": "上游id" }  // 也支持 beforeNodeId / connectFrom / connectTo',
+          '   - { "op": "update_node", "nodeId": "目标id", "patch": { "instruction": "..." } }',
+          '   - { "op": "remove_node", "nodeId": "目标id", "reconnectBridge": true }',
+          '   - { "op": "connect", "from": "a", "to": "b", "handle": "分支id可选" }',
+          '   - { "op": "disconnect", "from": "a", "to": "b" }',
+          '   - { "op": "upsert_trigger", "trigger": { "name": "...", "type": "schedule", "enabled": false, "config": { ... } } }',
+          '   - { "op": "remove_trigger", "name": "触发器名称" }',
+        ].join('\n'),
+        availableTopics: AVAILABLE_TOPICS,
+      };
+
     case 'triggers':
       return {
         topic,
         title: '触发器与后台授权规范',
         content: [
           '1. 可在 blueprint.triggers 中声明 manual / schedule / webhook 触发器；新建触发器默认 enabled: false 保证安全。',
-          '2. schedule 示例 config：{ "cronExpression": "0 9 * * 1-5", "timezone": "Asia/Shanghai", "inputMapping": {} }。',
-          '3. webhook 示例 config：{ "secret": "可选密钥", "inputMapping": {} }。',
+          '2. schedule 示例 config：{ "cronExpression": "0 9 * * 1-5", "zoneId": "Asia/Shanghai", "inputMapping": {}, "staticInput": {} }（注意时区字段为 zoneId）。',
+          '3. webhook 示例 config：{ "secret": "whsec_example_123456", "inputMapping": {} }（若填写 secret 长度至少 8 位；查询蓝图时会脱敏返回 hasSecret，更新时未传新密钥自动保留原密钥）。',
           '4. 提醒：定时或 Webhook 无人值守运行需要工作流所有者在界面点击一次「申请后台授权」完成 CAP-04 离线委托。',
         ].join('\n'),
         availableTopics: AVAILABLE_TOPICS,

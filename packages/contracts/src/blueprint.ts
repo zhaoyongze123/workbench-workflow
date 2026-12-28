@@ -59,6 +59,15 @@ export const blueprintStartSchema = z
   .strict();
 export type BlueprintStart = z.infer<typeof blueprintStartSchema>;
 
+export const blueprintStartPatchSchema = z
+  .object({
+    id: entityIdSchema.optional(),
+    label: z.string().min(1).max(120).optional(),
+    inputSchema: z.array(schemaFieldSchema).optional(),
+    businessIdentifierField: z.string().regex(FIELD_NAME_PATTERN).optional(),
+  })
+  .strict();
+
 export const blueprintEndSchema = z
   .object({
     id: entityIdSchema.optional(),
@@ -67,6 +76,14 @@ export const blueprintEndSchema = z
   })
   .strict();
 export type BlueprintEnd = z.infer<typeof blueprintEndSchema>;
+
+export const blueprintEndPatchSchema = z
+  .object({
+    id: entityIdSchema.optional(),
+    label: z.string().min(1).max(120).optional(),
+    outputs: z.array(endOutputMappingSchema).optional(),
+  })
+  .strict();
 
 const blueprintBaseNodeFields = {
   id: entityIdSchema,
@@ -203,8 +220,8 @@ export type WorkflowBlueprint = z.infer<typeof workflowBlueprintSchema>;
 
 export const blueprintPatchOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('rename'), name: z.string().trim().min(1).max(200) }).strict(),
-  z.object({ op: z.literal('set_start'), start: blueprintStartSchema }).strict(),
-  z.object({ op: z.literal('set_end'), end: blueprintEndSchema }).strict(),
+  z.object({ op: z.literal('set_start'), start: blueprintStartPatchSchema }).strict(),
+  z.object({ op: z.literal('set_end'), end: blueprintEndPatchSchema }).strict(),
   z
     .object({
       op: z.literal('add_node'),
@@ -557,9 +574,113 @@ function toBusinessNodeConfig(node: BlueprintNode): BusinessNodeConfig {
 }
 
 /**
- * 将声明式 `WorkflowBlueprint` 转换为标准 `{ name, canvas, business, triggers }` 并自动排版。
+ * 保留已有画布节点坐标，仅对新增节点基于上下游或父容器就近分配不重叠位置。
  */
-export function blueprintToCanvasAndBusiness(input: WorkflowBlueprint): {
+function preserveAndPlaceNodes(
+  rawCanvas: EditorCanvasDocument,
+  existingCanvas: EditorCanvasDocument,
+): EditorCanvasDocument {
+  const existingPosById = new Map(
+    existingCanvas.nodes.map((n) => [n.id, n.position]),
+  );
+  const existingEdgeIdMap = new Map(
+    existingCanvas.edges.map((e) => [
+      `${e.source}->${e.target}:${e.sourceHandle ?? ''}`,
+      e.id,
+    ]),
+  );
+
+  const usedEdgeIds = new Set<string>();
+  const edges: CanvasEdge[] = rawCanvas.edges.map((e) => {
+    const key = `${e.source}->${e.target}:${e.sourceHandle ?? ''}`;
+    const prevId = existingEdgeIdMap.get(key);
+    if (prevId && !usedEdgeIds.has(prevId)) {
+      usedEdgeIds.add(prevId);
+      return { ...e, id: prevId };
+    }
+    let candidate = e.id;
+    let idx = 2;
+    while (usedEdgeIds.has(candidate)) {
+      candidate = `${e.id}_${idx}`;
+      idx += 1;
+    }
+    usedEdgeIds.add(candidate);
+    return { ...e, id: candidate };
+  });
+
+  const placedPositions = new Map<string, { x: number; y: number }>();
+  for (const node of rawCanvas.nodes) {
+    const prev = existingPosById.get(node.id);
+    if (prev) {
+      placedPositions.set(node.id, { x: prev.x, y: prev.y });
+    }
+  }
+
+  const collides = (pos: { x: number; y: number }, ignoreId: string): boolean => {
+    for (const [id, other] of placedPositions.entries()) {
+      if (id === ignoreId) continue;
+      if (
+        Math.abs(pos.x - other.x) < NODE_WIDTH + 20 &&
+        Math.abs(pos.y - other.y) < NODE_HEIGHT + 20
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (const node of rawCanvas.nodes) {
+    if (placedPositions.has(node.id)) continue;
+
+    let candidate = { x: MARGIN_X, y: MARGIN_Y };
+    const incoming = edges.find(
+      (e) => e.target === node.id && placedPositions.has(e.source),
+    );
+    const outgoing = edges.find(
+      (e) => e.source === node.id && placedPositions.has(e.target),
+    );
+
+    if (incoming) {
+      const srcPos = placedPositions.get(incoming.source)!;
+      candidate = { x: srcPos.x + NODE_WIDTH + RANK_SEP, y: srcPos.y };
+    } else if (outgoing) {
+      const tgtPos = placedPositions.get(outgoing.target)!;
+      candidate = { x: Math.max(MARGIN_X, tgtPos.x - NODE_WIDTH - RANK_SEP), y: tgtPos.y };
+    } else if (node.parentId && placedPositions.has(node.parentId)) {
+      const pPos = placedPositions.get(node.parentId)!;
+      candidate = { x: pPos.x + LOOP_PADDING_X, y: pPos.y + LOOP_HEADER_HEIGHT + 16 };
+    } else if (placedPositions.size > 0) {
+      const maxX = Math.max(...Array.from(placedPositions.values()).map((p) => p.x));
+      candidate = { x: maxX + NODE_WIDTH + RANK_SEP, y: MARGIN_Y };
+    }
+
+    let attempts = 0;
+    while (collides(candidate, node.id) && attempts < 20) {
+      candidate = { x: candidate.x, y: candidate.y + NODE_HEIGHT + NODE_SEP };
+      attempts += 1;
+    }
+    placedPositions.set(node.id, candidate);
+  }
+
+  return editorCanvasDocumentSchema.parse({
+    nodes: rawCanvas.nodes.map((n) => ({
+      ...n,
+      position: placedPositions.get(n.id) ?? n.position,
+    })),
+    edges,
+  });
+}
+
+/**
+ * 将声明式 `WorkflowBlueprint` 转换为标准 `{ name, canvas, business, triggers }` 并自动排版（或保留原布局）。
+ */
+export function blueprintToCanvasAndBusiness(
+  input: WorkflowBlueprint,
+  options?: {
+    existingCanvas?: EditorCanvasDocument;
+    preserveLayout?: boolean;
+  },
+): {
   name: string;
   canvas: EditorCanvasDocument;
   business: WorkbenchBusinessConfig;
@@ -695,7 +816,10 @@ export function blueprintToCanvasAndBusiness(input: WorkflowBlueprint): {
     nodes: canvasNodes,
     edges: canvasEdges,
   });
-  const layoutedCanvas = layoutWorkflowCanvas(rawCanvas);
+  const layoutedCanvas =
+    options?.preserveLayout && options?.existingCanvas
+      ? preserveAndPlaceNodes(rawCanvas, options.existingCanvas)
+      : layoutWorkflowCanvas(rawCanvas);
   const business = businessConfigSchema.parse({ nodes: businessNodes });
 
   return {
@@ -783,14 +907,19 @@ export function applyBlueprintPatch(
       case 'set_start':
         bp.start = {
           ...(bp.start ?? {}),
-          ...op.start,
+          ...(op.start.label !== undefined ? { label: op.start.label } : {}),
+          inputSchema: op.start.inputSchema ?? bp.start?.inputSchema ?? [],
+          ...(op.start.businessIdentifierField !== undefined
+            ? { businessIdentifierField: op.start.businessIdentifierField }
+            : {}),
           id: op.start.id ?? bp.start?.id ?? 'start',
         };
         break;
       case 'set_end':
         bp.end = {
           ...(bp.end ?? {}),
-          ...op.end,
+          ...(op.end.label !== undefined ? { label: op.end.label } : {}),
+          outputs: op.end.outputs ?? bp.end?.outputs ?? [],
           id: op.end.id ?? bp.end?.id ?? 'end',
         };
         break;

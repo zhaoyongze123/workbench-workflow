@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Headers,
   HttpCode,
   HttpStatus,
   Post,
@@ -19,6 +20,7 @@ import {
   WorkbenchOpenApiGuard,
   type WorkbenchOpenApiRequest,
 } from '../integrations/workbench/workbench-openapi.guard.js';
+import { WorkbenchSdkBridge } from '../integrations/workbench/workbench-sdk.bridge.js';
 import { AxWorkflowService } from './ax-workflow.service.js';
 
 class AxContextInspectDto {
@@ -72,6 +74,9 @@ class AxBlueprintPatchDto {
   @ApiPropertyOptional({ description: '为 true 时仅预检补丁，不落库' })
   dryRun?: boolean;
 
+  @ApiPropertyOptional({ description: '为 true 时重新全图排版；默认 false 保留原画布坐标' })
+  relayout?: boolean;
+
   @ApiProperty({
     description: '增量语义操作数组（add_node / update_node / remove_node / connect / disconnect / rename / set_start / set_end / upsert_trigger / remove_trigger）',
     type: [Object],
@@ -84,7 +89,16 @@ class AxWorkflowPublishDto {
   workflowId!: string;
 
   @ApiPropertyOptional({ enum: ['major', 'minor', 'patch'], description: '语义版本升级级别，默认 patch' })
+  bump?: 'major' | 'minor' | 'patch';
+
+  @ApiPropertyOptional({ enum: ['major', 'minor', 'patch'], description: 'bump 的兼容别名' })
   versionType?: 'major' | 'minor' | 'patch';
+
+  @ApiPropertyOptional({ description: '锁定发布时的预期草稿修订号' })
+  expectedDraftRevision?: number;
+
+  @ApiPropertyOptional({ description: '发布说明' })
+  releaseNotes?: string;
 }
 
 class AxRunExecuteDto {
@@ -93,6 +107,9 @@ class AxRunExecuteDto {
 
   @ApiPropertyOptional({ enum: ['test', 'production'], description: '运行模式：test（草稿试跑）或 production（正式运行）' })
   mode?: 'test' | 'production';
+
+  @ApiPropertyOptional({ description: 'mode=production 时锁定目标正式版本号' })
+  expectedVersion?: number;
 
   @ApiPropertyOptional({ description: '工作流启动输入参数对象', type: Object })
   input?: Record<string, unknown>;
@@ -141,7 +158,10 @@ const AX_EXECUTE_SCOPE_META = {
 @UseGuards(WorkbenchOpenApiGuard)
 @Controller('open/ax/workflows')
 export class AxWorkflowController {
-  constructor(private readonly ax: AxWorkflowService) {}
+  constructor(
+    private readonly ax: AxWorkflowService,
+    private readonly sdkBridge: WorkbenchSdkBridge,
+  ) {}
 
   @Post('context')
   @HttpCode(HttpStatus.OK)
@@ -155,11 +175,12 @@ export class AxWorkflowController {
     },
   })
   @ApiOperation({ summary: 'AX: 获取工作流上下文、可用 Agent 与内置模板' })
-  inspectContext(
+  async inspectContext(
     @Body() body: AxContextInspectDto,
     @Req() req: WorkbenchOpenApiRequest,
   ) {
-    return this.ax.inspectContext(body, resolveUserFromOpenApiReq(req), null);
+    const userContext = await this.sdkBridge.tryReadUserContext(req.headers);
+    return this.ax.inspectContext(body, resolveUserFromOpenApiReq(req), userContext);
   }
 
   @Post('guide')
@@ -190,11 +211,12 @@ export class AxWorkflowController {
     },
   })
   @ApiOperation({ summary: 'AX: 分级查看工作流结构与诊断' })
-  getWorkflow(
+  async getWorkflow(
     @Body() body: AxWorkflowGetDto,
     @Req() req: WorkbenchOpenApiRequest,
   ) {
-    return this.ax.getWorkflow(body, resolveUserFromOpenApiReq(req), null);
+    const userContext = await this.sdkBridge.tryReadUserContext(req.headers);
+    return this.ax.getWorkflow(body, resolveUserFromOpenApiReq(req), userContext);
   }
 
   @Post('blueprint/save')
@@ -209,11 +231,18 @@ export class AxWorkflowController {
     },
   })
   @ApiOperation({ summary: 'AX: 创建或更新工作流声明式蓝图（自动排版与校验）' })
-  saveBlueprint(
+  async saveBlueprint(
     @Body() body: AxBlueprintSaveDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Req() req: WorkbenchOpenApiRequest,
   ) {
-    return this.ax.saveBlueprint(body, resolveUserFromOpenApiReq(req), null);
+    const userContext = await this.sdkBridge.tryReadUserContext(req.headers);
+    return this.ax.saveBlueprint(
+      body,
+      resolveUserFromOpenApiReq(req),
+      userContext,
+      idempotencyKey,
+    );
   }
 
   @Post('blueprint/patch')
@@ -228,11 +257,18 @@ export class AxWorkflowController {
     },
   })
   @ApiOperation({ summary: 'AX: 局部增量修改工作流蓝图' })
-  patchBlueprint(
+  async patchBlueprint(
     @Body() body: AxBlueprintPatchDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Req() req: WorkbenchOpenApiRequest,
   ) {
-    return this.ax.patchBlueprint(body, resolveUserFromOpenApiReq(req), null);
+    const userContext = await this.sdkBridge.tryReadUserContext(req.headers);
+    return this.ax.patchBlueprint(
+      body,
+      resolveUserFromOpenApiReq(req),
+      userContext,
+      idempotencyKey,
+    );
   }
 
   @Post('publish')
@@ -247,11 +283,18 @@ export class AxWorkflowController {
     },
   })
   @ApiOperation({ summary: 'AX: 校验并发布工作流正式版本' })
-  publishWorkflow(
+  async publishWorkflow(
     @Body() body: AxWorkflowPublishDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Req() req: WorkbenchOpenApiRequest,
   ) {
-    return this.ax.publishWorkflow(body, resolveUserFromOpenApiReq(req), null);
+    const userContext = await this.sdkBridge.tryReadUserContext(req.headers);
+    return this.ax.publishWorkflow(
+      body,
+      resolveUserFromOpenApiReq(req),
+      userContext,
+      idempotencyKey,
+    );
   }
 
   @Post('runs/execute')
@@ -268,9 +311,14 @@ export class AxWorkflowController {
   @ApiOperation({ summary: 'AX: 试跑草稿或启动正式运行' })
   executeRun(
     @Body() body: AxRunExecuteDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Req() req: WorkbenchOpenApiRequest,
   ) {
-    return this.ax.executeRun(body, resolveUserFromOpenApiReq(req));
+    return this.ax.executeRun(
+      body,
+      resolveUserFromOpenApiReq(req),
+      idempotencyKey,
+    );
   }
 
   @Post('runs/inspect')
