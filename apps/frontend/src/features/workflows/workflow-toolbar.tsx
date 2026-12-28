@@ -6,6 +6,7 @@ import {
   AlertCircle,
   Check,
   ChevronDown,
+  CircleHelp,
   Copy,
   Download,
   FlaskConical,
@@ -127,6 +128,7 @@ interface WorkflowToolbarProps {
   onSwitchWorkflow: (workflowId: string) => void
   onBackToList: () => void
   onOpenPanel: () => void
+  onOpenGuide: () => void
   initialTestRunId?: string
 }
 
@@ -362,6 +364,7 @@ export function WorkflowToolbar({
   onSwitchWorkflow,
   onBackToList,
   onOpenPanel,
+  onOpenGuide,
 }: WorkflowToolbarProps) {
   const {
     canvas,
@@ -833,6 +836,10 @@ export function WorkflowToolbar({
                 <DropdownMenuItem onSelect={() => void onValidate()}>
                   <ShieldCheck />
                   校验流程
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={onOpenGuide}>
+                  <CircleHelp />
+                  操作帮助
                 </DropdownMenuItem>
               </DropdownMenuGroup>
               <DropdownMenuSeparator />

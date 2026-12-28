@@ -68,6 +68,9 @@ export function SupervisorNodeEditor({
 
   return (
     <FieldGroup className='gap-4' data-testid='supervisor-node-editor'>
+      <p className='text-xs leading-relaxed text-muted-foreground'>
+        Supervisor 按所选顺序轮流调度智能体，达到轮次上限或提前完成目标时停止；写明协作目标和最终输出。
+      </p>
       <Field className='gap-1.5'>
         <FieldLabel className='text-xs' htmlFor='supervisor-goal'>
           协调目标

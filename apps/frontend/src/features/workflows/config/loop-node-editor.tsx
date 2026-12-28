@@ -372,6 +372,9 @@ export function LoopNodeEditor({
 
   return (
     <div className='flex flex-col gap-5' data-testid='loop-node-editor'>
+      <p className='text-xs leading-relaxed text-muted-foreground'>
+        循环内步骤在容器里连接；设置退出规则或遍历列表，并为循环次数设上限。
+      </p>
       <FieldGroup className='gap-4'>
         <Field className='gap-1.5'>
           <FieldLabel className='text-xs'>循环方式</FieldLabel>

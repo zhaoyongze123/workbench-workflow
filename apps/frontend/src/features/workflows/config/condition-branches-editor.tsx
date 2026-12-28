@@ -848,6 +848,9 @@ export function ConditionBranchesEditor({
 
   return (
     <div className='flex flex-col gap-3'>
+      <p className='text-xs leading-relaxed text-muted-foreground'>
+        每条路径设置判断规则并连接后续步骤；建议指定默认路径，避免条件都不满足时没有后续处理。
+      </p>
       <div className='flex items-center justify-between'>
         <Label className='text-xs font-medium'>判断路径</Label>
         <Button

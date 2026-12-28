@@ -175,6 +175,9 @@ export function ParallelNodeEditor({ nodeId }: { nodeId: string }) {
 
   return (
     <div className='flex flex-col gap-4' data-testid='parallel-node-editor'>
+      <p className='text-xs leading-relaxed text-muted-foreground'>
+        各分支完成后都连到同一个「分支汇聚」，下游步骤再引用汇聚结果。
+      </p>
       <div className='flex flex-col gap-2'>
         <div className='flex items-center justify-between gap-2'>
           <Label className='text-xs font-medium'>

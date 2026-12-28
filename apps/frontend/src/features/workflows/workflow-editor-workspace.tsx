@@ -28,6 +28,10 @@ import { useRunStream } from '@/features/operations/use-run-stream'
 import * as api from './api/workflows-api'
 import { WorkflowCanvas } from './components/workflow-canvas'
 import { downloadWorkflowJson } from './lib/download-workflow-json'
+import {
+  WorkflowEditorGuide,
+  shouldShowFirstWorkflowGuide,
+} from './workflow-editor-guide'
 import { NodeConfigPanel, type NodeConfigPanelTab } from './node-config-panel'
 import {
   useWorkflowEditorStore,
@@ -160,6 +164,12 @@ export function WorkflowEditorWorkspace({
   const [mobilePanelOpen, setMobilePanelOpen] = useState(
     Boolean(nodeId) && !isDesktopPanel
   )
+  const [guideOpen, setGuideOpen] = useState(() =>
+    shouldShowFirstWorkflowGuide(
+      initialWorkflow.canvas,
+      initialWorkflow.business
+    )
+  )
   const runsRefreshRef = useRef<(() => Promise<void>) | null>(null)
   const deletedRef = useRef(false)
   const savingPromiseRef = useRef<Promise<boolean> | null>(null)
@@ -186,6 +196,7 @@ export function WorkflowEditorWorkspace({
     dirty,
     liveValidation,
     markSaved,
+    focusNode,
     setNodeRunStatuses,
   } = useWorkflowEditorStore()
 
@@ -613,6 +624,7 @@ export function WorkflowEditorWorkspace({
           onDuplicate={() => void handleDuplicateWorkflow()}
           onExport={() => void handleExportWorkflow()}
           onOpenPanel={() => setMobilePanelOpen(true)}
+          onOpenGuide={() => setGuideOpen(true)}
           onPublish={(options) => void handlePublish(options)}
           onRun={handleRun}
           onSave={() => void handleSave()}
@@ -647,7 +659,7 @@ export function WorkflowEditorWorkspace({
           workflows={workflows}
         />
 
-        <div className='flex min-h-0 flex-1 overflow-hidden'>
+        <div className='relative flex min-h-0 flex-1 overflow-hidden'>
           {isDesktopPanel ? (
             <ResizablePanelGroup orientation='horizontal'>
               <ResizablePanel minSize='45%'>
@@ -655,6 +667,18 @@ export function WorkflowEditorWorkspace({
                   <div className='absolute inset-0'>
                     <WorkflowCanvas nodeId={nodeId} />
                   </div>
+                  <WorkflowEditorGuide
+                    onClose={() => setGuideOpen(false)}
+                    onFocusTarget={(target) => {
+                      const targetNode = canvas.nodes.find((node) => {
+                        return target === 'agent'
+                          ? node.kind === 'agent'
+                          : node.kind === target
+                      })
+                      if (targetNode) focusNode(targetNode.id)
+                    }}
+                    open={guideOpen}
+                  />
                 </div>
               </ResizablePanel>
               <ResizableHandle withHandle />
@@ -686,6 +710,20 @@ export function WorkflowEditorWorkspace({
                 <div className='absolute inset-0'>
                   <WorkflowCanvas nodeId={nodeId} />
                 </div>
+                <WorkflowEditorGuide
+                  onClose={() => setGuideOpen(false)}
+                  onFocusTarget={(target) => {
+                    const targetNode = canvas.nodes.find((node) => {
+                      return target === 'agent'
+                        ? node.kind === 'agent'
+                        : node.kind === target
+                    })
+                    if (!targetNode) return
+                    focusNode(targetNode.id)
+                    setMobilePanelOpen(true)
+                  }}
+                  open={guideOpen}
+                />
               </div>
               <Sheet onOpenChange={setMobilePanelOpen} open={mobilePanelOpen}>
                 <SheetContent
