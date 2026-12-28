@@ -156,4 +156,35 @@ describe('WorkbenchSdkBridge', () => {
       { version: 4, status: 'completed' },
     ]);
   });
+
+  it('listOrgRoles 兼容平台返回的 roleName 与 name 字段', async () => {
+    const requestMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          code: 0,
+          data: [
+            { id: '900000000000000003', roleName: 'Default User' },
+            { roleId: 'r2', name: 'Operator' },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    const sdkStub = {
+      asService: () => ({
+        forApp: () => ({ request: requestMock }),
+      }),
+    } as unknown as WorkbenchClient;
+
+    const bridge = new WorkbenchSdkBridge(
+      makeConfig({ WORKBENCH_ORIGIN: 'https://wb.local' }),
+      makeDbStub() as never,
+      sdkStub,
+    );
+
+    await expect(bridge.listOrgRoles()).resolves.toEqual([
+      { roleId: '900000000000000003', name: 'Default User', description: undefined },
+      { roleId: 'r2', name: 'Operator', description: undefined },
+    ]);
+  });
 });

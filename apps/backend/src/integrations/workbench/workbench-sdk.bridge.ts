@@ -129,7 +129,8 @@ const orgDepartmentsPageSchema = z.object({
 const orgRoleSchema = z.object({
   roleId: idStringSchema.optional(),
   id: idStringSchema.optional(),
-  name: z.string(),
+  name: z.string().optional(),
+  roleName: z.string().optional(),
   description: z.string().optional(),
 });
 
@@ -1090,8 +1091,8 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     const raw = await this.parseEnvelope(res, orgRolesResponseSchema);
     const items = Array.isArray(raw) ? raw : raw.items;
     return items.map((r) => ({
-      roleId: r.roleId ?? r.id ?? r.name,
-      name: r.name,
+      roleId: r.roleId ?? r.id ?? r.name ?? r.roleName ?? '',
+      name: r.name ?? r.roleName ?? r.roleId ?? r.id ?? '',
       description: r.description,
     }));
   }
