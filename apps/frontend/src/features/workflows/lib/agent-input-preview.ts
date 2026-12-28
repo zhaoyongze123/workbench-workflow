@@ -42,7 +42,8 @@ export function previewAgentInput(
   const sources = getAgentHandoffSources(draft, nodeId)
   const instruction = config?.kind === 'agent' ? config.instruction : ''
   const inputs = config?.kind === 'agent' ? (config.inputs ?? {}) : {}
-  const refs = extractReferencesFromValue([instruction, inputs])
+  const instructionRefs = extractReferencesFromValue(instruction)
+  const refs = [...instructionRefs, ...extractReferencesFromValue(inputs)]
   const missing = (token: string) =>
     labels.has(token) ? `[待运行 · ${labels.get(token)}]` : '[引用不可用]'
   const handoff = sources.map(({ id, label }) => {
@@ -80,6 +81,7 @@ export function previewAgentInput(
     instruction: renderTemplatePreview(instruction, samples, missing).rendered,
     handoff,
     inputs: previewValue(inputs, samples, missing) as Record<string, unknown>,
+    instructionRefs: instructionRefs.length,
     references: [
       ...new Set(refs.map((ref) => labels.get(ref.raw) ?? '引用不可用')),
     ],

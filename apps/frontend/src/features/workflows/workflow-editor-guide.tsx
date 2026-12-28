@@ -1,11 +1,8 @@
 import { useState } from 'react'
-import type {
-  EditorCanvasDocument,
-  WorkbenchBusinessConfig,
-} from '@workbench-workflow/contracts'
 import { Check, ChevronLeft, ChevronRight, CircleHelp } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import { markWorkflowGuideSeen } from './lib/editor-guide'
 
 const GUIDE_STEPS: Array<{
   title: string
@@ -42,60 +39,6 @@ const GUIDE_STEPS: Array<{
   },
 ] as const
 
-const SEEN_KEY = 'workbench-workflow:editor-guide-seen:v1'
-
-export function isBlankWorkflowDraft(
-  canvas: EditorCanvasDocument,
-  business: WorkbenchBusinessConfig
-): boolean {
-  const expectedKinds = ['start', 'agent', 'agent', 'end']
-  if (
-    canvas.nodes.length !== expectedKinds.length ||
-    canvas.nodes.some((node, index) => node.kind !== expectedKinds[index]) ||
-    canvas.edges.length !== 3
-  ) {
-    return false
-  }
-
-  return canvas.nodes
-    .filter((node) => node.kind === 'agent')
-    .every((node) => {
-      const config = business.nodes[node.id]
-      return (
-        config?.kind === 'agent' &&
-        !config.agentCode &&
-        !config.instruction.trim() &&
-        Object.keys(config.inputs ?? {}).length === 0 &&
-        (config.outputSchema?.length ?? 0) === 0
-      )
-    })
-}
-
-export function shouldShowFirstWorkflowGuide(
-  canvas: EditorCanvasDocument,
-  business: WorkbenchBusinessConfig
-): boolean {
-  if (
-    typeof window === 'undefined' ||
-    !isBlankWorkflowDraft(canvas, business)
-  ) {
-    return false
-  }
-  try {
-    return window.localStorage.getItem(SEEN_KEY) !== '1'
-  } catch {
-    return true
-  }
-}
-
-export function markWorkflowGuideSeen(): void {
-  try {
-    window.localStorage.setItem(SEEN_KEY, '1')
-  } catch {
-    // 浏览器禁用本地存储时仍允许本次关闭引导。
-  }
-}
-
 export function WorkflowEditorGuide({
   open,
   onClose,
@@ -119,7 +62,7 @@ export function WorkflowEditorGuide({
   return (
     <aside
       aria-label='工作流快速上手引导'
-      className='absolute right-4 bottom-4 z-10 flex max-h-[calc(100%-2rem)] w-[min(21rem,calc(100%-2rem))] flex-col gap-3 overflow-y-auto rounded-lg border bg-background p-4 shadow-lg'
+      className='absolute right-4 bottom-16 z-10 flex max-h-[calc(100%-8rem)] w-[min(21rem,calc(100%-2rem))] flex-col gap-3 overflow-y-auto rounded-lg border bg-background p-4 shadow-lg'
       data-testid='workflow-editor-guide'
     >
       <div className='flex items-center justify-between gap-3'>
@@ -195,7 +138,7 @@ export function WorkflowEditorGuide({
         )}
       </div>
       <p className='text-[11px] leading-relaxed text-muted-foreground'>
-        在工作流列表点「导入」可选择示例。编辑器「更多」中的「操作帮助」可重看引导。
+        在工作流列表点「导入」可选示例。点「更多」里的「操作帮助」可重看引导。
       </p>
     </aside>
   )

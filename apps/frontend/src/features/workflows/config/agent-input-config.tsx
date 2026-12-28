@@ -18,19 +18,16 @@ import { useWorkflowEditorStore } from '../store/workflow-editor-store'
 import { AgentInputsEditor } from './agent-inputs-editor'
 
 export function formatAgentInputSummary(
-  inheritUpstream: boolean,
-  inputCount: number
+  hasHandoff: boolean,
+  inputCount: number,
+  instructionRefs = 0
 ): string {
-  if (inheritUpstream && inputCount > 0) {
-    return `当前输入：上游任务成果 + ${inputCount} 个指定输入`
-  }
-  if (inheritUpstream) {
-    return '当前输入：上游任务成果'
-  }
-  if (inputCount > 0) {
-    return `当前输入：${inputCount} 个指定输入`
-  }
-  return '当前输入：无额外输入'
+  const sources = [
+    hasHandoff && '上游任务成果',
+    inputCount > 0 && `${inputCount} 个指定输入`,
+    instructionRefs > 0 && `${instructionRefs} 处指令引用`,
+  ].filter(Boolean)
+  return `当前输入：${sources.join(' + ') || '无额外输入'}`
 }
 
 export function AgentInputConfigSection({
@@ -78,10 +75,14 @@ export function AgentInputConfigSection({
       <div className='flex items-center justify-between'>
         <span className='text-xs font-medium'>输入配置</span>
         <span
-          className='text-[11px] text-muted-foreground'
+          className='max-w-[72%] text-right text-[11px] text-muted-foreground'
           data-testid='agent-input-summary'
         >
-          {formatAgentInputSummary(preview.handoff.length > 0, inputCount)}
+          {formatAgentInputSummary(
+            preview.handoff.length > 0,
+            inputCount,
+            preview.instructionRefs
+          )}
         </span>
       </div>
 

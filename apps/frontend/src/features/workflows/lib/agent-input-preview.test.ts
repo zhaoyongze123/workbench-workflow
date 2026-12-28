@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { agentInputSizeHint } from '@/features/agent-session/agent-input-size'
 import { buildSkeletonDraft } from '../default-skeleton'
+import { WORKFLOW_EXAMPLES } from '../examples'
 import { previewAgentInput } from './agent-input-preview'
 import { WORKFLOW_INPUT_PIN_KEY, resolveTokenFromPinned } from './data-pinning'
 import { describeNodeTest } from './test-scope'
@@ -69,6 +70,17 @@ describe('节点输入与运行范围', () => {
     expect(describeNodeTest(canvas, 'agent_b').disabled).toBe(true)
     canvas.edges = []
     expect(describeNodeTest(canvas, 'agent_a').disabled).toBe(true)
+  })
+
+  it('不截断分支内部任务，但允许试跑到汇聚之后', () => {
+    const { canvas } = WORKFLOW_EXAMPLES.find(
+      (item) => item.id === 'parallel-market-research'
+    )!.document.workflow
+    const agents = canvas.nodes.filter((node) => node.kind === 'agent')
+    expect(describeNodeTest(canvas, agents[0].id).disabled).toBe(true)
+    expect(
+      describeNodeTest(canvas, agents[agents.length - 1].id).disabled
+    ).toBe(false)
   })
 
   it('按 UTF-8 字节提醒大输入，仅对已知错误给出建议', () => {

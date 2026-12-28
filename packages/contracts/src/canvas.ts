@@ -64,9 +64,11 @@ export function getNodeTestScope(canvas: EditorCanvasDocument, targetId: string)
   if (target.kind === 'start') {
     return { code: 'START_NODE_NOT_TESTABLE', message: '请测试后续节点或整个草稿' } as const;
   }
-  if (target.parentId || ['parallel', 'join', 'loop'].includes(target.kind)) {
-    return { code: 'CONTROL_NODE_NEEDS_FULL_TEST', message: '此节点依赖完整的分支或循环结构，请测试整个草稿' } as const;
-  }
+  const fullTest = {
+    code: 'CONTROL_NODE_NEEDS_FULL_TEST',
+    message: '此节点依赖完整的分支或循环结构，请测试整个草稿',
+  } as const;
+  if (target.parentId || ['parallel', 'join', 'loop'].includes(target.kind)) return fullTest;
   const parents = new Map<string, string[]>();
   for (const edge of canvas.edges) {
     const list = parents.get(edge.target) ?? [];
@@ -80,6 +82,13 @@ export function getNodeTestScope(canvas: EditorCanvasDocument, targetId: string)
   const nodes = canvas.nodes.filter((node) => included.has(node.id));
   if (!nodes.some((node) => node.kind === 'start')) {
     return { code: 'TEST_NODE_NOT_CONNECTED', message: '请先将此节点连接到开始节点' } as const;
+  }
+  // 分支内截断会丢失兄弟路径，无法编译完整的条件或并行结构。
+  const forks = new Set(nodes.filter((node) =>
+    node.id !== targetId && (node.kind === 'condition' || node.kind === 'parallel'),
+  ).map((node) => node.id));
+  if (canvas.edges.some((edge) => forks.has(edge.source) && !included.has(edge.target))) {
+    return fullTest;
   }
   return { target, included, nodes } as const;
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildSkeletonDraft } from './default-skeleton'
-import { isBlankWorkflowDraft } from './workflow-editor-guide'
+import { isBlankWorkflowDraft } from './lib/editor-guide'
 
 describe('isBlankWorkflowDraft', () => {
   it('recognizes the untouched new workflow skeleton', () => {

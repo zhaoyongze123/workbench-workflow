@@ -481,7 +481,7 @@ export function NodePinPanel({
 
       {/* 风险分级安全确认：同一调试会话仅首次弹窗 */}
       <AlertDialog onOpenChange={setShowSafetyConfirm} open={showSafetyConfirm}>
-        <AlertDialogContent>
+        <AlertDialogContent className='max-h-[85dvh] overflow-y-auto [overflow-wrap:anywhere]'>
           <AlertDialogHeader>
             <AlertDialogTitle>确认试跑至此</AlertDialogTitle>
             <AlertDialogDescription>

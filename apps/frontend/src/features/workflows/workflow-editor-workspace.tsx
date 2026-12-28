@@ -28,10 +28,8 @@ import { useRunStream } from '@/features/operations/use-run-stream'
 import * as api from './api/workflows-api'
 import { WorkflowCanvas } from './components/workflow-canvas'
 import { downloadWorkflowJson } from './lib/download-workflow-json'
-import {
-  WorkflowEditorGuide,
-  shouldShowFirstWorkflowGuide,
-} from './workflow-editor-guide'
+import { shouldShowFirstWorkflowGuide } from './lib/editor-guide'
+import { WorkflowEditorGuide } from './workflow-editor-guide'
 import { NodeConfigPanel, type NodeConfigPanelTab } from './node-config-panel'
 import {
   useWorkflowEditorStore,
@@ -164,11 +162,14 @@ export function WorkflowEditorWorkspace({
   const [mobilePanelOpen, setMobilePanelOpen] = useState(
     Boolean(nodeId) && !isDesktopPanel
   )
-  const [guideOpen, setGuideOpen] = useState(() =>
-    !nodeId && !testRunId && !importWarnings.length && shouldShowFirstWorkflowGuide(
-      initialWorkflow.canvas,
-      initialWorkflow.business
-    )
+  const [guideOpen, setGuideOpen] = useState(
+    () =>
+      !nodeId &&
+      !testRunId &&
+      !importWarnings.length &&
+      !initialWorkflow.publishedVersion &&
+      initialWorkflow.draftRevision === 1 &&
+      shouldShowFirstWorkflowGuide(initialWorkflow.canvas, initialWorkflow.business)
   )
   const runsRefreshRef = useRef<(() => Promise<void>) | null>(null)
   const deletedRef = useRef(false)
