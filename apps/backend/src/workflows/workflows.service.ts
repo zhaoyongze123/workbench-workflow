@@ -1144,6 +1144,55 @@ export class WorkflowsService {
     return result.data;
   }
 
+  async getNotificationConfig(
+    workflowId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ) {
+    const row = await this.requireRow(workflowId, currentUser);
+    return (
+      row.failureNotificationConfig ?? {
+        enabled: false,
+        completionMode: 'shared' as const,
+        recipientUsers: [],
+        recipientRoleIds: [],
+      }
+    );
+  }
+
+  async updateNotificationConfig(
+    workflowId: string,
+    body: unknown,
+    currentUser?: WorkbenchUserIdentity,
+  ) {
+    await this.requireRow(workflowId, currentUser);
+    const schema = z
+      .object({
+        enabled: z.boolean(),
+        completionMode: z.enum(['shared', 'individual']).default('shared'),
+        recipientUsers: z.array(z.string().trim().min(1)).max(200).default([]),
+        recipientRoleIds: z.array(z.string().trim().min(1)).max(20).default([]),
+      })
+      .strict();
+    const parsed = schema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException({
+        code: 'INVALID_NOTIFICATION_CONFIG',
+        message: '失败通知配置参数不合法',
+      });
+    }
+    const config = {
+      enabled: parsed.data.enabled,
+      completionMode: parsed.data.completionMode,
+      recipientUsers: Array.from(new Set(parsed.data.recipientUsers)),
+      recipientRoleIds: Array.from(new Set(parsed.data.recipientRoleIds)),
+    };
+    await this.db
+      .update(workflows)
+      .set({ failureNotificationConfig: config, updatedAt: new Date() })
+      .where(eq(workflows.id, workflowId));
+    return config;
+  }
+
   private toView(row: typeof workflows.$inferSelect): WorkflowDraftView {
     return {
       id: row.id,

@@ -2,8 +2,8 @@
 
 > **面向读者**：Workbench 平台后端研发、OpenAPI 网关研发、`@basilos-ai/workbench-sdk` 维护者  
 > **参考基线**：
-> - 官方 SDK：`@basilos-ai/workbench-sdk@0.1.0-beta.7`
-> - 平台接口基线：`Workbench-OpenAPI.md`（OpenAPI 3.0.0，`/basilcraw/api/...` 前缀，413 条路径）与平台源码静态核查（`workbench-backend`、`workbench-runtime`、`workbench-sdk`、`workbench-frontend` `dev` 快照）
+> - 官方 SDK：`@basilos-ai/workbench-sdk@0.1.0-beta.12`（`dev@527159e`，包含 PR #28 + PR #30）
+> - 平台接口基线：`Workbench-OpenAPI.md`（OpenAPI 3.0.0，`/basilcraw/api/...` 前缀，413 条路径）、`Workbench-1206-使用指南.md` 与平台源码核查
 > - Workflow APP 适配端口：[`workbench.port.ts`](../../apps/backend/src/integrations/workbench/workbench.port.ts) · 异常分类 [`platform-error.ts`](../../apps/backend/src/integrations/workbench/platform-error.ts)  
 > **定位说明**：本文档面向 **OA APP** 与 **Workflow APP** 的统一平台及 SDK 能力需求（只要任一 APP 需要即纳入）。已接入的 SSO/网关鉴权、官方用户同步 `PUT /integration/users/{workbenchUserId}`、应用 Token 管理、OpenAPI Scope 声明不在此重复。  
 > **产品边界收敛**：Workflow APP 专注 Agent 自动化编排，**保留运行时人工干预（执行异常重试/终止），移除业务型人工审批节点**；正常业务审批全部由 OA APP 承接或由 Workflow Agent 调用 OA Action 发起，审批后通过事件中心联动续跑。
@@ -12,15 +12,15 @@
 
 ## 1. 平台能力需求总览（按优先级排序）
 
-| 编号 | 能力名称 | 优先级 | Workflow | OA | 平台现有接口参考（`Workbench-OpenAPI.md`） | 平台后端 & SDK 核心工作 |
+| 编号 | 能力名称 | 优先级 | Workflow | OA | 平台与 SDK 交付状态 | APP 接入状态与剩余小缺口 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **CAP-01** | **Agent 目录查询** | **P0** | 需要 | — | 已有成员端 `GET /basilcraw/api/client/managed-agents`（`/agents`、`/:id`）与管理员绑定查询 `/admin/applications/:applicationId/agents` | A 通道目前无统一授权目录：开放面向应用的**用户级授权** Agent 列表与详情查询，声明 `x-workbench-identity` 与 `agents.read` Scope；SDK 提供 `listAgents` / `getAgent` |
-| **CAP-02** | **Agent 执行、结果恢复与运行可观测性** | **P0**（事件流 **P1**） | 需要 | — | **A 通道已存在**：`POST /application/v1/agents/{agentCode}/chat`、`GET .../conversations/{conversationId}/runs/{runId}`（含 `runUsage`）及 `.../stream`（7 类 SSE 帧）；**C 通道已存在**：`tool.started/completed/failed` | **核心缺口**：① 在 `projectPublicEvent` 放开 `tool.started/completed/failed` 过滤；② A 通道 `chat` 补充 `outputSchema` 结构化输出约束与 `context`；③ 补齐会话多轮查询 `conversations/{conversationId}/turns`；④ SDK 封装 `invokeAgent` / `getAgentRun` / `streamAgentRunEvents` / `listAgentSessionTurns` |
-| **CAP-03** | **Agent 上下文与产物传递** | **P0** | 需要 | — | A 通道已支持应用身份传公网 HTTPS `attachments`（委托身份 403）；平台另有用户侧 `GET /client/task-outputs/...` | A/P 当前无 `artifacts` 清单或生成事件：开放应用/委托态按 `runId` 查产物与下载接口，支持 `artifactRefs` 跨会话只读挂载；SDK 提供 `listAgentRunOutputs` / `getOutput` / `downloadOutput` |
-| **CAP-04** | **离线用户委托** | **P0** | 需要 | — | 已有 `POST /basilcraw/api/client/application-authorizations`（短时一次性委托码）与 `/application/token` | 扩展长期可撤销离线委托记录及 `/application/token` 换票协议；SDK 提供 `createOfflineDelegation` / `revokeOfflineDelegation` / `asDelegatedUser` |
-| **CAP-05** | **Agent 执行取消** | **P1** | 需要 | — | **P/C 通道已存在**：`POST /public/v1/agents/{agentId}/conversations/{conversationId}/runs/{runId}/cancel` 与 `POST /client/chat/runs/{runId}/cancel` | 为入口 A 补充对称路由 `POST /basilcraw/api/application/v1/agents/{agentCode}/conversations/{conversationId}/runs/{runId}/cancel`，幂等返回终态；SDK 提供 `cancelAgentRun` |
-| **CAP-06** | **统一站内消息与交互式待办能力** | **P1** | 需要 | 需要 | 仅有用户读取侧 `GET /basilcraw/api/client/notifications`（列表/未读/已读） | 提供业务无关的站内消息与交互卡片发送、更新能力，及按钮点击后带 `user_delegated` 身份回调来源 APP 的通道；SDK 提供 `sendInboxNotification` / `updateInboxNotification` / `receiveNotificationAction` |
-| **CAP-07** | **统一事件中心** | **P2** | 需要 | 需要 | 当前无统一业务事件目录与订阅 CRUD（见 `Workbench-OpenAPI.md` 第 2 节） | 建设 Workbench Event Center：支持**主平台**与**接入 APP**双源事件注册、目录发现、权限控制、订阅管理、事件路由与可靠投递；SDK 提供注册/发布/订阅/验签方法 |
+| **CAP-01** | **Agent 目录查询** | **P0** | 需要 | — | **✅ 已交付**（PR #28：`listAgents` / `getAgent`，Scope `agents.read`） | **✅ 已接入**：`WorkbenchPlatformAdapter` + `AgentsController` 已透传 `userContext` 鉴权查询 |
+| **CAP-02** | **Agent 执行、结果恢复与运行可观测性** | **P0**（事件流 **P1**） | 需要 | — | **✅ 核心交付**（PR #28：`invokeAgent` / `getAgentRun` / `listAgentRunEvents` / `streamAgentRunEvents`） | **✅ 已接入**；剩余增强缺口：`projectPublicEvent` 放开 `tool.*`、`chat` 补充 `outputSchema`/`context`、及 `conversations/{id}/turns` |
+| **CAP-03** | **Agent 上下文与产物传递** | **P0** | 需要 | — | **✅ 产物读写交付**（PR #28：`listAgentRunOutputs` / `getOutput` / `downloadOutput`，Scope `agents.outputs.read`） | **✅ 已接入**：执行详情「产物」Tab 已支持真实产物列表与下载；剩余增强缺口：`artifactRefs` 跨会话只读挂载 |
+| **CAP-04** | **离线用户委托** | **P0** | 需要 | — | **✅ 全套交付**（PR #30：`createOfflineDelegation` / `getDelegationRequest` / `getOfflineDelegation` / `revokeOfflineDelegation` / `asDelegatedUser` + 前端 `requestBackgroundAccess`） | **✅ 已接入**：`workflow_delegations` 持久化、前端授权入口与 Worker 后台换票均已闭环 |
+| **CAP-05** | **Agent 执行取消** | **P1** | 需要 | — | **✅ 已交付**（PR #28：`cancelAgentRun`） | **✅ 已接入**：`ExecutionControlService.cancelRun` 已联动取消远端 Agent |
+| **CAP-06** | **统一站内消息与交互式待办能力** | **P1** | 需要 | 需要 | **✅ 全套交付**（PR #30：`sendInboxNotification` / `updateInboxNotification` / `listInboxExecutions` + `@ExposeApi(notification: true)` + 组织目录） | **✅ 已接入**：失败自动发 Action Card、`POST /api/open/notifications/runs/retry` 幂等回调与对账均已闭环 |
+| **CAP-07** | **统一事件中心** | **P2** | 需要 | 需要 | **⏳ 待平台交付** | 保持 `UnsupportedCapabilityError('events.center')`，过渡期继续使用 Webhook 触发器 |
 
 ---
 

@@ -7,6 +7,7 @@ import {
   Inject,
   Param,
   Put,
+  Query,
   Req,
   UnauthorizedException,
   UseGuards,
@@ -65,6 +66,43 @@ export class WorkbenchController {
       identity: req.workbenchUser,
       synced: await this.platform.getSyncedUser(req.workbenchUser.userId),
     };
+  }
+
+  @Get('workbench/directory/roles')
+  @UseGuards(WorkbenchAuthGuard)
+  @ApiOperation({ summary: '查询 Workbench 组织角色列表' })
+  listDirectoryRoles() {
+    return this.platform.listOrgRoles();
+  }
+
+  @Get('workbench/directory/users')
+  @UseGuards(WorkbenchAuthGuard)
+  @ApiOperation({ summary: '查询 Workbench 可见用户列表' })
+  listDirectoryUsers(
+    @Query('keyword') keyword?: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.platform.listOrgUsers({
+      keyword: keyword?.trim() || undefined,
+      cursor: cursor?.trim() || undefined,
+      limit: limit ? Number(limit) : undefined,
+    });
+  }
+
+  @Get('workbench/directory/departments')
+  @UseGuards(WorkbenchAuthGuard)
+  @ApiOperation({ summary: '查询 Workbench 部门列表' })
+  listDirectoryDepartments(
+    @Query('keyword') keyword?: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.platform.listOrgDepartments({
+      keyword: keyword?.trim() || undefined,
+      cursor: cursor?.trim() || undefined,
+      limit: limit ? Number(limit) : undefined,
+    });
   }
 
   @Put('integration/users/:workbenchUserId')

@@ -2,19 +2,33 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
+  HttpCode,
+  HttpStatus,
   type MessageEvent,
   Param,
   Post,
   Query,
   Req,
+  Res,
   Sse,
   UseGuards,
 } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Response as ExpressResponse } from 'express';
+import { Readable } from 'node:stream';
 import {
+  ApiOperation,
+  ApiProperty,
+  ApiPropertyOptional,
+  ApiTags,
+} from '@nestjs/swagger';
+import {
+  ExposeApi,
+  WorkbenchActor,
   WorkbenchIdentities,
   WorkbenchScope,
 } from '@basilos-ai/workbench-sdk/nestjs';
+import type { Actor } from '@basilos-ai/workbench-sdk';
 import { Observable } from 'rxjs';
 import type {
   WorkflowRunKind,
@@ -26,8 +40,17 @@ import {
 } from '../integrations/workbench/workbench-auth.guard.js';
 import { ExecutionSessionService } from './execution-session.service.js';
 import { ExecutionsService } from './executions.service.js';
+import { WorkflowNotificationsService } from './workflow-notifications.service.js';
 
 import { terminalStatuses } from './execution-status.js';
+
+class InboxRetryRequestDto {
+  @ApiProperty({ description: '工作流运行 ID' })
+  executionId!: string;
+
+  @ApiPropertyOptional({ description: '重试原因说明' })
+  reason?: string;
+}
 
 @ApiTags('executions')
 @UseGuards(WorkbenchAuthGuard)
@@ -36,6 +59,7 @@ export class ExecutionsController {
   constructor(
     private readonly executions: ExecutionsService,
     private readonly sessionService: ExecutionSessionService,
+    private readonly notifications: WorkflowNotificationsService,
   ) {}
 
   @Post('workflows/:workflowId/runs')
@@ -174,6 +198,55 @@ export class ExecutionsController {
     return this.sessionService.getTaskSession(runId, taskId, req.workbenchUser);
   }
 
+  @Get('runs/:runId/tasks/:taskId/outputs')
+  @ApiOperation({ summary: '查询指定 Agent 任务的 Workbench 产物列表' })
+  listTaskOutputs(
+    @Param('runId') runId: string,
+    @Param('taskId') taskId: string,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.sessionService.listTaskOutputs(
+      runId,
+      taskId,
+      req.workbenchUser,
+      req.workbenchUserContext,
+    );
+  }
+
+  @Get('runs/:runId/tasks/:taskId/outputs/:outputId/download')
+  @ApiOperation({ summary: '下载指定 Agent 任务的 Workbench 产物文件' })
+  async downloadTaskOutput(
+    @Param('runId') runId: string,
+    @Param('taskId') taskId: string,
+    @Param('outputId') outputId: string,
+    @Req() req: WorkbenchAuthenticatedRequest,
+    @Res() res: ExpressResponse,
+  ) {
+    const download = await this.sessionService.downloadTaskOutput(
+      runId,
+      taskId,
+      outputId,
+      req.workbenchUser,
+      req.workbenchUserContext,
+    );
+    res.setHeader('Content-Type', download.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename*=UTF-8''${encodeURIComponent(download.fileName)}`,
+    );
+    if (download.sizeBytes !== undefined) {
+      res.setHeader('Content-Length', String(download.sizeBytes));
+    }
+    if (download.response.body) {
+      Readable.fromWeb(
+        download.response.body as Parameters<typeof Readable.fromWeb>[0],
+      ).pipe(res);
+      return;
+    }
+    const buf = Buffer.from(await download.response.arrayBuffer());
+    res.end(buf);
+  }
+
   @Sse('runs/:runId/tasks/:taskId/stream')
   @ApiOperation({ summary: '代理订阅指定 Agent 任务的实时 SSE 执行流' })
   streamTaskSession(
@@ -249,6 +322,14 @@ export class ExecutionsController {
             subscriber.next({ type: 'run', data: run });
           }
           if (terminalStatuses.includes(run.status)) {
+            if (
+              run.kind === 'production' &&
+              (run.status === 'FAILED' || run.status === 'TIMED_OUT')
+            ) {
+              void this.notifications
+                .notifyRunFailedIfConfigured(run.runId)
+                .catch(() => {});
+            }
             subscriber.next({
               type: 'done',
               data: { runId, status: run.status },
@@ -279,6 +360,29 @@ export class ExecutionsController {
     });
   }
 
+  @Get('runs/:runId/notifications')
+  @ApiOperation({ summary: '查询运行关联的交互式站内信记录与操作执行状态' })
+  listRunNotifications(
+    @Param('runId') runId: string,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.notifications.listRunNotifications(runId, req.workbenchUser);
+  }
+
+  @Post('runs/:runId/notifications/:recordId/reconcile')
+  @ApiOperation({ summary: '对账并关闭处于 uncertain 状态的交互式站内信卡片' })
+  reconcileRunNotification(
+    @Param('runId') runId: string,
+    @Param('recordId') recordId: string,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.notifications.reconcileRunNotification(
+      runId,
+      recordId,
+      req.workbenchUser,
+    );
+  }
+
   @Post('runs/:runId/human-tasks/:taskId/complete')
   @WorkbenchScope('workflow:human-tasks:complete')
   @WorkbenchIdentities('user_delegated')
@@ -294,6 +398,35 @@ export class ExecutionsController {
       taskId,
       body,
       req.workbenchUser,
+    );
+  }
+}
+
+@ApiTags('workbench-notifications')
+@Controller('open/notifications')
+export class InboxActionsController {
+  constructor(private readonly notifications: WorkflowNotificationsService) {}
+
+  @Post('runs/retry')
+  @HttpCode(HttpStatus.OK)
+  @ExposeApi({
+    id: 'workflow.retry',
+    scope: 'workflow.execute',
+    identities: ['user_delegated'],
+    notification: true,
+    name: '重试失败的工作流运行',
+    description: '在 Workbench 收件箱交互卡片中直接重试失败的工作流实例',
+  })
+  @ApiOperation({ summary: 'Workbench 交互式站内信回调：重试失败的工作流运行' })
+  retryFromInbox(
+    @Body() body: InboxRetryRequestDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @WorkbenchActor() actor: Actor,
+  ) {
+    return this.notifications.handleInboxRetryAction(
+      body,
+      idempotencyKey,
+      actor,
     );
   }
 }

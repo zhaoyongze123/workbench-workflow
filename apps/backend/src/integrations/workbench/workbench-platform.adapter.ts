@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { WorkbenchError } from '@basilos-ai/workbench-sdk';
@@ -21,18 +21,42 @@ import {
 import { WorkbenchSdkBridge } from './workbench-sdk.bridge.js';
 import {
   UnsupportedCapabilityError,
+  type AgentCallerContext,
   type AgentExecutionHandle,
   type AgentExecutionRequest,
   type AgentExecutionResult,
+  type AgentOutputDownload,
+  type AgentRunEventsPage,
+  type AgentRunOutputSummary,
+  type AgentRunOutputsPage,
   type AgentSummary,
   type WorkbenchPort,
 } from './workbench.port.js';
 
+const idStringSchema = z.union([z.string(), z.number()]).transform(String);
+
+const workbenchAgentItemSchema = z.object({
+  agentCode: z.string().min(1).optional(),
+  code: z.string().min(1).optional(),
+  id: idStringSchema.optional(),
+  name: z.string().min(1),
+  description: z.string().nullable().optional(),
+  status: z.enum(['active', 'disabled', 'archived']).optional(),
+  version: z.string().optional(),
+  supportsConversation: z.boolean().optional(),
+});
+
+const workbenchAgentsPageSchema = z.object({
+  items: z.array(workbenchAgentItemSchema),
+  nextCursor: z.string().nullable().optional().default(null),
+  hasMore: z.boolean().optional().default(false),
+});
+
 const workbenchAcceptedSchema = z.object({
-  conversationId: z.string().min(1),
-  runId: z.string().min(1),
+  conversationId: idStringSchema,
+  runId: idStringSchema,
   status: z.string().min(1),
-  resultUrl: z.string().min(1),
+  resultUrl: z.string().min(1).optional(),
   streamUrl: z.string().optional(),
 });
 
@@ -50,11 +74,11 @@ const workbenchUsageSchema = z
   .optional();
 
 const workbenchResultSchema = z.object({
-  conversationId: z.string().min(1),
-  runId: z.string().min(1),
+  conversationId: idStringSchema,
+  runId: idStringSchema,
   status: z.string().min(1),
   answer: z.string().optional(),
-  modelId: z.string().nullable().optional(),
+  modelId: idStringSchema.nullable().optional(),
   modelName: z.string().nullable().optional(),
   agentVersion: z.string().optional(),
   interactionRequired: z.boolean().optional(),
@@ -62,14 +86,35 @@ const workbenchResultSchema = z.object({
   conversationUsage: workbenchUsageSchema,
 });
 
+const workbenchRunEventsPageSchema = z.object({
+  items: z.array(z.record(z.string(), z.unknown())),
+  nextCursor: z.string().nullable().optional().default(null),
+  hasMore: z.boolean().optional().default(false),
+});
+
+const workbenchOutputItemSchema = z.object({
+  outputId: idStringSchema.optional(),
+  id: idStringSchema.optional(),
+  name: z.string().min(1).optional(),
+  fileName: z.string().min(1).optional(),
+  mimeType: z.string().optional(),
+  contentType: z.string().optional(),
+  sizeBytes: z.number().int().nonnegative().optional(),
+  size: z.number().int().nonnegative().optional(),
+  createdAt: z.string().optional(),
+});
+
+const workbenchOutputsPageSchema = z.object({
+  items: z.array(workbenchOutputItemSchema),
+  nextCursor: z.string().nullable().optional().default(null),
+  hasMore: z.boolean().optional().default(false),
+});
+
 const workbenchEnvelopeSchema = z.object({
   code: z.number(),
   message: z.string().optional(),
   data: z.unknown(),
 });
-
-const UUID_V4_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const ACTIVE_STATUSES = new Set([
   'queued',
@@ -79,12 +124,30 @@ const ACTIVE_STATUSES = new Set([
   'waiting_human',
 ]);
 
+export function normalizeIdempotencyKey(raw: string): string {
+  const trimmed = raw.trim();
+  const sanitized = trimmed.replace(/[^A-Za-z0-9._:-]/g, '_');
+  if (sanitized.length >= 1 && sanitized.length <= 128) {
+    return sanitized;
+  }
+  if (!sanitized) {
+    return randomUUID();
+  }
+  const digest = createHash('sha256').update(trimmed).digest('hex').slice(0, 16);
+  return `${sanitized.slice(0, 111)}:${digest}`;
+}
+
+function isValidSdkId(value: string): boolean {
+  return (
+    /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n
+  );
+}
+
 /**
- * Workbench 平台入口 A 适配器：
- * - POST {WORKBENCH_ORIGIN}/basilcraw/api/application/v1/agents/{agentCode}/chat
- * - GET resultUrl 轮询终态结果（Bearer 应用令牌，audience=workbench, scopes=agents.invoke）
- * - 使用 PostgreSQL agent_executions 持久化远端执行关联与幂等状态，
- *   确保 Worker 重启或 Conductor 重试时可恢复查询，提交结果不确定时阻止重复提交。
+ * Workbench 平台官方 SDK 适配器（CAP-01 / CAP-02 / CAP-03 / CAP-05）：
+ * - 全部通过 @basilos-ai/workbench-sdk 的 platform(caller) 调用平台接口；
+ * - 支持在线用户委托（userContext）、离线委托（offlineGrantId）与应用身份（asService）三种调用主体；
+ * - 使用 PostgreSQL agent_executions 持久化远端执行关联与幂等状态，确保 Worker 重启或重试时可恢复查询；
  * - 使用 Zod 严格校验平台响应结构，不满足契约时抛出 CONTRACT_MISMATCH。
  */
 @Injectable()
@@ -101,36 +164,74 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
   }
 
   private get origin(): string {
-    const raw = (this.config.get<string>('WORKBENCH_ORIGIN') ?? '').trim();
-    if (!raw) {
+    const origin = this.sdkBridge.getWorkbenchOrigin();
+    if (!origin) {
       throw new PlatformIntegrationError(
         'APP_UNAUTHORIZED',
         '尚未配置 Workbench 平台地址，无法调用平台 Agent',
       );
     }
-    return new URL(raw).origin;
+    return origin;
   }
 
-  private resolveAccessToken(): Promise<string> {
-    return this.sdkBridge.getAppAccessToken(['agents.invoke']);
+  async listAgents(caller?: AgentCallerContext): Promise<AgentSummary[]> {
+    const api = await this.sdkBridge.resolveAgentPlatform(caller, ['agents.read']);
+    const results: AgentSummary[] = [];
+    let cursor: string | undefined;
+
+    for (let pageIndex = 0; pageIndex < 5; pageIndex += 1) {
+      const response = await api.listAgents({
+        status: 'active',
+        limit: 100,
+        ...(cursor ? { cursor } : {}),
+      });
+      const page = await this.parseEnvelope(response, workbenchAgentsPageSchema);
+      for (const item of page.items) {
+        const id = item.agentCode ?? item.code ?? item.id;
+        if (!id) continue;
+        results.push({
+          id,
+          name: item.name,
+          description: item.description ?? undefined,
+          status: item.status,
+          version: item.version,
+          supportsConversation: item.supportsConversation,
+        });
+      }
+      if (!page.hasMore || !page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+
+    return results;
   }
 
-  listAgents(): Promise<AgentSummary[]> {
-    return Promise.reject(new UnsupportedCapabilityError('agent.list'));
+  async getAgent(
+    agentId: string,
+    caller?: AgentCallerContext,
+  ): Promise<AgentSummary | null> {
+    const api = await this.sdkBridge.resolveAgentPlatform(caller, ['agents.read']);
+    const response = await api.getAgent(agentId);
+    if (response.status === 404) {
+      return null;
+    }
+    const item = await this.parseEnvelope(response, workbenchAgentItemSchema);
+    const id = item.agentCode ?? item.code ?? item.id ?? agentId;
+    return {
+      id,
+      name: item.name,
+      description: item.description ?? undefined,
+      status: item.status,
+      version: item.version,
+      supportsConversation: item.supportsConversation,
+    };
   }
 
-  getAgent(_agentId: string): Promise<AgentSummary | null> {
-    return Promise.reject(new UnsupportedCapabilityError('agent.get'));
-  }
-
-  cancelExecution(_executionId: string): Promise<void> {
-    return Promise.reject(new UnsupportedCapabilityError('agent.execution.cancel'));
-  }
-
-  async executeAgent(request: AgentExecutionRequest): Promise<AgentExecutionHandle> {
-    const origin = this.origin;
-    const token = await this.resolveAccessToken();
-    const idempotencyKey = request.idempotencyKey?.trim() || randomUUID();
+  async executeAgent(
+    request: AgentExecutionRequest,
+    caller?: AgentCallerContext,
+  ): Promise<AgentExecutionHandle> {
+    const rawKey = request.idempotencyKey?.trim() || randomUUID();
+    const idempotencyKey = normalizeIdempotencyKey(rawKey);
 
     // 1. 先检查持久化记录：若远端已受理，直接恢复句柄而不是重复提交
     const [existing] = await this.db
@@ -160,14 +261,9 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
       }
     }
 
-    // 对齐 A 通道 DTO：requestId 必须为 UUID，且复用已有 requestId 确保重试幂等
-    const requestId =
-      existing?.requestId && UUID_V4_PATTERN.test(existing.requestId)
-        ? existing.requestId
-        : UUID_V4_PATTERN.test(idempotencyKey)
-          ? idempotencyKey
-          : randomUUID();
+    const requestId = existing?.requestId || randomUUID();
     const message = buildAgentUserMessage(request);
+    const api = await this.sdkBridge.resolveAgentPlatform(caller, ['agents.invoke']);
 
     const now = new Date();
     await this.db
@@ -195,35 +291,25 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
         },
       });
 
-    const url = new URL(
-      `/basilcraw/api/application/v1/agents/${encodeURIComponent(request.agentId)}/chat`,
-      origin,
-    );
-
     let response: Response;
     try {
-      response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          'Idempotency-Key': idempotencyKey,
-        },
-        body: JSON.stringify({
+      response = await api.invokeAgent(
+        request.agentId,
+        {
           message,
-          requestId,
           ...(request.session === 'run' && request.sessionId
             ? { conversationId: request.sessionId }
             : {}),
-        }),
-        signal: AbortSignal.timeout(this.requestTimeoutMs),
-      });
+        },
+        idempotencyKey,
+      );
     } catch (error) {
       await this.db
         .update(agentExecutions)
         .set({
           status: 'unknown_submit_outcome',
-          lastError: error instanceof Error ? error.message.slice(0, 1000) : String(error),
+          lastError:
+            error instanceof Error ? error.message.slice(0, 1000) : String(error),
           updatedAt: new Date(),
         })
         .where(eq(agentExecutions.idempotencyKey, idempotencyKey));
@@ -237,7 +323,6 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
       const classified =
         error instanceof PlatformIntegrationError ? error : null;
       if (classified?.retryable) {
-        // 明确可重试的 HTTP 拒绝（如 429/503）未生成远端执行，删除占位以便 Conductor 安全重试
         await this.db
           .delete(agentExecutions)
           .where(eq(agentExecutions.idempotencyKey, idempotencyKey));
@@ -246,7 +331,10 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
           .update(agentExecutions)
           .set({
             status: 'failed',
-            lastError: error instanceof Error ? error.message.slice(0, 1000) : String(error),
+            lastError:
+              error instanceof Error
+                ? error.message.slice(0, 1000)
+                : String(error),
             updatedAt: new Date(),
           })
           .where(eq(agentExecutions.idempotencyKey, idempotencyKey));
@@ -254,13 +342,18 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
       throw error;
     }
 
-    const resultUrl = new URL(accepted.resultUrl, origin);
-    if (resultUrl.origin !== origin) {
-      throw new PlatformIntegrationError('CONTRACT_MISMATCH');
+    const origin = this.sdkBridge.getWorkbenchOrigin();
+    let resolvedResultUrl: string | null = null;
+    if (accepted.resultUrl && origin) {
+      const resultUrl = new URL(accepted.resultUrl, origin);
+      if (resultUrl.origin !== origin) {
+        throw new PlatformIntegrationError('CONTRACT_MISMATCH');
+      }
+      resolvedResultUrl = resultUrl.toString();
     }
 
     let resolvedStreamUrl: string | null = null;
-    if (accepted.streamUrl) {
+    if (accepted.streamUrl && origin) {
       const streamUrl = new URL(accepted.streamUrl, origin);
       if (streamUrl.origin !== origin) {
         throw new PlatformIntegrationError('CONTRACT_MISMATCH');
@@ -273,7 +366,7 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
       .set({
         remoteRunId: accepted.runId,
         conversationId: accepted.conversationId,
-        resultUrl: resultUrl.toString(),
+        resultUrl: resolvedResultUrl,
         streamUrl: resolvedStreamUrl,
         status: 'running',
         updatedAt: new Date(),
@@ -283,14 +376,29 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     return { executionId: accepted.runId, sessionId: accepted.conversationId };
   }
 
-  async getExecution(executionId: string): Promise<AgentExecutionResult> {
+  async getExecution(
+    executionId: string,
+    caller?: AgentCallerContext,
+  ): Promise<AgentExecutionResult> {
     const [state] = await this.db
       .select()
       .from(agentExecutions)
       .where(eq(agentExecutions.remoteRunId, executionId))
       .limit(1);
 
-    if (!state || !state.resultUrl) {
+    let response: Response;
+    if (isValidSdkId(executionId)) {
+      const api = await this.sdkBridge.resolveAgentPlatform(caller, [
+        'agents.invoke',
+      ]);
+      response = await api.getAgentRun(executionId);
+    } else if (state?.resultUrl) {
+      const token = await this.sdkBridge.getAppAccessToken(['agents.invoke']);
+      response = await fetch(state.resultUrl, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(this.requestTimeoutMs),
+      });
+    } else {
       return {
         executionId,
         status: 'failed',
@@ -298,11 +406,6 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
       };
     }
 
-    const token = await this.resolveAccessToken();
-    const response = await fetch(state.resultUrl, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(this.requestTimeoutMs),
-    });
     const result = await this.parseEnvelope(response, workbenchResultSchema);
     const usage =
       result.runUsage || result.conversationUsage
@@ -315,17 +418,19 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
         : undefined;
 
     if (result.status === 'completed') {
-      await this.db
-        .update(agentExecutions)
-        .set({
-          status: 'succeeded',
-          answer: result.answer ?? null,
-          modelName: result.modelName ?? null,
-          interactionRequired: Boolean(result.interactionRequired),
-          usage: usage ?? null,
-          updatedAt: new Date(),
-        })
-        .where(eq(agentExecutions.idempotencyKey, state.idempotencyKey));
+      if (state) {
+        await this.db
+          .update(agentExecutions)
+          .set({
+            status: 'succeeded',
+            answer: result.answer ?? null,
+            modelName: result.modelName ?? null,
+            interactionRequired: Boolean(result.interactionRequired),
+            usage: usage ?? null,
+            updatedAt: new Date(),
+          })
+          .where(eq(agentExecutions.idempotencyKey, state.idempotencyKey));
+      }
       return {
         executionId,
         status: 'succeeded',
@@ -338,17 +443,19 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     }
     if (result.status === 'failed') {
       const errorMsg = `Workbench Agent 执行失败 (runId=${result.runId})`;
-      await this.db
-        .update(agentExecutions)
-        .set({
-          status: 'failed',
-          answer: result.answer ?? null,
-          modelName: result.modelName ?? null,
-          usage: usage ?? null,
-          lastError: errorMsg,
-          updatedAt: new Date(),
-        })
-        .where(eq(agentExecutions.idempotencyKey, state.idempotencyKey));
+      if (state) {
+        await this.db
+          .update(agentExecutions)
+          .set({
+            status: 'failed',
+            answer: result.answer ?? null,
+            modelName: result.modelName ?? null,
+            usage: usage ?? null,
+            lastError: errorMsg,
+            updatedAt: new Date(),
+          })
+          .where(eq(agentExecutions.idempotencyKey, state.idempotencyKey));
+      }
       return {
         executionId,
         status: 'failed',
@@ -360,17 +467,19 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     }
     if (result.status === 'cancelled') {
       const errorMsg = `Workbench Agent 执行已取消 (runId=${result.runId})`;
-      await this.db
-        .update(agentExecutions)
-        .set({
-          status: 'cancelled',
-          answer: result.answer ?? null,
-          modelName: result.modelName ?? null,
-          usage: usage ?? null,
-          lastError: errorMsg,
-          updatedAt: new Date(),
-        })
-        .where(eq(agentExecutions.idempotencyKey, state.idempotencyKey));
+      if (state) {
+        await this.db
+          .update(agentExecutions)
+          .set({
+            status: 'cancelled',
+            answer: result.answer ?? null,
+            modelName: result.modelName ?? null,
+            usage: usage ?? null,
+            lastError: errorMsg,
+            updatedAt: new Date(),
+          })
+          .where(eq(agentExecutions.idempotencyKey, state.idempotencyKey));
+      }
       return {
         executionId,
         status: 'cancelled',
@@ -382,18 +491,20 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     }
     if (result.status === 'waiting_human' || result.interactionRequired) {
       const errorMsg = `Workbench Agent 要求人工交互确认 (runId=${result.runId})，入口 A 无法自动作答`;
-      await this.db
-        .update(agentExecutions)
-        .set({
-          status: 'failed',
-          answer: result.answer ?? null,
-          modelName: result.modelName ?? null,
-          interactionRequired: true,
-          usage: usage ?? null,
-          lastError: errorMsg,
-          updatedAt: new Date(),
-        })
-        .where(eq(agentExecutions.idempotencyKey, state.idempotencyKey));
+      if (state) {
+        await this.db
+          .update(agentExecutions)
+          .set({
+            status: 'failed',
+            answer: result.answer ?? null,
+            modelName: result.modelName ?? null,
+            interactionRequired: true,
+            usage: usage ?? null,
+            lastError: errorMsg,
+            updatedAt: new Date(),
+          })
+          .where(eq(agentExecutions.idempotencyKey, state.idempotencyKey));
+      }
       return {
         executionId,
         status: 'failed',
@@ -416,10 +527,12 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     }
 
     const unknownMsg = `Workbench Agent 返回未知状态: ${result.status}`;
-    await this.db
-      .update(agentExecutions)
-      .set({ status: 'failed', lastError: unknownMsg, updatedAt: new Date() })
-      .where(eq(agentExecutions.idempotencyKey, state.idempotencyKey));
+    if (state) {
+      await this.db
+        .update(agentExecutions)
+        .set({ status: 'failed', lastError: unknownMsg, updatedAt: new Date() })
+        .where(eq(agentExecutions.idempotencyKey, state.idempotencyKey));
+    }
     return {
       executionId,
       status: 'failed',
@@ -427,10 +540,85 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     };
   }
 
+  async cancelExecution(
+    executionId: string,
+    reason?: string,
+    caller?: AgentCallerContext,
+  ): Promise<void> {
+    if (!isValidSdkId(executionId)) {
+      throw new PlatformIntegrationError(
+        'CONTRACT_MISMATCH',
+        `无效的 Workbench 运行 ID: ${executionId}`,
+      );
+    }
+    const api = await this.sdkBridge.resolveAgentPlatform(caller, ['agents.invoke']);
+    const response = await api.cancelAgentRun(executionId, reason);
+    // 409 表示远端已经进入终态，幂等视为已取消/已结束
+    if (!response.ok && response.status !== 409) {
+      throw new PlatformIntegrationError(classifyHttpStatus(response.status));
+    }
+    await this.db
+      .update(agentExecutions)
+      .set({ status: 'cancelled', updatedAt: new Date() })
+      .where(eq(agentExecutions.remoteRunId, executionId));
+  }
+
+  async listExecutionEvents(
+    executionId: string,
+    options: { cursor?: string; limit?: number } = {},
+    caller?: AgentCallerContext,
+  ): Promise<AgentRunEventsPage> {
+    if (!isValidSdkId(executionId)) {
+      return { items: [], nextCursor: null, hasMore: false };
+    }
+    const api = await this.sdkBridge.resolveAgentPlatform(caller, ['agents.invoke']);
+    const response = await api.listAgentRunEvents(executionId, options);
+    const page = await this.parseEnvelope(response, workbenchRunEventsPageSchema);
+    const items: AgentStreamEvent[] = page.items.map(
+      (item) =>
+        ({
+          runId: executionId,
+          ...item,
+          type:
+            typeof item.type === 'string' && item.type.trim()
+              ? item.type
+              : 'run.snapshot',
+        }) as unknown as AgentStreamEvent,
+    );
+    return {
+      items,
+      nextCursor: page.nextCursor,
+      hasMore: page.hasMore,
+    };
+  }
+
   async *streamExecutionEvents(
     executionId: string,
     signal?: AbortSignal,
+    caller?: AgentCallerContext,
   ): AsyncIterable<AgentStreamEvent> {
+    if (isValidSdkId(executionId)) {
+      const api = await this.sdkBridge.resolveAgentPlatform(caller, [
+        'agents.invoke',
+      ]);
+      const response = await api.streamAgentRunEvents(
+        executionId,
+        undefined,
+        signal,
+      );
+      if (!response.ok) {
+        if (response.status === 404 || response.status === 501) {
+          throw new UnsupportedCapabilityError('agent.execution.stream');
+        }
+        throw new PlatformIntegrationError(classifyHttpStatus(response.status));
+      }
+      if (!response.body) {
+        throw new PlatformIntegrationError('CONTRACT_MISMATCH');
+      }
+      yield* parseSseEventStream(response.body, signal);
+      return;
+    }
+
     const [state] = await this.db
       .select()
       .from(agentExecutions)
@@ -447,7 +635,7 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
       throw new PlatformIntegrationError('CONTRACT_MISMATCH');
     }
 
-    const token = await this.resolveAccessToken();
+    const token = await this.sdkBridge.getAppAccessToken(['agents.invoke']);
     const response = await fetch(streamUrl, {
       headers: {
         Authorization: `Bearer ${token}`,
@@ -467,6 +655,74 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     }
 
     yield* parseSseEventStream(response.body, signal);
+  }
+
+  async listExecutionOutputs(
+    executionId: string,
+    options: { cursor?: string; limit?: number } = {},
+    caller?: AgentCallerContext,
+  ): Promise<AgentRunOutputsPage> {
+    if (!isValidSdkId(executionId)) {
+      return { items: [], nextCursor: null, hasMore: false };
+    }
+    const api = await this.sdkBridge.resolveAgentPlatform(caller, [
+      'agents.outputs.read',
+    ]);
+    const response = await api.listAgentRunOutputs(executionId, options);
+    const page = await this.parseEnvelope(response, workbenchOutputsPageSchema);
+    return {
+      items: page.items.map((item) => mapOutputSummary(item)),
+      nextCursor: page.nextCursor,
+      hasMore: page.hasMore,
+    };
+  }
+
+  async getOutput(
+    outputId: string,
+    caller?: AgentCallerContext,
+  ): Promise<AgentRunOutputSummary | null> {
+    if (!isValidSdkId(outputId)) return null;
+    const api = await this.sdkBridge.resolveAgentPlatform(caller, [
+      'agents.outputs.read',
+    ]);
+    const response = await api.getOutput(outputId);
+    if (response.status === 404) return null;
+    const item = await this.parseEnvelope(response, workbenchOutputItemSchema);
+    return mapOutputSummary(item, outputId);
+  }
+
+  async downloadOutput(
+    outputId: string,
+    signal?: AbortSignal,
+    caller?: AgentCallerContext,
+  ): Promise<AgentOutputDownload> {
+    if (!isValidSdkId(outputId)) {
+      throw new PlatformIntegrationError('CONTRACT_MISMATCH');
+    }
+    const api = await this.sdkBridge.resolveAgentPlatform(caller, [
+      'agents.outputs.read',
+    ]);
+    const response = await api.downloadOutput(outputId, signal);
+    if (!response.ok) {
+      throw new PlatformIntegrationError(classifyHttpStatus(response.status));
+    }
+    const contentType =
+      response.headers.get('content-type') || 'application/octet-stream';
+    const disposition = response.headers.get('content-disposition') ?? '';
+    const fileNameMatch = disposition.match(
+      /filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i,
+    );
+    const fileName = fileNameMatch
+      ? decodeURIComponent(fileNameMatch[1] ?? fileNameMatch[2])
+      : `output-${outputId}`;
+    const contentLength = response.headers.get('content-length');
+    const sizeBytes = contentLength ? Number(contentLength) : undefined;
+    return {
+      fileName,
+      mimeType: contentType,
+      sizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : undefined,
+      response,
+    };
   }
 
   private async parseEnvelope<T>(
@@ -492,4 +748,18 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     }
     return parsedData.data;
   }
+}
+
+function mapOutputSummary(
+  item: z.infer<typeof workbenchOutputItemSchema>,
+  fallbackId?: string,
+): AgentRunOutputSummary {
+  const outputId = item.outputId ?? item.id ?? fallbackId ?? '';
+  return {
+    outputId,
+    name: item.name ?? item.fileName ?? `output-${outputId}`,
+    mimeType: item.mimeType ?? item.contentType,
+    sizeBytes: item.sizeBytes ?? item.size,
+    createdAt: item.createdAt,
+  };
 }

@@ -30,9 +30,11 @@ export class AgentsController {
 
   @Get()
   @ApiOperation({ summary: '查询 Workbench 平台可用 Agent 目录' })
-  async listAgents() {
+  async listAgents(@Req() req: WorkbenchAuthenticatedRequest) {
     try {
-      const agents = await this.workbench.listAgents();
+      const agents = await this.workbench.listAgents({
+        userContext: req.workbenchUserContext,
+      });
       return agents.map((agent) => ({
         code: agent.id,
         name: agent.name,

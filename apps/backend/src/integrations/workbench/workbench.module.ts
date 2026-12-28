@@ -1,6 +1,7 @@
 import { Global, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DiscoveryModule } from '@nestjs/core';
+import { WorkbenchClient } from '@basilos-ai/workbench-sdk';
 import { DeepSeekAgentAdapter } from './deepseek.adapter.js';
 import { WorkbenchAuthGuard } from './workbench-auth.guard.js';
 import { WorkbenchController } from './workbench.controller.js';
@@ -15,14 +16,49 @@ import {
 
 /**
  * Workbench 统一集成模块：
- * - WORKBENCH_PLATFORM_PORT：统一提供 SSO 身份识别、网关鉴权、用户同步、应用 Token、Open API 声明与能力调用；
- * - WORKBENCH_PORT：默认使用 Workbench 平台入口 A；仅在显式配置 AGENT_PROVIDER=deepseek 时启用本地 LLM 闭环验证。
+ * - WorkbenchClient：供官方 @ExposeApi / WorkbenchGuard 注入使用；
+ * - WORKBENCH_PLATFORM_PORT：统一提供 SSO 身份识别、网关鉴权、用户同步、应用 Token、Open API、离线委托与站内信；
+ * - WORKBENCH_PORT：默认使用 Workbench 平台官方 SDK；仅在显式配置 AGENT_PROVIDER=deepseek 时启用本地 LLM 闭环验证。
  */
 @Global()
 @Module({
   imports: [DiscoveryModule],
   controllers: [WorkbenchController],
   providers: [
+    {
+      provide: WorkbenchClient,
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => {
+        const rawOrigin = (config.get<string>('WORKBENCH_ORIGIN') ?? '').trim();
+        const url = rawOrigin ? new URL(rawOrigin).origin : 'https://workbench.local';
+        const parsed = new URL(url);
+        const allowInsecureLocalhost =
+          parsed.protocol === 'http:' &&
+          (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+        const appId = (
+          config.get<string>('WORKBENCH_APP_ID') ?? 'workbench-workflow'
+        ).trim();
+        const appSecret = (config.get<string>('WORKBENCH_APP_SECRET') ?? '').trim();
+        const audience = (
+          config.get<string>('WORKBENCH_AUDIENCE') ?? 'workbench'
+        ).trim();
+        const timeoutMsRaw = Number(
+          config.get<string>('WORKBENCH_TIMEOUT_MS') ?? '15000',
+        );
+        return new WorkbenchClient({
+          url,
+          audience,
+          ...(appId && appSecret
+            ? { credentials: { clientId: appId, clientSecret: appSecret } }
+            : {}),
+          timeoutMs:
+            Number.isFinite(timeoutMsRaw) && timeoutMsRaw > 0
+              ? timeoutMsRaw
+              : 15000,
+          allowInsecureLocalhost,
+        });
+      },
+    },
     WorkbenchSdkBridge,
     WorkbenchAuthGuard,
     WorkbenchOpenApiGuard,
@@ -40,12 +76,15 @@ import {
         platform: WorkbenchPlatformAdapter,
         deepseek: DeepSeekAgentAdapter,
       ): WorkbenchPort => {
-        const provider = (config.get<string>('AGENT_PROVIDER') ?? '').trim().toLowerCase();
+        const provider = (config.get<string>('AGENT_PROVIDER') ?? '')
+          .trim()
+          .toLowerCase();
         return provider === 'deepseek' ? deepseek : platform;
       },
     },
   ],
   exports: [
+    WorkbenchClient,
     WORKBENCH_PORT,
     WORKBENCH_PLATFORM_PORT,
     WorkbenchSdkBridge,

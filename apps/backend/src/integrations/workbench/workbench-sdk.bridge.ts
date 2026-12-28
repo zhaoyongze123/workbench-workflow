@@ -8,13 +8,17 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { eq } from 'drizzle-orm';
+import { z } from 'zod';
 import {
   SDK_VERSION,
   WorkbenchClient,
   WorkbenchError,
+  platform as sdkPlatform,
   receiveUserSync,
   type Actor,
   type AuthorizationRequirements,
+  type GatewayUserContext,
+  type InboxUpdate,
   type UserSyncRequest,
 } from '@basilos-ai/workbench-sdk';
 import { DATABASE, type Database } from '../../common/database/database.module.js';
@@ -25,25 +29,111 @@ import {
 } from './platform-error.js';
 import {
   UnsupportedCapabilityError,
+  type AgentCallerContext,
+  type InboxExecutionAttempt,
+  type InboxNotificationCardParams,
   type InboxNotificationReceipt,
-  type OfflineDelegationGrant,
+  type OfflineDelegationDetailView,
+  type OfflineDelegationRequestView,
+  type OfflineDelegationStatusView,
   type PlatformEventSubscription,
   type SyncedWorkbenchUser,
   type WorkbenchAppCapability,
   type WorkbenchAppManifest,
   type WorkbenchCapabilityReadinessItem,
+  type WorkbenchOrgDepartment,
+  type WorkbenchOrgRole,
+  type WorkbenchOrgUser,
   type WorkbenchPlatformPort,
   type WorkbenchUserIdentity,
 } from './workbench.port.js';
 
 const GATEWAY_TIMESTAMP_SKEW_MS = 5 * 60 * 1000;
 
+const idStringSchema = z.union([z.string(), z.number()]).transform(String);
+
+const envelopeSchema = z.object({
+  code: z.number(),
+  message: z.string().optional(),
+  data: z.unknown(),
+});
+
+const delegationRequestCreateSchema = z.object({
+  requestId: z.string().min(1),
+  expiresAt: z.string().optional(),
+});
+
+const delegationStatusSchema = z.object({
+  status: z.enum(['pending', 'approved', 'expired', 'revoked']),
+  userId: idStringSchema.nullable().optional().default(null),
+  grantId: z.string().nullable().optional().default(null),
+  scopes: z.array(z.string()).default([]),
+  expiresAt: z.string().nullable().optional().default(null),
+});
+
+const delegationDetailSchema = z.object({
+  grantId: z.string().min(1),
+  status: z.string().min(1),
+  scopes: z.array(z.string()).default([]),
+  expiresAt: z.string().nullable().optional().default(null),
+});
+
+const notificationReceiptSchema = z.object({
+  notificationId: idStringSchema,
+  acceptedAt: z.string().optional(),
+});
+
+const inboxExecutionAttemptSchema = z.object({
+  version: z.number().int(),
+  status: z.string(),
+  recipientUserId: idStringSchema.nullable().optional().default(null),
+  actionExecutionId: z.string().nullable().optional().default(null),
+  outcome: z.string().nullable().optional().default(null),
+});
+
+const orgUserSchema = z.object({
+  userId: idStringSchema,
+  username: z.string().optional(),
+  displayName: z.string().optional(),
+  name: z.string().optional(),
+  email: z.string().optional(),
+});
+
+const orgUsersPageSchema = z.object({
+  items: z.array(orgUserSchema),
+  nextCursor: z.string().nullable().optional().default(null),
+});
+
+const orgDepartmentSchema = z.object({
+  departmentId: idStringSchema.optional(),
+  id: idStringSchema.optional(),
+  name: z.string(),
+  parentId: idStringSchema.nullable().optional().default(null),
+});
+
+const orgDepartmentsPageSchema = z.object({
+  items: z.array(orgDepartmentSchema),
+  nextCursor: z.string().nullable().optional().default(null),
+});
+
+const orgRoleSchema = z.object({
+  roleId: idStringSchema.optional(),
+  id: idStringSchema.optional(),
+  name: z.string(),
+  description: z.string().optional(),
+});
+
+const orgRolesResponseSchema = z.union([
+  z.array(orgRoleSchema),
+  z.object({ items: z.array(orgRoleSchema) }),
+]);
+
 /**
  * Workbench SDK 平台集成桥接服务：
  * - 基于官方 @basilos-ai/workbench-sdk 承载应用 Token 管理、网关浏览器身份校验、
- *   Open API Scope 网关校验与官方用户同步协议（持久化至 PostgreSQL workbench_users）；
+ *   Open API Scope 网关校验、官方用户同步协议、离线委托、组织目录与交互式站内信；
  * - 鉴权默认 fail-closed，仅在非生产环境显式配置 WORKBENCH_DEV_AUTH_BYPASS=true 时允许本地开发放行；
- * - 尚未开放的平台能力严格通过 UnsupportedCapabilityError 显式报告，不伪造结果。
+ * - 尚未开放的统一事件中心（CAP-07）严格通过 UnsupportedCapabilityError 显式报告，不伪造结果。
  */
 @Injectable()
 export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
@@ -77,6 +167,10 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     );
   }
 
+  getWorkbenchOrigin(): string | null {
+    return this.originOrNull;
+  }
+
   private get originOrNull(): string | null {
     const raw = (this.config.get<string>('WORKBENCH_ORIGIN') ?? '').trim();
     if (!raw) return null;
@@ -90,7 +184,10 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
   private requireOrigin(): string {
     const origin = this.originOrNull;
     if (!origin) {
-      throw new Error('未配置 WORKBENCH_ORIGIN，无法访问 Workbench 平台接口');
+      throw new PlatformIntegrationError(
+        'APP_UNAUTHORIZED',
+        '未配置 WORKBENCH_ORIGIN，无法访问 Workbench 平台接口',
+      );
     }
     return origin;
   }
@@ -155,6 +252,50 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     return client;
   }
 
+  requireSdkClient(): WorkbenchClient {
+    this.requireOrigin();
+    const client = this.getSdkClient();
+    if (!client) {
+      throw new PlatformIntegrationError(
+        'APP_UNAUTHORIZED',
+        '尚未配置 Workbench 平台地址，无法调用平台接口',
+      );
+    }
+    return client;
+  }
+
+  getServicePlatform() {
+    const sdk = this.requireSdkClient();
+    return sdkPlatform(sdk.asService());
+  }
+
+  async resolveAgentPlatform(
+    caller?: AgentCallerContext,
+    scopes: string[] = ['agents.invoke'],
+  ) {
+    const sdk = this.requireSdkClient();
+    if (caller?.offlineGrantId) {
+      const delegated = await sdk.asDelegatedUser(caller.offlineGrantId, scopes);
+      return sdkPlatform(delegated);
+    }
+    if (caller?.userContext && caller.userContext.expiresAt > Date.now()) {
+      return sdkPlatform(sdk.asUser(caller.userContext));
+    }
+    return sdkPlatform(sdk.asService());
+  }
+
+  async tryReadUserContext(
+    headers: Record<string, string | string[] | undefined>,
+  ): Promise<GatewayUserContext | null> {
+    const sdkClient = this.getSdkClient();
+    if (!sdkClient) return null;
+    try {
+      return await sdkClient.readUserContext(headers);
+    } catch {
+      return null;
+    }
+  }
+
   getAppManifest(): WorkbenchAppManifest {
     return {
       appId: this.appId,
@@ -164,7 +305,16 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
       requiredPlatformScopes: [
         'openid',
         'profile',
+        'agents.read',
         'agents.invoke',
+        'agents.outputs.read',
+        'delegations.manage',
+        'notifications.send',
+        'notifications.interact',
+        'notifications.update',
+        'users.read',
+        'departments.read',
+        'roles.read',
         'apps.capabilities.discover',
         'apps.capabilities.invoke',
       ],
@@ -188,6 +338,11 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
           scope: 'workflow:human-tasks:complete',
           description: '提交人工审批、信息补充或处理结果以恢复流程执行',
           endpoints: ['POST /api/runs/:runId/human-tasks/:taskId/complete'],
+        },
+        {
+          scope: 'workflow.execute',
+          description: '在 Workbench 交互式站内信卡片中重试失败的工作流运行',
+          endpoints: ['POST /api/open/notifications/runs/retry'],
         },
         {
           scope: 'users.sync',
@@ -251,35 +406,35 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
         name: '开放 API 与 Scope 校验',
         category: 'sdk_direct',
         status: 'configured',
-        note: '已通过 WorkbenchOpenApiGuard 对 /api/open/capabilities/* 强制校验调用主体与 Scope',
+        note: '已通过 WorkbenchOpenApiGuard 与 @ExposeApi 对外开放能力及站内信重试接口',
       },
       {
         key: 'agent_runtime',
-        name: 'Agent Runtime',
-        category: 'adapter_ready',
-        status: hasOrigin ? 'configured' : 'awaiting_env',
-        note: '已建立 WORKBENCH_PORT 统一适配层与 PostgreSQL 执行关联持久化；目录、取消与用户委托待平台开放',
+        name: 'Agent 目录、执行、取消与产物',
+        category: 'sdk_direct',
+        status: hasOrigin && hasAppCreds ? 'configured' : 'awaiting_env',
+        note: '已全面迁移至官方 platform(caller) SDK，支持目录查询、执行、取消、SSE 事件流与产物下载',
       },
       {
         key: 'offline_delegation',
         name: '离线用户委托',
-        category: 'unsupported',
-        status: 'unsupported',
-        note: '待平台与 SDK 扩展（显式返回 UnsupportedCapabilityError）',
-      },
-      {
-        key: 'event_center',
-        name: '事件中心',
-        category: 'unsupported',
-        status: 'unsupported',
-        note: '待平台开发（显式返回 UnsupportedCapabilityError）',
+        category: 'sdk_direct',
+        status: hasOrigin && hasAppCreds ? 'configured' : 'awaiting_env',
+        note: '已接入官方 createOfflineDelegation / requestBackgroundAccess / asDelegatedUser 后台换票',
       },
       {
         key: 'inbox_notification',
-        name: '站内信发送',
+        name: '交互式站内信与组织目录',
+        category: 'sdk_direct',
+        status: hasOrigin && hasAppCreds ? 'configured' : 'awaiting_env',
+        note: '已接入官方失败通知 Action Card 发送、回调处理与对账能力',
+      },
+      {
+        key: 'event_center',
+        name: '统一事件中心',
         category: 'unsupported',
         status: 'unsupported',
-        note: '待平台开发（显式返回 UnsupportedCapabilityError）',
+        note: '待平台开发（CAP-07 P2，显式返回 UnsupportedCapabilityError）',
       },
     ];
   }
@@ -699,14 +854,7 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
   async discoverAppCapabilities(
     appKey?: string,
   ): Promise<WorkbenchAppCapability[]> {
-    this.requireOrigin();
-    const sdkClient = this.getSdkClient();
-    if (!sdkClient) {
-      throw new PlatformIntegrationError(
-        'APP_UNAUTHORIZED',
-        '尚未配置 Workbench 平台地址，无法发现应用能力',
-      );
-    }
+    const sdkClient = this.requireSdkClient();
     const entries = await sdkClient.catalog('application');
     const capabilities: WorkbenchAppCapability[] = [];
     for (const entry of entries) {
@@ -729,18 +877,14 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     input: Record<string, unknown>;
     idempotencyKey?: string;
   }): Promise<unknown> {
-    this.requireOrigin();
-    const sdkClient = this.getSdkClient();
-    if (!sdkClient) {
-      throw new PlatformIntegrationError(
-        'APP_UNAUTHORIZED',
-        '尚未配置 Workbench 平台地址，无法调用应用能力',
-      );
-    }
+    const sdkClient = this.requireSdkClient();
     const response = await sdkClient
       .asService()
       .callAction(params.appKey, params.capabilityKey, {
         body: params.input,
+        ...(params.idempotencyKey
+          ? { idempotencyKey: params.idempotencyKey }
+          : {}),
       });
     if (!response.ok) {
       throw new PlatformIntegrationError(classifyHttpStatus(response.status));
@@ -753,15 +897,141 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
   }
 
   // -------------------------------------------------------------------------
-  // 以下平台能力尚未开放，按约束统一显式抛出 UnsupportedCapabilityError，不伪造结果
+  // CAP-04：离线用户委托（官方 SDK platform(sdk.asService())）
   // -------------------------------------------------------------------------
 
-  requestOfflineDelegation(
-    _userId: string,
-    _scopes: string[],
-  ): Promise<OfflineDelegationGrant> {
-    return Promise.reject(new UnsupportedCapabilityError('auth.delegation.offline'));
+  async createOfflineDelegation(params: {
+    description: string;
+    resourceRef?: string;
+    scopes: string[];
+    expiresInDays?: 7 | 30 | 90 | 180;
+  }): Promise<OfflineDelegationRequestView> {
+    const res = await this.getServicePlatform().createOfflineDelegation(params);
+    return this.parseEnvelope(res, delegationRequestCreateSchema);
   }
+
+  async getDelegationRequest(
+    requestId: string,
+  ): Promise<OfflineDelegationStatusView> {
+    const res = await this.getServicePlatform().getDelegationRequest(requestId);
+    return this.parseEnvelope(res, delegationStatusSchema);
+  }
+
+  async getOfflineDelegation(
+    grantId: string,
+  ): Promise<OfflineDelegationDetailView> {
+    const res = await this.getServicePlatform().getOfflineDelegation(grantId);
+    return this.parseEnvelope(res, delegationDetailSchema);
+  }
+
+  async revokeOfflineDelegation(grantId: string): Promise<void> {
+    const res = await this.getServicePlatform().revokeOfflineDelegation(grantId);
+    if (!res.ok) {
+      throw new PlatformIntegrationError(classifyHttpStatus(res.status));
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // CAP-06：交互式站内信与组织架构目录
+  // -------------------------------------------------------------------------
+
+  async sendInboxNotification(
+    params: InboxNotificationCardParams,
+    idempotencyKey: string,
+  ): Promise<InboxNotificationReceipt> {
+    const res = await this.getServicePlatform().sendInboxNotification(
+      params,
+      idempotencyKey,
+    );
+    const data = await this.parseEnvelope(res, notificationReceiptSchema);
+    return {
+      notificationId: data.notificationId,
+      acceptedAt: data.acceptedAt ?? new Date().toISOString(),
+    };
+  }
+
+  async updateInboxNotification(
+    notificationId: string,
+    body: InboxUpdate,
+  ): Promise<void> {
+    const res = await this.getServicePlatform().updateInboxNotification(
+      notificationId,
+      body,
+    );
+    if (!res.ok) {
+      throw new PlatformIntegrationError(classifyHttpStatus(res.status));
+    }
+  }
+
+  async listInboxExecutions(
+    notificationId: string,
+  ): Promise<InboxExecutionAttempt[]> {
+    const res = await this.getServicePlatform().listInboxExecutions(notificationId);
+    return this.parseEnvelope(res, z.array(inboxExecutionAttemptSchema));
+  }
+
+  async listOrgUsers(
+    options: { keyword?: string; cursor?: string; limit?: number } = {},
+  ): Promise<{ items: WorkbenchOrgUser[]; nextCursor: string | null }> {
+    const res = await this.getServicePlatform().listUsers(options);
+    const page = await this.parseEnvelope(res, orgUsersPageSchema);
+    return {
+      items: page.items.map((u) => ({
+        userId: u.userId,
+        username: u.username,
+        displayName: u.displayName ?? u.name ?? u.username ?? u.userId,
+        email: u.email,
+      })),
+      nextCursor: page.nextCursor,
+    };
+  }
+
+  async listOrgDepartments(
+    options: { keyword?: string; cursor?: string; limit?: number } = {},
+  ): Promise<{ items: WorkbenchOrgDepartment[]; nextCursor: string | null }> {
+    const res = await this.getServicePlatform().listDepartments(options);
+    const page = await this.parseEnvelope(res, orgDepartmentsPageSchema);
+    return {
+      items: page.items.map((d) => ({
+        departmentId: d.departmentId ?? d.id ?? d.name,
+        name: d.name,
+        parentId: d.parentId,
+      })),
+      nextCursor: page.nextCursor,
+    };
+  }
+
+  async listOrgRoles(): Promise<WorkbenchOrgRole[]> {
+    const res = await this.getServicePlatform().listRoles();
+    const raw = await this.parseEnvelope(res, orgRolesResponseSchema);
+    const items = Array.isArray(raw) ? raw : raw.items;
+    return items.map((r) => ({
+      roleId: r.roleId ?? r.id ?? r.name,
+      name: r.name,
+      description: r.description,
+    }));
+  }
+
+  async listOrgRoleUsers(
+    roleId: string,
+    options: { keyword?: string; cursor?: string; limit?: number } = {},
+  ): Promise<{ items: WorkbenchOrgUser[]; nextCursor: string | null }> {
+    const res = await this.getServicePlatform().listRoleUsers(roleId, options);
+    const page = await this.parseEnvelope(res, orgUsersPageSchema);
+    return {
+      items: page.items.map((u) => ({
+        userId: u.userId,
+        username: u.username,
+        displayName: u.displayName ?? u.name ?? u.username ?? u.userId,
+        email: u.email,
+      })),
+      nextCursor: page.nextCursor,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // CAP-07：统一事件中心（P2，平台暂未交付，保持显式 UnsupportedCapabilityError）
+  // -------------------------------------------------------------------------
 
   subscribePlatformEvent(
     _eventType: string,
@@ -769,14 +1039,28 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     return Promise.reject(new UnsupportedCapabilityError('events.center'));
   }
 
-  sendInboxNotification(_params: {
-    kind?: 'notification' | 'action_card';
-    recipientUsers: string[];
-    title: string;
-    content: string;
-    actionUrl?: string;
-  }): Promise<InboxNotificationReceipt> {
-    return Promise.reject(new UnsupportedCapabilityError('inbox.notify'));
+  private async parseEnvelope<T>(
+    response: Response,
+    dataSchema: z.ZodType<T>,
+  ): Promise<T> {
+    if (!response.ok) {
+      throw new PlatformIntegrationError(classifyHttpStatus(response.status));
+    }
+    let rawJson: unknown;
+    try {
+      rawJson = await response.json();
+    } catch {
+      throw new WorkbenchError('invalid_response', 'Invalid Workbench response');
+    }
+    const envelope = envelopeSchema.safeParse(rawJson);
+    if (!envelope.success || envelope.data.code !== 0) {
+      throw new PlatformIntegrationError('CONTRACT_MISMATCH');
+    }
+    const parsedData = dataSchema.safeParse(envelope.data.data);
+    if (!parsedData.success) {
+      throw new PlatformIntegrationError('CONTRACT_MISMATCH');
+    }
+    return parsedData.data;
   }
 }
 

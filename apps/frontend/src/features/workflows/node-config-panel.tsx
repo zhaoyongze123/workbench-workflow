@@ -74,6 +74,8 @@ import { NodePinPanel } from './components/node-pin-panel'
 import { SchemaBuilder } from './components/schema-builder'
 import { TemplateBadgeTextarea } from './components/template-badge-textarea'
 import { WorkflowCapabilitySection } from './components/workflow-capability-section'
+import { WorkflowDelegationSection } from './components/workflow-delegation-section'
+import { WorkflowNotificationSection } from './components/workflow-notification-section'
 import { AgentInputConfigSection } from './config/agent-input-config'
 import { ConditionBranchesEditor } from './config/condition-branches-editor'
 import { EndOutputsEditor } from './config/end-outputs-editor'
@@ -825,6 +827,14 @@ export function NodeConfigPanel({
             workflowId={workflowId}
             workflowName={workflowName}
           />
+
+          <Separator />
+
+          <WorkflowDelegationSection workflowId={workflowId} />
+
+          <Separator />
+
+          <WorkflowNotificationSection workflowId={workflowId} />
 
           <Separator />
 

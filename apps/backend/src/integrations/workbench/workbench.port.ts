@@ -1,4 +1,10 @@
-import type { UserSyncRequest } from '@basilos-ai/workbench-sdk';
+import type {
+  GatewayUserContext,
+  InboxAction,
+  InboxNotification,
+  InboxUpdate,
+  UserSyncRequest,
+} from '@basilos-ai/workbench-sdk';
 import type { SchemaField } from '@workbench-workflow/contracts';
 import type { AgentStreamEvent } from './agent-sse-parser.js';
 
@@ -11,6 +17,14 @@ export interface AgentSummary {
   id: string;
   name: string;
   description?: string;
+  status?: 'active' | 'disabled' | 'archived';
+  version?: string;
+  supportsConversation?: boolean;
+}
+
+export interface AgentCallerContext {
+  userContext?: GatewayUserContext | null;
+  offlineGrantId?: string | null;
 }
 
 export interface AgentExecutionRequest {
@@ -69,6 +83,33 @@ export interface AgentExecutionResult {
   error?: string;
 }
 
+export interface AgentRunEventsPage {
+  items: AgentStreamEvent[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+export interface AgentRunOutputSummary {
+  outputId: string;
+  name: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  createdAt?: string;
+}
+
+export interface AgentRunOutputsPage {
+  items: AgentRunOutputSummary[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+export interface AgentOutputDownload {
+  fileName: string;
+  mimeType: string;
+  sizeBytes?: number;
+  response: Response;
+}
+
 export interface WorkbenchUserIdentity {
   userId: string;
   username: string;
@@ -123,11 +164,24 @@ export interface WorkbenchCapabilityReadinessItem {
   note: string;
 }
 
-export interface OfflineDelegationGrant {
-  userId: string;
-  scopes: string[];
-  grantedAt: string;
+export interface OfflineDelegationRequestView {
+  requestId: string;
   expiresAt?: string;
+}
+
+export interface OfflineDelegationStatusView {
+  status: 'pending' | 'approved' | 'expired' | 'revoked';
+  userId: string | null;
+  grantId: string | null;
+  scopes: string[];
+  expiresAt: string | null;
+}
+
+export interface OfflineDelegationDetailView {
+  grantId: string;
+  status: string;
+  scopes: string[];
+  expiresAt: string | null;
 }
 
 export interface PlatformEventSubscription {
@@ -137,8 +191,39 @@ export interface PlatformEventSubscription {
 }
 
 export interface InboxNotificationReceipt {
-  messageId: string;
+  notificationId: string;
   acceptedAt: string;
+}
+
+export type InboxNotificationCardParams = InboxNotification & {
+  actions?: InboxAction[];
+};
+
+export interface InboxExecutionAttempt {
+  version: number;
+  status: string;
+  recipientUserId: string | null;
+  actionExecutionId: string | null;
+  outcome: string | null;
+}
+
+export interface WorkbenchOrgUser {
+  userId: string;
+  username?: string;
+  displayName: string;
+  email?: string;
+}
+
+export interface WorkbenchOrgDepartment {
+  departmentId: string;
+  name: string;
+  parentId?: string | null;
+}
+
+export interface WorkbenchOrgRole {
+  roleId: string;
+  name: string;
+  description?: string;
 }
 
 /**
@@ -147,21 +232,55 @@ export interface InboxNotificationReceipt {
  * 平台未开放的能力通过 UnsupportedCapabilityError 显式暴露，不伪造实现。
  */
 export interface WorkbenchPort {
-  listAgents(): Promise<AgentSummary[]>;
-  getAgent(agentId: string): Promise<AgentSummary | null>;
-  executeAgent(request: AgentExecutionRequest): Promise<AgentExecutionHandle>;
-  getExecution(executionId: string): Promise<AgentExecutionResult>;
-  cancelExecution(executionId: string): Promise<void>;
+  listAgents(caller?: AgentCallerContext): Promise<AgentSummary[]>;
+  getAgent(
+    agentId: string,
+    caller?: AgentCallerContext,
+  ): Promise<AgentSummary | null>;
+  executeAgent(
+    request: AgentExecutionRequest,
+    caller?: AgentCallerContext,
+  ): Promise<AgentExecutionHandle>;
+  getExecution(
+    executionId: string,
+    caller?: AgentCallerContext,
+  ): Promise<AgentExecutionResult>;
+  cancelExecution(
+    executionId: string,
+    reason?: string,
+    caller?: AgentCallerContext,
+  ): Promise<void>;
+  listExecutionEvents?(
+    executionId: string,
+    options?: { cursor?: string; limit?: number },
+    caller?: AgentCallerContext,
+  ): Promise<AgentRunEventsPage>;
   streamExecutionEvents?(
     executionId: string,
     signal?: AbortSignal,
+    caller?: AgentCallerContext,
   ): AsyncIterable<AgentStreamEvent>;
+  listExecutionOutputs?(
+    executionId: string,
+    options?: { cursor?: string; limit?: number },
+    caller?: AgentCallerContext,
+  ): Promise<AgentRunOutputsPage>;
+  getOutput?(
+    outputId: string,
+    caller?: AgentCallerContext,
+  ): Promise<AgentRunOutputSummary | null>;
+  downloadOutput?(
+    outputId: string,
+    signal?: AbortSignal,
+    caller?: AgentCallerContext,
+  ): Promise<AgentOutputDownload>;
 }
 
 /**
- * Workbench 平台统一集成适配口（对齐 Workbench SDK 能力面）：
- * - 已接入层：SSO 身份识别、网关鉴权、官方用户同步协议、应用 Token 管理、Open API Scope 声明与校验；
- * - 未开放层：用户/角色目录查询、离线用户委托、事件中心、站内信发送，定义完整业务契约并统一抛出 UnsupportedCapabilityError。
+ * Workbench 平台统一集成适配口（对齐 Workbench SDK 0.1.0-beta.12 能力面）：
+ * - 已接入层：SSO 身份识别、网关鉴权、官方用户同步协议、应用 Token 管理、
+ *   Open API Scope 声明与校验、组织目录查询、离线用户委托、交互式站内信；
+ * - 未开放层：统一事件中心（CAP-07），保留完整契约并抛出 UnsupportedCapabilityError。
  */
 export interface WorkbenchPlatformPort {
   getAppManifest(): WorkbenchAppManifest;
@@ -183,20 +302,42 @@ export interface WorkbenchPlatformPort {
     input: Record<string, unknown>;
     idempotencyKey?: string;
   }): Promise<unknown>;
-  requestOfflineDelegation(
-    userId: string,
-    scopes: string[],
-  ): Promise<OfflineDelegationGrant>;
+  createOfflineDelegation(params: {
+    description: string;
+    resourceRef?: string;
+    scopes: string[];
+    expiresInDays?: 7 | 30 | 90 | 180;
+  }): Promise<OfflineDelegationRequestView>;
+  getDelegationRequest(requestId: string): Promise<OfflineDelegationStatusView>;
+  getOfflineDelegation(grantId: string): Promise<OfflineDelegationDetailView>;
+  revokeOfflineDelegation(grantId: string): Promise<void>;
+  sendInboxNotification(
+    params: InboxNotificationCardParams,
+    idempotencyKey: string,
+  ): Promise<InboxNotificationReceipt>;
+  updateInboxNotification(
+    notificationId: string,
+    body: InboxUpdate,
+  ): Promise<void>;
+  listInboxExecutions(notificationId: string): Promise<InboxExecutionAttempt[]>;
+  listOrgUsers(options?: {
+    keyword?: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<{ items: WorkbenchOrgUser[]; nextCursor: string | null }>;
+  listOrgDepartments(options?: {
+    keyword?: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<{ items: WorkbenchOrgDepartment[]; nextCursor: string | null }>;
+  listOrgRoles(): Promise<WorkbenchOrgRole[]>;
+  listOrgRoleUsers(
+    roleId: string,
+    options?: { keyword?: string; cursor?: string; limit?: number },
+  ): Promise<{ items: WorkbenchOrgUser[]; nextCursor: string | null }>;
   subscribePlatformEvent(
     eventType: string,
   ): Promise<PlatformEventSubscription>;
-  sendInboxNotification(params: {
-    kind?: 'notification' | 'action_card';
-    recipientUsers: string[];
-    title: string;
-    content: string;
-    actionUrl?: string;
-  }): Promise<InboxNotificationReceipt>;
 }
 
 export class UnsupportedCapabilityError extends Error {

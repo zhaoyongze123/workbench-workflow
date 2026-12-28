@@ -29,6 +29,13 @@ export type PublishedWorkflowSnapshot = {
 
 export type WorkflowConcurrencyPolicy = 'allow' | 'reject';
 
+export type WorkflowFailureNotificationConfig = {
+  enabled: boolean;
+  completionMode: 'shared' | 'individual';
+  recipientUsers: string[];
+  recipientRoleIds: string[];
+};
+
 /**
  * 工作流草稿与发布快照。
  * 草稿与正式版本严格分离：正式运行只读取 publishedSnapshot 与 publishedVersion。
@@ -53,6 +60,8 @@ export const workflows = pgTable(
       .$type<WorkflowConcurrencyPolicy>()
       .notNull()
       .default('allow'),
+    failureNotificationConfig: jsonb('failure_notification_config')
+      .$type<WorkflowFailureNotificationConfig | null>(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -376,5 +385,104 @@ export const triggerScheduleSlots = pgTable(
       name: 'trigger_schedule_slots_pk',
       columns: [table.triggerId, table.slotMinute],
     }),
+  ],
+);
+
+export type WorkflowDelegationStatus =
+  | 'pending'
+  | 'approved'
+  | 'expired'
+  | 'revoked'
+  | 'invalid';
+
+/**
+ * CAP-04 离线用户委托授权记录：
+ * 绑定 workflowId 与 ownerUserId，仅保存经用户本人确认的 grantId 与到期时间，不存储登录令牌。
+ */
+export const workflowDelegations = pgTable(
+  'workflow_delegations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .references(() => workflows.id, { onDelete: 'cascade' }),
+    ownerUserId: varchar('owner_user_id', { length: 120 }).notNull(),
+    requestId: varchar('request_id', { length: 120 }).notNull().unique(),
+    grantId: varchar('grant_id', { length: 120 }),
+    status: varchar('status', { length: 24 })
+      .$type<WorkflowDelegationStatus>()
+      .notNull()
+      .default('pending'),
+    requestedScopes: jsonb('requested_scopes').$type<string[]>().notNull().default([]),
+    grantedScopes: jsonb('granted_scopes').$type<string[]>().notNull().default([]),
+    description: varchar('description', { length: 500 }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    lastError: varchar('last_error', { length: 1000 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('workflow_delegations_wf_status_idx').on(table.workflowId, table.status),
+    index('workflow_delegations_owner_status_idx').on(table.ownerUserId, table.status),
+  ],
+);
+
+export type InboxNotificationStatus =
+  | 'sent'
+  | 'completed'
+  | 'expired'
+  | 'uncertain'
+  | 'failed';
+
+/**
+ * CAP-06 交互式站内信发送记录（用于失败通知去重、卡片状态追踪与异常对账）。
+ */
+export const inboxNotificationRecords = pgTable(
+  'inbox_notification_records',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .references(() => workflows.id, { onDelete: 'cascade' }),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => workflowRuns.id, { onDelete: 'cascade' }),
+    notificationId: varchar('notification_id', { length: 120 }),
+    idempotencyKey: varchar('idempotency_key', { length: 128 }).notNull().unique(),
+    completionMode: varchar('completion_mode', { length: 24 })
+      .$type<'shared' | 'individual'>()
+      .notNull()
+      .default('shared'),
+    status: varchar('status', { length: 24 })
+      .$type<InboxNotificationStatus>()
+      .notNull()
+      .default('sent'),
+    recipientUsers: jsonb('recipient_users').$type<string[]>().notNull().default([]),
+    lastError: varchar('last_error', { length: 1000 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('inbox_notification_records_run_idx').on(table.runId),
+  ],
+);
+
+/**
+ * CAP-06 交互式站内信 Action 回调幂等执行记录：
+ * 以网关透传的 Idempotency-Key 作为 actionExecutionId 防重并支持对账核查。
+ */
+export const inboxActionExecutions = pgTable(
+  'inbox_action_executions',
+  {
+    actionExecutionId: varchar('action_execution_id', { length: 128 }).primaryKey(),
+    runId: uuid('run_id').notNull(),
+    actorUserId: varchar('actor_user_id', { length: 120 }).notNull(),
+    actionKey: varchar('action_key', { length: 120 }).notNull(),
+    reason: text('reason'),
+    resultJson: jsonb('result_json').$type<Record<string, unknown>>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('inbox_action_executions_run_idx').on(table.runId),
   ],
 );

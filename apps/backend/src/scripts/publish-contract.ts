@@ -1,4 +1,9 @@
-import { DiscoveryService, NestFactory, Reflector } from '@nestjs/core';
+import {
+  DiscoveryService,
+  ModulesContainer,
+  NestFactory,
+  Reflector,
+} from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { WorkbenchClient } from '@basilos-ai/workbench-sdk';
 import { WorkbenchRegistry } from '@basilos-ai/workbench-sdk/nestjs';
@@ -61,6 +66,7 @@ async function main(): Promise<void> {
 
     const discovery = app.get(DiscoveryService);
     const reflector = app.get(Reflector);
+    const modules = app.get(ModulesContainer);
     const registry = new WorkbenchRegistry(
       discovery as unknown as ConstructorParameters<typeof WorkbenchRegistry>[0],
       reflector as unknown as ConstructorParameters<typeof WorkbenchRegistry>[1],
@@ -70,6 +76,7 @@ async function main(): Promise<void> {
         globalPrefix: 'api',
         contractOnly: true,
       },
+      modules.applicationId,
     );
     await registry.onApplicationBootstrap();
 

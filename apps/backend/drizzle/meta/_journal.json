@@ -85,6 +85,13 @@
       "when": 1798500000000,
       "tag": "0011_run_business_identifier",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798600000000,
+      "tag": "0012_delegation_and_notifications",
+      "breakpoints": true
     }
   ]
 }

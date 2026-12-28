@@ -4,6 +4,7 @@ import {
   Logger,
   OnApplicationBootstrap,
   OnApplicationShutdown,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { and, eq } from 'drizzle-orm';
@@ -18,17 +19,20 @@ import {
   type SchemaField,
 } from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
-import { workflowRunSessions } from '../common/database/schema.js';
+import { workflowRunSessions, workflowRuns } from '../common/database/schema.js';
+import { WorkflowNotificationsService } from '../executions/workflow-notifications.service.js';
 import {
   ConductorAdapter,
   type ConductorPendingTask,
 } from '../integrations/conductor/conductor.adapter.js';
 import {
   WORKBENCH_PORT,
+  type AgentCallerContext,
   type AgentExecutionResult,
   type WorkbenchPort,
 } from '../integrations/workbench/workbench.port.js';
 import { classifyPlatformError } from '../integrations/workbench/platform-error.js';
+import { WorkflowDelegationsService } from '../workflows/workflow-delegations.service.js';
 
 /**
  * Conductor Worker：
@@ -49,6 +53,8 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
     @Inject(WORKBENCH_PORT) private readonly workbench: WorkbenchPort,
     @Inject(DATABASE) private readonly db: Database,
     private readonly config: ConfigService,
+    @Optional() private readonly delegations?: WorkflowDelegationsService,
+    @Optional() private readonly notifications?: WorkflowNotificationsService,
   ) {}
 
   private get concurrencyPerType(): number {
@@ -385,49 +391,82 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
     conductorTaskId?: string;
     nodeId?: string;
   }): Promise<{ outputData: Record<string, JsonValue>; sessionId?: string }> {
-    const handle = await this.workbench.executeAgent({
-      agentId: params.agentCode,
-      instruction: params.instruction,
-      upstreamHandoff: params.upstreamHandoff,
-      input: params.inputs,
-      outputSchema: params.outputSchema,
-      session: params.session,
-      sessionId: params.sessionId,
-      idempotencyKey: params.idempotencyKey,
-      conductorWorkflowId: params.conductorWorkflowId,
-      conductorTaskId: params.conductorTaskId,
-      nodeId: params.nodeId,
-    });
-    const result = await this.waitForExecution(handle.executionId);
-    if (result.status !== 'succeeded') {
-      throw new Error(result.error ?? `Agent 执行未成功，状态=${result.status}`);
-    }
-    const rawOutput = result.output;
-    const outputData: Record<string, JsonValue> =
-      rawOutput !== null && typeof rawOutput === 'object' && !Array.isArray(rawOutput)
-        ? (JSON.parse(JSON.stringify(rawOutput)) as Record<string, JsonValue>)
-        : { data: toJsonValue(rawOutput ?? null) };
+    const offlineGrantId = params.conductorWorkflowId
+      ? await this.delegations
+          ?.findActiveGrantForConductorWorkflow(params.conductorWorkflowId)
+          .catch(() => null)
+      : null;
+    const caller: AgentCallerContext | undefined = offlineGrantId
+      ? { offlineGrantId }
+      : undefined;
 
-    if (params.outputSchema && params.outputSchema.length > 0) {
-      const issues = validateValueAgainstSchema(outputData, params.outputSchema);
-      if (issues.length > 0) {
-        throw new Error(
-          `Agent 输出不满足输出约定: ${issues
-            .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
-            .join('; ')}`,
-        );
+    try {
+      const handle = await this.workbench.executeAgent(
+        {
+          agentId: params.agentCode,
+          instruction: params.instruction,
+          upstreamHandoff: params.upstreamHandoff,
+          input: params.inputs,
+          outputSchema: params.outputSchema,
+          session: params.session,
+          sessionId: params.sessionId,
+          idempotencyKey: params.idempotencyKey,
+          conductorWorkflowId: params.conductorWorkflowId,
+          conductorTaskId: params.conductorTaskId,
+          nodeId: params.nodeId,
+        },
+        caller,
+      );
+      const result = await this.waitForExecution(handle.executionId, caller);
+      if (result.status !== 'succeeded') {
+        throw new Error(result.error ?? `Agent 执行未成功，状态=${result.status}`);
       }
+      const rawOutput = result.output;
+      const outputData: Record<string, JsonValue> =
+        rawOutput !== null && typeof rawOutput === 'object' && !Array.isArray(rawOutput)
+          ? (JSON.parse(JSON.stringify(rawOutput)) as Record<string, JsonValue>)
+          : { data: toJsonValue(rawOutput ?? null) };
+
+      if (params.outputSchema && params.outputSchema.length > 0) {
+        const issues = validateValueAgainstSchema(outputData, params.outputSchema);
+        if (issues.length > 0) {
+          throw new Error(
+            `Agent 输出不满足输出约定: ${issues
+              .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+              .join('; ')}`,
+          );
+        }
+      }
+      return { outputData, sessionId: handle.sessionId };
+    } catch (error) {
+      if (offlineGrantId && this.isDelegationInvalidError(error)) {
+        const msg =
+          error instanceof Error ? error.message : '后台执行委托已失效或被撤销';
+        await this.delegations
+          ?.markGrantInvalid(offlineGrantId, msg)
+          .catch(() => {});
+      }
+      throw error;
     }
-    return { outputData, sessionId: handle.sessionId };
   }
 
-  private async waitForExecution(executionId: string): Promise<AgentExecutionResult> {
+  private isDelegationInvalidError(error: unknown): boolean {
+    const classified = classifyPlatformError(error);
+    if (classified?.code === 'AUTH_EXPIRED') return true;
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+    return msg.includes('invalid_grant') || msg.includes('consent_required');
+  }
+
+  private async waitForExecution(
+    executionId: string,
+    caller?: AgentCallerContext,
+  ): Promise<AgentExecutionResult> {
     const timeoutMs = this.getTaskTimeoutMs();
     const deadline = Date.now() + timeoutMs;
     const delays = [150, 250, 400, 700, 1000];
     let attempt = 0;
     while (true) {
-      const result = await this.workbench.getExecution(executionId);
+      const result = await this.workbench.getExecution(executionId, caller);
       if (result.status !== 'pending' && result.status !== 'running') {
         return result;
       }
@@ -479,6 +518,16 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         reasonForIncompletion: truncated,
         workerId: this.workerId,
       });
+      if (status === 'FAILED_WITH_TERMINAL_ERROR' && this.notifications) {
+        const [run] = await this.db
+          .select({ id: workflowRuns.id })
+          .from(workflowRuns)
+          .where(eq(workflowRuns.conductorWorkflowId, task.workflowInstanceId))
+          .limit(1);
+        if (run) {
+          void this.notifications.notifyRunFailedIfConfigured(run.id).catch(() => {});
+        }
+      }
     } catch (error) {
       this.logger.error(
         `回写 FAILED 任务结果失败 taskId=${task.taskId}: ${

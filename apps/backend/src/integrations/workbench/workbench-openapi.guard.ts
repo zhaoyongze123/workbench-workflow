@@ -31,14 +31,22 @@ export class WorkbenchOpenApiGuard implements CanActivate {
       .switchToHttp()
       .getRequest<WorkbenchOpenApiRequest>();
 
-    const scopeMeta = this.reflector.get<{ code?: string; id?: string }>(
-      'workbench:scope',
-      handler,
-    );
-    const identities =
-      this.reflector.get<IdentityMode[]>('workbench:identities', handler) ?? [
-        'application',
-      ];
+    const scopeMeta = this.reflector.getAllAndOverride<{
+      code?: string;
+      id?: string;
+    }>('workbench:sdk:scope', [handler, context.getClass()]) ??
+      this.reflector.getAllAndOverride<{ code?: string; id?: string }>(
+        'workbench:scope',
+        [handler, context.getClass()],
+      );
+    const identities = this.reflector.getAllAndOverride<IdentityMode[]>(
+      'workbench:sdk:identities',
+      [handler, context.getClass()],
+    ) ??
+      this.reflector.getAllAndOverride<IdentityMode[]>(
+        'workbench:identities',
+        [handler, context.getClass()],
+      ) ?? ['application'];
     const scope = scopeMeta?.code;
     if (!scope) {
       throw new UnauthorizedException({

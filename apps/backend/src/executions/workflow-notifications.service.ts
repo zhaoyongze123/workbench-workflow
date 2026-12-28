@@ -1,0 +1,527 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import type { Actor } from '@basilos-ai/workbench-sdk';
+import { and, desc, eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { DATABASE, type Database } from '../common/database/database.module.js';
+import {
+  inboxActionExecutions,
+  inboxNotificationRecords,
+  workflowRuns,
+  workflows,
+  type WorkflowFailureNotificationConfig,
+} from '../common/database/schema.js';
+import { WorkbenchSdkBridge } from '../integrations/workbench/workbench-sdk.bridge.js';
+import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.port.js';
+import { WorkflowsService } from '../workflows/workflows.service.js';
+import { ExecutionControlService } from './execution-control.service.js';
+import { ExecutionProjectionService } from './execution-projection.service.js';
+
+const updateNotificationConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    completionMode: z.enum(['shared', 'individual']).default('shared'),
+    recipientUsers: z.array(z.string().trim().min(1)).max(200).default([]),
+    recipientRoleIds: z.array(z.string().trim().min(1)).max(20).default([]),
+  })
+  .strict();
+
+const retryActionBodySchema = z.object({
+  executionId: z.string().uuid(),
+  reason: z.string().max(500).optional(),
+});
+
+export interface InboxRetryActionResult {
+  success: boolean;
+  message: string;
+  notificationUpdate?: {
+    status: 'completed' | 'expired';
+    badgeText?: string;
+    summaryText?: string;
+    disableActions?: true;
+  };
+}
+
+/**
+ * CAP-06 交互式站内信失败通知与对账服务：
+ * - 正式运行失败时向值班人员/所有者发送带「重新执行」按钮的 Action Card（按 wf-fail:{runId} 幂等去重）；
+ * - 接收 Workbench 收件箱按钮回调（@ExposeApi workflow.retry），校验点击者身份、资源权限与 Idempotency-Key；
+ * - 提供通知记录查询与 uncertain 对账更新能力。
+ */
+@Injectable()
+export class WorkflowNotificationsService {
+  private readonly logger = new Logger(WorkflowNotificationsService.name);
+
+  constructor(
+    @Inject(DATABASE) private readonly db: Database,
+    private readonly workflows: WorkflowsService,
+    private readonly projection: ExecutionProjectionService,
+    private readonly control: ExecutionControlService,
+    private readonly sdkBridge: WorkbenchSdkBridge,
+  ) {}
+
+  async getNotificationConfig(
+    workflowId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<WorkflowFailureNotificationConfig> {
+    const workflow = await this.workflows.requireRow(workflowId, currentUser);
+    return (
+      workflow.failureNotificationConfig ?? {
+        enabled: false,
+        completionMode: 'shared',
+        recipientUsers: [],
+        recipientRoleIds: [],
+      }
+    );
+  }
+
+  async updateNotificationConfig(
+    workflowId: string,
+    body: unknown,
+    currentUser?: WorkbenchUserIdentity,
+  ): Promise<WorkflowFailureNotificationConfig> {
+    await this.workflows.requireRow(workflowId, currentUser);
+    const parsed = updateNotificationConfigSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException({
+        code: 'INVALID_NOTIFICATION_CONFIG',
+        message: '失败通知配置参数不合法',
+      });
+    }
+    const config: WorkflowFailureNotificationConfig = {
+      enabled: parsed.data.enabled,
+      completionMode: parsed.data.completionMode,
+      recipientUsers: Array.from(new Set(parsed.data.recipientUsers)),
+      recipientRoleIds: Array.from(new Set(parsed.data.recipientRoleIds)),
+    };
+    await this.db
+      .update(workflows)
+      .set({ failureNotificationConfig: config, updatedAt: new Date() })
+      .where(eq(workflows.id, workflowId));
+    return config;
+  }
+
+  /**
+   * 当正式运行进入失败终态时发送交互式站内信卡片（幂等：同一 runId 只发一次）。
+   */
+  async notifyRunFailedIfConfigured(runId: string): Promise<void> {
+    if (!this.sdkBridge.getWorkbenchOrigin()) return;
+
+    const [run] = await this.db
+      .select()
+      .from(workflowRuns)
+      .where(eq(workflowRuns.id, runId))
+      .limit(1);
+    if (!run || run.kind !== 'production') return;
+
+    const [workflow] = await this.db
+      .select()
+      .from(workflows)
+      .where(eq(workflows.id, run.workflowId))
+      .limit(1);
+    const config = workflow?.failureNotificationConfig;
+    if (!workflow || !config?.enabled) return;
+
+    const idempotencyKey = `wf-fail:${runId}`;
+    const [existing] = await this.db
+      .select({ id: inboxNotificationRecords.id })
+      .from(inboxNotificationRecords)
+      .where(eq(inboxNotificationRecords.idempotencyKey, idempotencyKey))
+      .limit(1);
+    if (existing) return;
+
+    const recipients = await this.resolveRecipients(
+      config,
+      workflow.ownerUserId,
+    );
+    if (recipients.length === 0) return;
+
+    const [claimed] = await this.db
+      .insert(inboxNotificationRecords)
+      .values({
+        workflowId: workflow.id,
+        runId,
+        idempotencyKey,
+        completionMode: config.completionMode,
+        status: 'sent',
+        recipientUsers: recipients,
+      })
+      .onConflictDoNothing()
+      .returning();
+    if (!claimed) return;
+
+    try {
+      const receipt = await this.sdkBridge.sendInboxNotification(
+        {
+          kind: 'action_card',
+          completionMode: config.completionMode,
+          recipientUsers: recipients,
+          businessRef: `workflow-run:${runId}`,
+          title: `工作流「${workflow.name}」执行失败`,
+          content: [
+            `运行实例：${run.businessIdentifier ? `${run.businessIdentifier} (${runId})` : runId}`,
+            `版本：v${run.workflowVersion}`,
+            '请检查失败原因后，可直接点击下方按钮重新执行。',
+          ].join('\n'),
+          actions: [
+            {
+              actionId: 'retry',
+              actionKey: 'workflow.retry',
+              label: '重新执行',
+              style: 'primary',
+              confirmText: `确认重新执行工作流「${workflow.name}」的本次失败运行？`,
+              payload: { executionId: runId },
+              inputFields: [
+                {
+                  name: 'reason',
+                  label: '重试原因',
+                  type: 'textarea',
+                  required: false,
+                  maxLength: 500,
+                },
+              ],
+            },
+          ],
+        },
+        idempotencyKey,
+      );
+      await this.db
+        .update(inboxNotificationRecords)
+        .set({
+          notificationId: receipt.notificationId,
+          status: 'sent',
+          updatedAt: new Date(),
+        })
+        .where(eq(inboxNotificationRecords.id, claimed.id));
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`发送失败通知站内信失败 runId=${runId}: ${msg}`);
+      await this.db
+        .update(inboxNotificationRecords)
+        .set({
+          status: 'failed',
+          lastError: msg.slice(0, 1000),
+          updatedAt: new Date(),
+        })
+        .where(eq(inboxNotificationRecords.id, claimed.id));
+    }
+  }
+
+  /**
+   * 接收 Workbench 站内信卡片点击回调（@ExposeApi workflow.retry）。
+   */
+  async handleInboxRetryAction(
+    body: unknown,
+    idempotencyKeyHeader: string | undefined,
+    actor: Actor | undefined,
+  ): Promise<InboxRetryActionResult> {
+    const parsed = retryActionBodySchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException({
+        code: 'INVALID_RETRY_PAYLOAD',
+        message: '缺少合法的 executionId 参数',
+      });
+    }
+    const actorUserId = actor?.userId();
+    if (!actorUserId) {
+      throw new ForbiddenException({
+        code: 'WORKBENCH_USER_IDENTITY_REQUIRED',
+        message: '站内信重试操作需要有效的用户委托身份',
+      });
+    }
+
+    const actionExecutionId = idempotencyKeyHeader?.trim();
+    if (actionExecutionId) {
+      const [replayed] = await this.db
+        .select()
+        .from(inboxActionExecutions)
+        .where(eq(inboxActionExecutions.actionExecutionId, actionExecutionId))
+        .limit(1);
+      if (replayed) {
+        return replayed.resultJson as unknown as InboxRetryActionResult;
+      }
+    }
+
+    const { executionId: runId, reason } = parsed.data;
+    const [run] = await this.db
+      .select()
+      .from(workflowRuns)
+      .where(eq(workflowRuns.id, runId))
+      .limit(1);
+    if (!run) {
+      return {
+        success: false,
+        message: '未找到对应的工作流运行记录',
+      };
+    }
+
+    const [workflow] = await this.db
+      .select()
+      .from(workflows)
+      .where(eq(workflows.id, run.workflowId))
+      .limit(1);
+    if (!workflow) {
+      return {
+        success: false,
+        message: '关联工作流不存在',
+      };
+    }
+
+    // 校验点击用户权限：必须是工作流所有者或在已发通知接收人名单中
+    const [record] = await this.db
+      .select()
+      .from(inboxNotificationRecords)
+      .where(eq(inboxNotificationRecords.runId, runId))
+      .limit(1);
+    const isOwner = workflow.ownerUserId === actorUserId;
+    const isRecipient = Boolean(record?.recipientUsers?.includes(actorUserId));
+    if (!isOwner && !isRecipient) {
+      throw new ForbiddenException({
+        code: 'INBOX_RETRY_FORBIDDEN',
+        message: '当前用户无权重试该工作流运行',
+      });
+    }
+
+    const currentRun = await this.projection.getRun(
+      runId,
+      workflow.ownerUserId
+        ? {
+            userId: workflow.ownerUserId,
+            username: workflow.ownerUserId,
+            roles: [],
+            authSource: 'gateway_hmac',
+          }
+        : undefined,
+    );
+
+    if (currentRun.status === 'COMPLETED' || currentRun.status === 'RUNNING') {
+      const doneResult: InboxRetryActionResult = {
+        success: true,
+        message:
+          currentRun.status === 'COMPLETED'
+            ? '该运行已完成，无需重复执行'
+            : '该运行已在执行中',
+        notificationUpdate: {
+          status: 'completed',
+          badgeText: '已处理',
+          disableActions: true,
+        },
+      };
+      await this.recordActionExecution(
+        actionExecutionId,
+        runId,
+        actorUserId,
+        reason,
+        doneResult,
+      );
+      return doneResult;
+    }
+
+    if (currentRun.status === 'TERMINATED') {
+      const expiredResult: InboxRetryActionResult = {
+        success: true,
+        message: '该运行已终止，不可继续重试',
+        notificationUpdate: {
+          status: 'expired',
+          badgeText: '已终止',
+          disableActions: true,
+        },
+      };
+      await this.recordActionExecution(
+        actionExecutionId,
+        runId,
+        actorUserId,
+        reason,
+        expiredResult,
+      );
+      return expiredResult;
+    }
+
+    try {
+      await this.control.retryFailedRun(
+        runId,
+        workflow.ownerUserId
+          ? {
+              userId: workflow.ownerUserId,
+              username: workflow.ownerUserId,
+              roles: [],
+              authSource: 'gateway_hmac',
+            }
+          : undefined,
+      );
+      const okResult: InboxRetryActionResult = {
+        success: true,
+        message: '已受理重试请求',
+        notificationUpdate: {
+          status: 'completed',
+          badgeText: '已受理',
+          disableActions: true,
+        },
+      };
+      await this.recordActionExecution(
+        actionExecutionId,
+        runId,
+        actorUserId,
+        reason,
+        okResult,
+      );
+      return okResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : '重试失败';
+      return {
+        success: false,
+        message: msg,
+      };
+    }
+  }
+
+  async listRunNotifications(
+    runId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ) {
+    await this.projection.requireRunRow(runId, currentUser);
+    const records = await this.db
+      .select()
+      .from(inboxNotificationRecords)
+      .where(eq(inboxNotificationRecords.runId, runId))
+      .orderBy(desc(inboxNotificationRecords.createdAt));
+
+    const items = await Promise.all(
+      records.map(async (record) => {
+        let executions: Awaited<
+          ReturnType<WorkbenchSdkBridge['listInboxExecutions']>
+        > = [];
+        if (record.notificationId && this.sdkBridge.getWorkbenchOrigin()) {
+          executions = await this.sdkBridge
+            .listInboxExecutions(record.notificationId)
+            .catch(() => []);
+        }
+        return {
+          ...record,
+          executions,
+        };
+      }),
+    );
+
+    return { items };
+  }
+
+  async reconcileRunNotification(
+    runId: string,
+    recordId: string,
+    currentUser?: WorkbenchUserIdentity,
+  ) {
+    await this.projection.requireRunRow(runId, currentUser);
+    const [record] = await this.db
+      .select()
+      .from(inboxNotificationRecords)
+      .where(
+        and(
+          eq(inboxNotificationRecords.id, recordId),
+          eq(inboxNotificationRecords.runId, runId),
+        ),
+      )
+      .limit(1);
+    if (!record || !record.notificationId) {
+      throw new NotFoundException('未找到可对账的站内信记录');
+    }
+
+    const attempts = await this.sdkBridge.listInboxExecutions(
+      record.notificationId,
+    );
+    const uncertainRow = attempts.find(
+      (item) => item.status === 'uncertain' || item.outcome === 'uncertain',
+    );
+    if (!uncertainRow) {
+      return { reconciled: false, message: '当前没有处于 uncertain 状态的记录' };
+    }
+
+    const [executed] = uncertainRow.actionExecutionId
+      ? await this.db
+          .select()
+          .from(inboxActionExecutions)
+          .where(
+            eq(
+              inboxActionExecutions.actionExecutionId,
+              uncertainRow.actionExecutionId,
+            ),
+          )
+          .limit(1)
+      : [];
+
+    const nextStatus = executed ? 'completed' : 'expired';
+    await this.sdkBridge.updateInboxNotification(record.notificationId, {
+      expectedVersion: uncertainRow.version,
+      status: nextStatus,
+      badgeText: executed ? '已核实受理' : '未执行已关闭',
+      disableActions: true,
+      ...(uncertainRow.recipientUserId
+        ? { recipientUserId: uncertainRow.recipientUserId }
+        : {}),
+    });
+
+    await this.db
+      .update(inboxNotificationRecords)
+      .set({ status: nextStatus, updatedAt: new Date() })
+      .where(eq(inboxNotificationRecords.id, record.id));
+
+    return { reconciled: true, status: nextStatus };
+  }
+
+  private async resolveRecipients(
+    config: WorkflowFailureNotificationConfig,
+    ownerUserId: string | null,
+  ): Promise<string[]> {
+    const ids = new Set<string>(config.recipientUsers);
+    for (const roleId of config.recipientRoleIds) {
+      let cursor: string | undefined;
+      for (let page = 0; page < 5; page += 1) {
+        try {
+          const res = await this.sdkBridge.listOrgRoleUsers(roleId, {
+            limit: 100,
+            cursor,
+          });
+          for (const user of res.items) {
+            ids.add(user.userId);
+            if (ids.size >= 200) return Array.from(ids);
+          }
+          if (!res.nextCursor) break;
+          cursor = res.nextCursor;
+        } catch {
+          break;
+        }
+      }
+    }
+    if (ids.size === 0 && ownerUserId) {
+      ids.add(ownerUserId);
+    }
+    return Array.from(ids).slice(0, 200);
+  }
+
+  private async recordActionExecution(
+    actionExecutionId: string | undefined,
+    runId: string,
+    actorUserId: string,
+    reason: string | undefined,
+    result: InboxRetryActionResult,
+  ): Promise<void> {
+    if (!actionExecutionId) return;
+    await this.db
+      .insert(inboxActionExecutions)
+      .values({
+        actionExecutionId,
+        runId,
+        actorUserId,
+        actionKey: 'workflow.retry',
+        reason: reason ?? null,
+        resultJson: result as unknown as Record<string, unknown>,
+      })
+      .onConflictDoNothing();
+  }
+}

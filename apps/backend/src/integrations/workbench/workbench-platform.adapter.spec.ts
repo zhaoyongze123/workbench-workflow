@@ -1,0 +1,203 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { ConfigService } from '@nestjs/config';
+import {
+  WorkbenchPlatformAdapter,
+  normalizeIdempotencyKey,
+} from './workbench-platform.adapter.js';
+import type { WorkbenchSdkBridge } from './workbench-sdk.bridge.js';
+import { PlatformIntegrationError } from './platform-error.js';
+
+function createConfigMock(): ConfigService {
+  return {
+    get: (key: string) => (key === 'WORKBENCH_TIMEOUT_MS' ? '5000' : undefined),
+  } as unknown as ConfigService;
+}
+
+function createDbStub(existingRow: Record<string, unknown> | null = null) {
+  const updates: unknown[] = [];
+  const db = {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => (existingRow ? [existingRow] : []),
+        }),
+      }),
+    }),
+    insert: () => ({
+      values: () => ({
+        onConflictDoUpdate: async () => undefined,
+      }),
+    }),
+    update: () => ({
+      set: (val: unknown) => {
+        updates.push(val);
+        return {
+          where: async () => undefined,
+        };
+      },
+    }),
+    delete: () => ({
+      where: async () => undefined,
+    }),
+  };
+  return { db, updates };
+}
+
+describe('WorkbenchPlatformAdapter', () => {
+  it('normalizeIdempotencyKey 清洗非法字符并在超长时确定性截断', () => {
+    expect(normalizeIdempotencyKey('wf-1:agent_1:0')).toBe('wf-1:agent_1:0');
+    expect(normalizeIdempotencyKey('wf 1/agent@2')).toBe('wf_1_agent_2');
+    const long = 'a'.repeat(160);
+    const normalized = normalizeIdempotencyKey(long);
+    expect(normalized.length).toBeLessThanOrEqual(128);
+    expect(/^[A-Za-z0-9._:-]{1,128}$/.test(normalized)).toBe(true);
+    expect(normalizeIdempotencyKey(long)).toBe(normalized);
+  });
+
+  it('listAgents 通过官方 platform(caller) 分页拉取并映射 AgentSummary', async () => {
+    const listAgentsMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              items: [{ agentCode: 'a1', name: '助手一', description: 'desc1' }],
+              nextCursor: 'c2',
+              hasMore: true,
+            },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              items: [{ agentCode: 'a2', name: '助手二' }],
+              nextCursor: null,
+              hasMore: false,
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const bridge = {
+      resolveAgentPlatform: vi.fn().mockResolvedValue({ listAgents: listAgentsMock }),
+    } as unknown as WorkbenchSdkBridge;
+
+    const { db } = createDbStub();
+    const adapter = new WorkbenchPlatformAdapter(
+      createConfigMock(),
+      bridge,
+      db as never,
+    );
+
+    const agents = await adapter.listAgents();
+    expect(agents).toHaveLength(2);
+    expect(agents[0]).toMatchObject({ id: 'a1', name: '助手一', description: 'desc1' });
+    expect(agents[1]).toMatchObject({ id: 'a2', name: '助手二' });
+  });
+
+  it('executeAgent 在已有 running 远端记录时直接恢复而不重复提交', async () => {
+    const invokeAgentMock = vi.fn();
+    const bridge = {
+      resolveAgentPlatform: vi.fn().mockResolvedValue({ invokeAgent: invokeAgentMock }),
+    } as unknown as WorkbenchSdkBridge;
+
+    const { db } = createDbStub({
+      idempotencyKey: 'wf-1:node_a:0',
+      remoteRunId: '9001',
+      conversationId: '8001',
+      status: 'running',
+    });
+    const adapter = new WorkbenchPlatformAdapter(
+      createConfigMock(),
+      bridge,
+      db as never,
+    );
+
+    const handle = await adapter.executeAgent({
+      agentId: 'calc-agent',
+      instruction: 'hi',
+      idempotencyKey: 'wf-1:node_a:0',
+    });
+    expect(handle).toEqual({ executionId: '9001', sessionId: '8001' });
+    expect(invokeAgentMock).not.toHaveBeenCalled();
+  });
+
+  it('getExecution 正确映射 completed 与 JSON 输出', async () => {
+    const getAgentRunMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            conversationId: '8001',
+            runId: '9001',
+            status: 'completed',
+            answer: '{"ok":true,"total":42}',
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+    const bridge = {
+      resolveAgentPlatform: vi.fn().mockResolvedValue({ getAgentRun: getAgentRunMock }),
+    } as unknown as WorkbenchSdkBridge;
+
+    const { db } = createDbStub({
+      idempotencyKey: 'k1',
+      remoteRunId: '9001',
+    });
+    const adapter = new WorkbenchPlatformAdapter(
+      createConfigMock(),
+      bridge,
+      db as never,
+    );
+
+    const res = await adapter.getExecution('9001');
+    expect(res.status).toBe('succeeded');
+    expect(res.output).toEqual({ ok: true, total: 42 });
+  });
+
+  it('cancelExecution 将 409 视为已终态幂等成功', async () => {
+    const cancelAgentRunMock = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 409 }));
+    const bridge = {
+      resolveAgentPlatform: vi.fn().mockResolvedValue({ cancelAgentRun: cancelAgentRunMock }),
+    } as unknown as WorkbenchSdkBridge;
+    const { db, updates } = createDbStub();
+    const adapter = new WorkbenchPlatformAdapter(
+      createConfigMock(),
+      bridge,
+      db as never,
+    );
+
+    await expect(adapter.cancelExecution('9001', '用户取消')).resolves.toBeUndefined();
+    expect(updates.length).toBe(1);
+  });
+
+  it('listExecutionOutputs 对 403 抛出 APP_UNAUTHORIZED', async () => {
+    const listOutputsMock = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 403 }));
+    const bridge = {
+      resolveAgentPlatform: vi
+        .fn()
+        .mockResolvedValue({ listAgentRunOutputs: listOutputsMock }),
+    } as unknown as WorkbenchSdkBridge;
+    const { db } = createDbStub();
+    const adapter = new WorkbenchPlatformAdapter(
+      createConfigMock(),
+      bridge,
+      db as never,
+    );
+
+    await expect(adapter.listExecutionOutputs('9001')).rejects.toBeInstanceOf(
+      PlatformIntegrationError,
+    );
+  });
+});

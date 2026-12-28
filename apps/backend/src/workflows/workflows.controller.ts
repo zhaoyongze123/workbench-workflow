@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Param,
+  Patch,
   Post,
   Put,
   Req,
@@ -14,13 +15,17 @@ import {
   WorkbenchAuthGuard,
   type WorkbenchAuthenticatedRequest,
 } from '../integrations/workbench/workbench-auth.guard.js';
+import { WorkflowDelegationsService } from './workflow-delegations.service.js';
 import { WorkflowsService } from './workflows.service.js';
 
 @ApiTags('workflows')
 @UseGuards(WorkbenchAuthGuard)
 @Controller('workflows')
 export class WorkflowsController {
-  constructor(private readonly workflows: WorkflowsService) {}
+  constructor(
+    private readonly workflows: WorkflowsService,
+    private readonly delegations: WorkflowDelegationsService,
+  ) {}
 
   @Get()
   @ApiOperation({ summary: '列出工作流草稿与发布版本' })
@@ -87,6 +92,63 @@ export class WorkflowsController {
     @Req() req: WorkbenchAuthenticatedRequest,
   ) {
     return this.workflows.updateSettings(id, body, req.workbenchUser);
+  }
+
+  @Get(':id/notification-config')
+  @ApiOperation({ summary: '获取工作流失败站内信通知配置' })
+  getNotificationConfig(
+    @Param('id') id: string,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.workflows.getNotificationConfig(id, req.workbenchUser);
+  }
+
+  @Patch(':id/notification-config')
+  @ApiOperation({ summary: '更新工作流失败站内信通知配置' })
+  updateNotificationConfig(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.workflows.updateNotificationConfig(id, body, req.workbenchUser);
+  }
+
+  @Get(':id/delegation')
+  @ApiOperation({ summary: '查询工作流离线后台执行授权状态' })
+  getDelegation(
+    @Param('id') id: string,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.delegations.getStatus(id, req.workbenchUser);
+  }
+
+  @Post(':id/delegation/request')
+  @ApiOperation({ summary: '创建工作流离线后台执行授权申请' })
+  requestDelegation(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.delegations.requestDelegation(id, body, req.workbenchUser);
+  }
+
+  @Post(':id/delegation/poll')
+  @ApiOperation({ summary: '轮询并核验工作流离线后台执行授权结果' })
+  pollDelegation(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.delegations.pollDelegation(id, body, req.workbenchUser);
+  }
+
+  @Delete(':id/delegation')
+  @ApiOperation({ summary: '撤销工作流离线后台执行授权' })
+  revokeDelegation(
+    @Param('id') id: string,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.delegations.revokeDelegation(id, req.workbenchUser);
   }
 
   @Post(':id/validate')

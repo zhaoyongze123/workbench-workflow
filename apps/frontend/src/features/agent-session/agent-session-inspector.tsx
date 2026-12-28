@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { motion } from 'motion/react'
@@ -7,11 +7,14 @@ import {
   AlertCircle,
   Bot,
   CheckCircle2,
+  Download,
+  FileText,
   Loader2,
   Lock,
   RefreshCw,
   Wrench,
 } from 'lucide-react'
+import { apiRequest } from '@/lib/api-client'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -241,6 +244,40 @@ export function AgentSessionInspector({
   const [tab, setTab] = useState<'session' | 'input' | 'output' | 'artifacts'>(
     'session'
   )
+  const [platformOutputs, setPlatformOutputs] = useState<
+    Array<{
+      outputId: string
+      name: string
+      mimeType?: string
+      sizeBytes?: number
+      createdAt?: string
+    }>
+  >([])
+
+  useEffect(() => {
+    if (!enabled || !runId || !taskId || tab !== 'artifacts') return
+    let cancelled = false
+    void apiRequest<{
+      items: Array<{
+        outputId: string
+        name: string
+        mimeType?: string
+        sizeBytes?: number
+        createdAt?: string
+      }>
+    }>(
+      `/api/runs/${encodeURIComponent(runId)}/tasks/${encodeURIComponent(taskId)}/outputs`
+    )
+      .then((res) => {
+        if (!cancelled) setPlatformOutputs(res.items ?? [])
+      })
+      .catch(() => {
+        if (!cancelled) setPlatformOutputs([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [enabled, runId, tab, taskId])
 
   if (loading && !state.session) {
     return (
@@ -493,11 +530,59 @@ export function AgentSessionInspector({
           />
         </TabsContent>
 
-        <TabsContent className='m-0 p-3' value='artifacts'>
+        <TabsContent className='m-0 space-y-3 p-3' value='artifacts'>
+          {platformOutputs.length > 0 && (
+            <div className='space-y-2' data-testid='platform-outputs-list'>
+              <p className='text-xs font-medium text-muted-foreground'>
+                平台产物文件
+              </p>
+              <div className='divide-y rounded-md border'>
+                {platformOutputs.map((item) => (
+                  <div
+                    key={item.outputId}
+                    className='flex items-center justify-between gap-2 px-3 py-2 text-xs'
+                  >
+                    <div className='flex min-w-0 items-center gap-2'>
+                      <FileText className='size-3.5 shrink-0 text-muted-foreground' />
+                      <div className='min-w-0'>
+                        <p className='truncate font-medium'>{item.name}</p>
+                        {(item.mimeType || item.sizeBytes !== undefined) && (
+                          <p className='truncate text-[11px] text-muted-foreground'>
+                            {[
+                              item.mimeType,
+                              item.sizeBytes !== undefined
+                                ? `${Math.max(1, Math.round(item.sizeBytes / 1024))} KB`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <Button asChild size='sm' variant='outline'>
+                      <a
+                        href={`/api/runs/${encodeURIComponent(runId)}/tasks/${encodeURIComponent(taskId)}/outputs/${encodeURIComponent(item.outputId)}/download`}
+                        rel='noreferrer'
+                        target='_blank'
+                      >
+                        <Download className='size-3.5' />
+                        下载
+                      </a>
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <RichResultView
             compact
             data={activeArtifacts}
-            emptyText='本次执行未生成文件或链接产物'
+            emptyText={
+              platformOutputs.length > 0
+                ? ''
+                : '本次执行未生成文件或链接产物'
+            }
             labels={fieldLabels}
           />
         </TabsContent>

@@ -5,6 +5,7 @@ import {
   Optional,
   type MessageEvent,
 } from '@nestjs/common';
+import type { GatewayUserContext } from '@basilos-ai/workbench-sdk';
 import { asc, eq } from 'drizzle-orm';
 import { Observable } from 'rxjs';
 import { DATABASE, type Database } from '../common/database/database.module.js';
@@ -13,7 +14,10 @@ import {
   type AgentExecutionUsageRecord,
 } from '../common/database/schema.js';
 import {
+  UnsupportedCapabilityError,
   WORKBENCH_PORT,
+  type AgentOutputDownload,
+  type AgentRunOutputSummary,
   type WorkbenchPort,
   type WorkbenchUserIdentity,
 } from '../integrations/workbench/workbench.port.js';
@@ -164,12 +168,66 @@ export class ExecutionSessionService {
       agentCode,
       conversationId,
       hasLiveStream: Boolean(
-        targetExec?.streamUrl &&
-          targetExec.remoteRunId &&
-          this.workbench?.streamExecutionEvents,
+        targetExec?.remoteRunId && this.workbench?.streamExecutionEvents,
       ),
       turns,
     };
+  }
+
+  async listTaskOutputs(
+    runId: string,
+    taskId: string,
+    currentUser?: WorkbenchUserIdentity,
+    userContext?: GatewayUserContext | null,
+  ): Promise<{ items: AgentRunOutputSummary[] }> {
+    const run = await this.projection.getRun(runId, currentUser);
+    const targetTask = run.tasks.find((t) => t.taskId === taskId);
+    if (!targetTask) {
+      throw new NotFoundException(`运行 ${runId} 中不存在任务 ${taskId}`);
+    }
+    const [exec] = await this.db
+      .select()
+      .from(agentExecutions)
+      .where(eq(agentExecutions.conductorTaskId, taskId))
+      .limit(1);
+    if (!exec?.remoteRunId || !this.workbench?.listExecutionOutputs) {
+      return { items: [] };
+    }
+    try {
+      const page = await this.workbench.listExecutionOutputs(
+        exec.remoteRunId,
+        { limit: 100 },
+        { userContext },
+      );
+      return { items: page.items };
+    } catch (error) {
+      if (error instanceof UnsupportedCapabilityError) {
+        return { items: [] };
+      }
+      throw error;
+    }
+  }
+
+  async downloadTaskOutput(
+    runId: string,
+    taskId: string,
+    outputId: string,
+    currentUser?: WorkbenchUserIdentity,
+    userContext?: GatewayUserContext | null,
+  ): Promise<AgentOutputDownload> {
+    const { items } = await this.listTaskOutputs(
+      runId,
+      taskId,
+      currentUser,
+      userContext,
+    );
+    const matched = items.find((item) => item.outputId === outputId);
+    if (!matched || !this.workbench?.downloadOutput) {
+      throw new NotFoundException(
+        `任务 ${taskId} 不存在产物 ${outputId} 或平台未开放下载`,
+      );
+    }
+    return this.workbench.downloadOutput(outputId, undefined, { userContext });
   }
 
   streamTaskSessionEvents(
