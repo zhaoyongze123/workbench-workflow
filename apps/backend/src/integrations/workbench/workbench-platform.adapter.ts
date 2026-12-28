@@ -174,17 +174,72 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     return origin;
   }
 
+  private async resolveStoredCaller(
+    executionId: string,
+    caller?: AgentCallerContext,
+  ): Promise<AgentCallerContext | undefined> {
+    if (caller?.offlineGrantId || caller?.userContext) {
+      return caller;
+    }
+    const [row] = await this.db
+      .select({
+        authMode: agentExecutions.authMode,
+        delegationGrantId: agentExecutions.delegationGrantId,
+      })
+      .from(agentExecutions)
+      .where(eq(agentExecutions.remoteRunId, executionId))
+      .limit(1);
+    if (row?.delegationGrantId) {
+      return { offlineGrantId: row.delegationGrantId };
+    }
+    return caller;
+  }
+
+  private async withAgentPlatform(
+    caller: AgentCallerContext | undefined,
+    scopes: string[],
+    fn: (
+      api: Awaited<ReturnType<WorkbenchSdkBridge['resolveAgentPlatform']>>,
+    ) => Promise<Response>,
+  ): Promise<Response> {
+    try {
+      const api = await this.sdkBridge.resolveAgentPlatform(caller, scopes);
+      const res = await fn(api);
+      if (res.status === 401 && caller?.offlineGrantId) {
+        this.sdkBridge.evictDelegatedCaller(caller.offlineGrantId);
+        const refreshed = await this.sdkBridge.resolveAgentPlatform(caller, scopes);
+        return fn(refreshed);
+      }
+      return res;
+    } catch (error) {
+      if (
+        caller?.offlineGrantId &&
+        error instanceof WorkbenchError &&
+        (error.code === 'consent_required' || error.code === 'invalid_token')
+      ) {
+        this.sdkBridge.evictDelegatedCaller(caller.offlineGrantId);
+        const refreshed = await this.sdkBridge.resolveAgentPlatform(caller, scopes);
+        return fn(refreshed);
+      }
+      throw error;
+    }
+  }
+
   async listAgents(caller?: AgentCallerContext): Promise<AgentSummary[]> {
-    const api = await this.sdkBridge.resolveAgentPlatform(caller, ['agents.read']);
     const results: AgentSummary[] = [];
     let cursor: string | undefined;
 
     for (let pageIndex = 0; pageIndex < 5; pageIndex += 1) {
-      const response = await api.listAgents({
-        status: 'active',
-        limit: 100,
-        ...(cursor ? { cursor } : {}),
-      });
+      const response = await this.withAgentPlatform(
+        caller,
+        ['agents.read'],
+        (api) =>
+          api.listAgents({
+            status: 'active',
+            limit: 100,
+            ...(cursor ? { cursor } : {}),
+          }),
+      );
       const page = await this.parseEnvelope(response, workbenchAgentsPageSchema);
       for (const item of page.items) {
         const id = item.agentCode ?? item.code ?? item.id;
@@ -209,8 +264,9 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     agentId: string,
     caller?: AgentCallerContext,
   ): Promise<AgentSummary | null> {
-    const api = await this.sdkBridge.resolveAgentPlatform(caller, ['agents.read']);
-    const response = await api.getAgent(agentId);
+    const response = await this.withAgentPlatform(caller, ['agents.read'], (api) =>
+      api.getAgent(agentId),
+    );
     if (response.status === 404) {
       return null;
     }
@@ -263,7 +319,12 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
 
     const requestId = existing?.requestId || randomUUID();
     const message = buildAgentUserMessage(request);
-    const api = await this.sdkBridge.resolveAgentPlatform(caller, ['agents.invoke']);
+    const authMode = caller?.offlineGrantId
+      ? 'offline_delegation'
+      : caller?.userContext
+        ? 'user_delegated'
+        : 'application';
+    const delegationGrantId = caller?.offlineGrantId ?? null;
 
     const now = new Date();
     await this.db
@@ -276,6 +337,8 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
         nodeId: request.nodeId ?? '',
         agentCode: request.agentId,
         inputMessage: message,
+        authMode,
+        delegationGrantId,
         status: 'submitting',
         createdAt: now,
         updatedAt: now,
@@ -285,6 +348,8 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
         set: {
           requestId,
           inputMessage: message,
+          authMode,
+          delegationGrantId,
           status: 'submitting',
           lastError: null,
           updatedAt: now,
@@ -293,15 +358,17 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
 
     let response: Response;
     try {
-      response = await api.invokeAgent(
-        request.agentId,
-        {
-          message,
-          ...(request.session === 'run' && request.sessionId
-            ? { conversationId: request.sessionId }
-            : {}),
-        },
-        idempotencyKey,
+      response = await this.withAgentPlatform(caller, ['agents.invoke'], (api) =>
+        api.invokeAgent(
+          request.agentId,
+          {
+            message,
+            ...(request.session === 'run' && request.sessionId
+              ? { conversationId: request.sessionId }
+              : {}),
+          },
+          idempotencyKey,
+        ),
       );
     } catch (error) {
       await this.db
@@ -388,10 +455,17 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
 
     let response: Response;
     if (isValidSdkId(executionId)) {
-      const api = await this.sdkBridge.resolveAgentPlatform(caller, [
-        'agents.invoke',
-      ]);
-      response = await api.getAgentRun(executionId);
+      const effectiveCaller =
+        caller?.offlineGrantId || caller?.userContext
+          ? caller
+          : state?.delegationGrantId
+            ? { offlineGrantId: state.delegationGrantId }
+            : caller;
+      response = await this.withAgentPlatform(
+        effectiveCaller,
+        ['agents.invoke'],
+        (api) => api.getAgentRun(executionId),
+      );
     } else if (state?.resultUrl) {
       const token = await this.sdkBridge.getAppAccessToken(['agents.invoke']);
       response = await fetch(state.resultUrl, {
@@ -551,8 +625,12 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
         `无效的 Workbench 运行 ID: ${executionId}`,
       );
     }
-    const api = await this.sdkBridge.resolveAgentPlatform(caller, ['agents.invoke']);
-    const response = await api.cancelAgentRun(executionId, reason);
+    const effectiveCaller = await this.resolveStoredCaller(executionId, caller);
+    const response = await this.withAgentPlatform(
+      effectiveCaller,
+      ['agents.invoke'],
+      (api) => api.cancelAgentRun(executionId, reason),
+    );
     // 409 表示远端已经进入终态，幂等视为已取消/已结束
     if (!response.ok && response.status !== 409) {
       throw new PlatformIntegrationError(classifyHttpStatus(response.status));
@@ -571,8 +649,12 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     if (!isValidSdkId(executionId)) {
       return { items: [], nextCursor: null, hasMore: false };
     }
-    const api = await this.sdkBridge.resolveAgentPlatform(caller, ['agents.invoke']);
-    const response = await api.listAgentRunEvents(executionId, options);
+    const effectiveCaller = await this.resolveStoredCaller(executionId, caller);
+    const response = await this.withAgentPlatform(
+      effectiveCaller,
+      ['agents.invoke'],
+      (api) => api.listAgentRunEvents(executionId, options),
+    );
     const page = await this.parseEnvelope(response, workbenchRunEventsPageSchema);
     const items: AgentStreamEvent[] = page.items.map(
       (item) =>
@@ -598,13 +680,11 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     caller?: AgentCallerContext,
   ): AsyncIterable<AgentStreamEvent> {
     if (isValidSdkId(executionId)) {
-      const api = await this.sdkBridge.resolveAgentPlatform(caller, [
-        'agents.invoke',
-      ]);
-      const response = await api.streamAgentRunEvents(
-        executionId,
-        undefined,
-        signal,
+      const effectiveCaller = await this.resolveStoredCaller(executionId, caller);
+      const response = await this.withAgentPlatform(
+        effectiveCaller,
+        ['agents.invoke'],
+        (api) => api.streamAgentRunEvents(executionId, undefined, signal),
       );
       if (!response.ok) {
         if (response.status === 404 || response.status === 501) {
@@ -665,10 +745,12 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     if (!isValidSdkId(executionId)) {
       return { items: [], nextCursor: null, hasMore: false };
     }
-    const api = await this.sdkBridge.resolveAgentPlatform(caller, [
-      'agents.outputs.read',
-    ]);
-    const response = await api.listAgentRunOutputs(executionId, options);
+    const effectiveCaller = await this.resolveStoredCaller(executionId, caller);
+    const response = await this.withAgentPlatform(
+      effectiveCaller,
+      ['agents.outputs.read'],
+      (api) => api.listAgentRunOutputs(executionId, options),
+    );
     const page = await this.parseEnvelope(response, workbenchOutputsPageSchema);
     return {
       items: page.items.map((item) => mapOutputSummary(item)),
@@ -682,10 +764,11 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     caller?: AgentCallerContext,
   ): Promise<AgentRunOutputSummary | null> {
     if (!isValidSdkId(outputId)) return null;
-    const api = await this.sdkBridge.resolveAgentPlatform(caller, [
-      'agents.outputs.read',
-    ]);
-    const response = await api.getOutput(outputId);
+    const response = await this.withAgentPlatform(
+      caller,
+      ['agents.outputs.read'],
+      (api) => api.getOutput(outputId),
+    );
     if (response.status === 404) return null;
     const item = await this.parseEnvelope(response, workbenchOutputItemSchema);
     return mapOutputSummary(item, outputId);
@@ -699,10 +782,11 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     if (!isValidSdkId(outputId)) {
       throw new PlatformIntegrationError('CONTRACT_MISMATCH');
     }
-    const api = await this.sdkBridge.resolveAgentPlatform(caller, [
-      'agents.outputs.read',
-    ]);
-    const response = await api.downloadOutput(outputId, signal);
+    const response = await this.withAgentPlatform(
+      caller,
+      ['agents.outputs.read'],
+      (api) => api.downloadOutput(outputId, signal),
+    );
     if (!response.ok) {
       throw new PlatformIntegrationError(classifyHttpStatus(response.status));
     }

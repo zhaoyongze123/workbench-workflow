@@ -16,18 +16,30 @@ function parseArgs(argv: string[]): { dryRun: boolean } {
 async function main(): Promise<void> {
   const { dryRun } = parseArgs(process.argv.slice(2));
   const origin = (process.env.WORKBENCH_ORIGIN ?? '').trim();
-  const appId = (process.env.WORKBENCH_APP_ID ?? '').trim();
-  const appSecret = (process.env.WORKBENCH_APP_SECRET ?? '').trim();
-  const audience = (process.env.WORKBENCH_AUDIENCE ?? 'workbench').trim();
+  const clientId = (
+    process.env.WORKBENCH_CLIENT_ID ??
+    process.env.WORKBENCH_APP_ID ??
+    ''
+  ).trim();
+  const clientSecret = (
+    process.env.WORKBENCH_CLIENT_SECRET ??
+    process.env.WORKBENCH_APP_SECRET ??
+    ''
+  ).trim();
+  const apiAudience = (
+    process.env.WORKBENCH_API_AUDIENCE ??
+    process.env.WORKBENCH_AUDIENCE ??
+    ''
+  ).trim();
   const version = (process.env.CONTRACT_VERSION ?? '0.1.0').trim();
   const previousRevisionRaw = (
     process.env.CONTRACT_PREVIOUS_REVISION ?? ''
   ).trim();
   const previousRevision = previousRevisionRaw || null;
 
-  if (!dryRun && (!origin || !appId || !appSecret)) {
+  if (!dryRun && (!origin || !clientId || !clientSecret)) {
     throw new Error(
-      '发布 OpenAPI 契约需要配置 WORKBENCH_ORIGIN、WORKBENCH_APP_ID 与 WORKBENCH_APP_SECRET（本地预览可传 --dry-run）',
+      '发布 OpenAPI 契约需要配置 WORKBENCH_ORIGIN、WORKBENCH_CLIENT_ID 与 WORKBENCH_CLIENT_SECRET（本地预览可传 --dry-run）',
     );
   }
 
@@ -57,9 +69,9 @@ async function main(): Promise<void> {
 
     const client = new WorkbenchClient({
       url: clientUrl,
-      audience,
-      ...(appId && appSecret
-        ? { credentials: { clientId: appId, clientSecret: appSecret } }
+      ...(apiAudience ? { audience: apiAudience } : {}),
+      ...(clientId && clientSecret
+        ? { credentials: { clientId, clientSecret } }
         : {}),
       allowInsecureLocalhost,
     });

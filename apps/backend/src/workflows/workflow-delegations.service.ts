@@ -10,6 +10,7 @@ import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
   workflowDelegations,
   workflowRuns,
+  workflows,
 } from '../common/database/schema.js';
 import { WorkbenchSdkBridge } from '../integrations/workbench/workbench-sdk.bridge.js';
 import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.port.js';
@@ -285,6 +286,7 @@ export class WorkflowDelegationsService {
     }
 
     if (active.grantId) {
+      this.sdkBridge.evictDelegatedCaller(active.grantId);
       await this.sdkBridge.revokeOfflineDelegation(active.grantId).catch(() => {
         // 远端已撤销或不可用时仍同步本地状态
       });
@@ -298,37 +300,119 @@ export class WorkflowDelegationsService {
     return { revoked: true };
   }
 
+  async resolveGrantStateForConductorWorkflow(conductorWorkflowId: string): Promise<
+    | {
+        state: 'active';
+        grantId: string;
+        workflowId: string;
+        ownerUserId: string | null;
+      }
+    | {
+        state: 'revoked_or_invalid';
+        status: string;
+        workflowId: string;
+        ownerUserId: string | null;
+        reason: string;
+      }
+    | {
+        state: 'required_missing';
+        workflowId: string;
+        ownerUserId: string;
+        reason: string;
+      }
+    | { state: 'none' }
+  > {
+    if (!conductorWorkflowId) return { state: 'none' };
+    const [run] = await this.db
+      .select({
+        workflowId: workflowRuns.workflowId,
+        source: workflowRuns.source,
+        kind: workflowRuns.kind,
+        ownerUserId: workflows.ownerUserId,
+      })
+      .from(workflowRuns)
+      .innerJoin(workflows, eq(workflowRuns.workflowId, workflows.id))
+      .where(eq(workflowRuns.conductorWorkflowId, conductorWorkflowId))
+      .limit(1);
+    if (!run) return { state: 'none' };
+
+    const [latest] = await this.db
+      .select()
+      .from(workflowDelegations)
+      .where(eq(workflowDelegations.workflowId, run.workflowId))
+      .orderBy(desc(workflowDelegations.createdAt))
+      .limit(1);
+
+    if (latest) {
+      if (latest.status === 'approved') {
+        if (latest.expiresAt && latest.expiresAt.getTime() <= Date.now()) {
+          await this.db
+            .update(workflowDelegations)
+            .set({ status: 'expired', updatedAt: new Date() })
+            .where(eq(workflowDelegations.id, latest.id));
+          return {
+            state: 'revoked_or_invalid',
+            status: 'expired',
+            workflowId: run.workflowId,
+            ownerUserId: run.ownerUserId,
+            reason: '工作流后台执行授权已过期，请在流程配置中重新授权后再运行',
+          };
+        }
+        if (latest.grantId) {
+          return {
+            state: 'active',
+            grantId: latest.grantId,
+            workflowId: run.workflowId,
+            ownerUserId: run.ownerUserId,
+          };
+        }
+      }
+      if (
+        latest.status === 'revoked' ||
+        latest.status === 'invalid' ||
+        latest.status === 'expired'
+      ) {
+        return {
+          state: 'revoked_or_invalid',
+          status: latest.status,
+          workflowId: run.workflowId,
+          ownerUserId: run.ownerUserId,
+          reason:
+            latest.status === 'revoked'
+              ? '工作流后台执行授权已被撤销，已停止后台自动执行以避免越权使用应用身份'
+              : '工作流后台执行授权已失效，请重新确认授权后再执行',
+        };
+      }
+    }
+
+    if (
+      this.sdkBridge.getWorkbenchOrigin() &&
+      run.kind === 'production' &&
+      (run.source === 'schedule' || run.source === 'webhook') &&
+      run.ownerUserId
+    ) {
+      return {
+        state: 'required_missing',
+        workflowId: run.workflowId,
+        ownerUserId: run.ownerUserId,
+        reason: '定时或 Webhook 后台任务尚未获得创建人的后台执行授权，请在编辑器中申请授权',
+      };
+    }
+
+    return { state: 'none' };
+  }
+
   async findActiveGrantForConductorWorkflow(
     conductorWorkflowId: string,
   ): Promise<string | null> {
-    if (!conductorWorkflowId) return null;
-    const [run] = await this.db
-      .select({ workflowId: workflowRuns.workflowId })
-      .from(workflowRuns)
-      .where(eq(workflowRuns.conductorWorkflowId, conductorWorkflowId))
-      .limit(1);
-    if (!run) return null;
-
-    const [grant] = await this.db
-      .select({
-        grantId: workflowDelegations.grantId,
-      })
-      .from(workflowDelegations)
-      .where(
-        and(
-          eq(workflowDelegations.workflowId, run.workflowId),
-          eq(workflowDelegations.status, 'approved'),
-          gt(workflowDelegations.expiresAt, new Date()),
-        ),
-      )
-      .orderBy(desc(workflowDelegations.updatedAt))
-      .limit(1);
-
-    return grant?.grantId ?? null;
+    const resolved =
+      await this.resolveGrantStateForConductorWorkflow(conductorWorkflowId);
+    return resolved.state === 'active' ? resolved.grantId : null;
   }
 
   async markGrantInvalid(grantId: string, reason: string): Promise<void> {
     if (!grantId) return;
+    this.sdkBridge.evictDelegatedCaller(grantId);
     await this.db
       .update(workflowDelegations)
       .set({

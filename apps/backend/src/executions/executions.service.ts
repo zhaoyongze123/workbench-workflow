@@ -6,6 +6,7 @@ import {
   Logger,
   Optional,
 } from '@nestjs/common';
+import type { GatewayUserContext } from '@basilos-ai/workbench-sdk';
 import { ExecutionAdmission } from './execution-admission.js';
 import {
   CompileValidationError,
@@ -376,8 +377,18 @@ export class ExecutionsService {
     runId: string,
     reason?: string,
     currentUser?: WorkbenchUserIdentity,
+    userContext?: GatewayUserContext | null,
   ): Promise<RunView> {
-    return this.control.cancelRun(runId, reason, currentUser);
+    const view = await this.control.cancelRun(
+      runId,
+      reason,
+      currentUser,
+      userContext,
+    );
+    void this.notifications
+      ?.closeRunNotificationCards(runId, 'expired', '已手动终止')
+      .catch(() => {});
+    return view;
   }
 
   async pauseRun(
@@ -398,7 +409,11 @@ export class ExecutionsService {
     runId: string,
     currentUser?: WorkbenchUserIdentity,
   ): Promise<RunView> {
-    return this.control.retryFailedRun(runId, currentUser);
+    const view = await this.control.retryFailedRun(runId, currentUser);
+    void this.notifications
+      ?.closeRunNotificationCards(runId, 'completed', '已手动重试')
+      .catch(() => {});
+    return view;
   }
 
   /** 重新执行：复用原运行输入创建一个新的真实 Run（固定当前发布版本） */

@@ -31,7 +31,10 @@ import {
   type AgentExecutionResult,
   type WorkbenchPort,
 } from '../integrations/workbench/workbench.port.js';
-import { classifyPlatformError } from '../integrations/workbench/platform-error.js';
+import {
+  PlatformIntegrationError,
+  classifyPlatformError,
+} from '../integrations/workbench/platform-error.js';
 import { WorkflowDelegationsService } from '../workflows/workflow-delegations.service.js';
 
 /**
@@ -391,11 +394,29 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
     conductorTaskId?: string;
     nodeId?: string;
   }): Promise<{ outputData: Record<string, JsonValue>; sessionId?: string }> {
-    const offlineGrantId = params.conductorWorkflowId
+    const grantState = params.conductorWorkflowId
       ? await this.delegations
-          ?.findActiveGrantForConductorWorkflow(params.conductorWorkflowId)
-          .catch(() => null)
-      : null;
+          ?.resolveGrantStateForConductorWorkflow(params.conductorWorkflowId)
+          .catch(() => ({ state: 'none' as const }))
+      : { state: 'none' as const };
+
+    if (
+      grantState &&
+      (grantState.state === 'revoked_or_invalid' ||
+        grantState.state === 'required_missing')
+    ) {
+      void this.notifications
+        ?.notifyDelegationRequired(
+          grantState.workflowId,
+          grantState.ownerUserId,
+          grantState.reason,
+        )
+        .catch(() => {});
+      throw new PlatformIntegrationError('AUTH_EXPIRED', grantState.reason);
+    }
+
+    const offlineGrantId =
+      grantState?.state === 'active' ? grantState.grantId : null;
     const caller: AgentCallerContext | undefined = offlineGrantId
       ? { offlineGrantId }
       : undefined;
@@ -445,6 +466,15 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
         await this.delegations
           ?.markGrantInvalid(offlineGrantId, msg)
           .catch(() => {});
+        if (grantState?.state === 'active') {
+          void this.notifications
+            ?.notifyDelegationRequired(
+              grantState.workflowId,
+              grantState.ownerUserId,
+              '工作流后台执行委托已失效或被撤销，请重新确认授权',
+            )
+            .catch(() => {});
+        }
       }
       throw error;
     }

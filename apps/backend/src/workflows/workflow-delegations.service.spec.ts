@@ -160,4 +160,72 @@ describe('WorkflowDelegationsService', () => {
     const res = await svc.pollDelegation('wf-1', { requestId: 'req-1' }, USER_A);
     expect(res.delegation.status).toBe('approved');
   });
+
+  it('resolveGrantStateForConductorWorkflow 区分 active / revoked / required_missing / none', async () => {
+    const makeSvc = (
+      runRow: Record<string, unknown> | null,
+      delegationRow: Record<string, unknown> | null,
+      origin: string | null = 'https://wb.local',
+    ) => {
+      let selectIdx = 0;
+      const db = {
+        select: () => ({
+          from: () => ({
+            innerJoin: () => ({
+              where: () => ({
+                limit: async () => (runRow ? [runRow] : []),
+              }),
+            }),
+            where: () => ({
+              orderBy: () => ({
+                limit: async () => {
+                  selectIdx += 1;
+                  return selectIdx === 1 && delegationRow ? [delegationRow] : [];
+                },
+              }),
+            }),
+          }),
+        }),
+      };
+      const bridge = {
+        getWorkbenchOrigin: () => origin,
+        evictDelegatedCaller: vi.fn(),
+      } as unknown as WorkbenchSdkBridge;
+      return new WorkflowDelegationsService(
+        db as never,
+        {} as WorkflowsService,
+        bridge,
+      );
+    };
+
+    // active
+    const activeRes = await makeSvc(
+      { workflowId: 'wf-1', source: 'schedule', kind: 'production', ownerUserId: '10001' },
+      { status: 'approved', grantId: 'g1', expiresAt: new Date(Date.now() + 60_000) },
+    ).resolveGrantStateForConductorWorkflow('cwf-1');
+    expect(activeRes).toMatchObject({ state: 'active', grantId: 'g1' });
+
+    // revoked
+    const revokedRes = await makeSvc(
+      { workflowId: 'wf-1', source: 'schedule', kind: 'production', ownerUserId: '10001' },
+      { status: 'revoked', grantId: 'g1' },
+    ).resolveGrantStateForConductorWorkflow('cwf-1');
+    expect(revokedRes.state).toBe('revoked_or_invalid');
+
+    // required_missing
+    const missingRes = await makeSvc(
+      { workflowId: 'wf-1', source: 'webhook', kind: 'production', ownerUserId: '10001' },
+      null,
+      'https://wb.local',
+    ).resolveGrantStateForConductorWorkflow('cwf-1');
+    expect(missingRes.state).toBe('required_missing');
+
+    // none (manual / no origin)
+    const noneRes = await makeSvc(
+      { workflowId: 'wf-1', source: 'manual', kind: 'production', ownerUserId: '10001' },
+      null,
+      null,
+    ).resolveGrantStateForConductorWorkflow('cwf-1');
+    expect(noneRes.state).toBe('none');
+  });
 });

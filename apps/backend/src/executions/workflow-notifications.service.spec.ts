@@ -209,4 +209,81 @@ describe('WorkflowNotificationsService', () => {
     );
     await expect(svc.dispatchPendingFailureNotifications()).resolves.toBe(0);
   });
+
+  it('closeRunNotificationCards 在手动重试或终止后主动关闭站内信卡片', async () => {
+    const updates: unknown[] = [];
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: async () => [
+            {
+              id: 'rec-1',
+              runId: RUN_UUID,
+              notificationId: 'notif-9',
+              completionMode: 'shared',
+              status: 'sent',
+            },
+          ],
+        }),
+      }),
+      update: () => ({
+        set: (v: unknown) => {
+          updates.push(v);
+          return { where: async () => undefined };
+        },
+      }),
+    };
+    const updateInboxNotification = vi.fn().mockResolvedValue(undefined);
+    const bridge = {
+      getWorkbenchOrigin: () => 'https://wb.local',
+      listInboxExecutions: vi
+        .fn()
+        .mockResolvedValue([{ version: 5, status: 'sent', recipientUserId: null }]),
+      updateInboxNotification,
+    } as unknown as WorkbenchSdkBridge;
+
+    const svc = new WorkflowNotificationsService(
+      db as never,
+      {} as WorkflowsService,
+      {} as ExecutionProjectionService,
+      {} as ExecutionControlService,
+      bridge,
+    );
+
+    await svc.closeRunNotificationCards(RUN_UUID, 'completed', '已手动重试');
+    expect(updateInboxNotification).toHaveBeenCalledWith('notif-9', {
+      expectedVersion: 5,
+      status: 'completed',
+      badgeText: '已手动重试',
+      disableActions: true,
+    });
+    expect(updates[0]).toMatchObject({ status: 'completed' });
+  });
+
+  it('notifyDelegationRequired 发送普通站内信提醒所有者补授权', async () => {
+    const sendInboxNotification = vi
+      .fn()
+      .mockResolvedValue({ notificationId: 'n-1', acceptedAt: '2026-01-01' });
+    const bridge = {
+      getWorkbenchOrigin: () => 'https://wb.local',
+      sendInboxNotification,
+    } as unknown as WorkbenchSdkBridge;
+    const svc = new WorkflowNotificationsService(
+      {} as never,
+      {} as WorkflowsService,
+      {} as ExecutionProjectionService,
+      {} as ExecutionControlService,
+      bridge,
+    );
+
+    await svc.notifyDelegationRequired('wf-1', '10001', '授权已失效');
+    expect(sendInboxNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'notification',
+        recipientUsers: ['10001'],
+        content: '授权已失效',
+      }),
+      expect.stringMatching(/^wf-delegation:wf-1:\d{10}$/),
+    );
+  });
 });

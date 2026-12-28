@@ -197,7 +197,7 @@ export class ExecutionSessionService {
       const page = await this.workbench.listExecutionOutputs(
         exec.remoteRunId,
         { limit: 100 },
-        { userContext },
+        { userContext, offlineGrantId: exec.delegationGrantId },
       );
       return { items: page.items };
     } catch (error) {
@@ -227,13 +227,22 @@ export class ExecutionSessionService {
         `任务 ${taskId} 不存在产物 ${outputId} 或平台未开放下载`,
       );
     }
-    return this.workbench.downloadOutput(outputId, undefined, { userContext });
+    const [exec] = await this.db
+      .select({ delegationGrantId: agentExecutions.delegationGrantId })
+      .from(agentExecutions)
+      .where(eq(agentExecutions.conductorTaskId, taskId))
+      .limit(1);
+    return this.workbench.downloadOutput(outputId, undefined, {
+      userContext,
+      offlineGrantId: exec?.delegationGrantId,
+    });
   }
 
   streamTaskSessionEvents(
     runId: string,
     taskId: string,
     currentUser?: WorkbenchUserIdentity,
+    userContext?: GatewayUserContext | null,
   ): Observable<MessageEvent> {
     return new Observable<MessageEvent>((subscriber) => {
       const controller = new AbortController();
@@ -270,9 +279,20 @@ export class ExecutionSessionService {
             return;
           }
 
+          const [targetExec] = await this.db
+            .select({ delegationGrantId: agentExecutions.delegationGrantId })
+            .from(agentExecutions)
+            .where(eq(agentExecutions.conductorTaskId, taskId))
+            .limit(1);
+          const caller = {
+            userContext,
+            offlineGrantId: targetExec?.delegationGrantId,
+          };
+
           for await (const event of this.workbench.streamExecutionEvents(
             activeTurn.remoteRunId,
             controller.signal,
+            caller,
           )) {
             if (closed) break;
             subscriber.next({ type: 'agent_event', data: event });
@@ -283,7 +303,7 @@ export class ExecutionSessionService {
             ) {
               // 收到终态后按契约核对一次 resultUrl 最终 answer 与 usage
               await this.workbench
-                .getExecution(activeTurn.remoteRunId)
+                .getExecution(activeTurn.remoteRunId, caller)
                 .catch(() => null);
               const refreshed = await this.getTaskSession(
                 runId,

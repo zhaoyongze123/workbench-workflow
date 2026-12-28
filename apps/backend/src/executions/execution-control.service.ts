@@ -6,6 +6,7 @@ import {
   Logger,
   Optional,
 } from '@nestjs/common';
+import type { GatewayUserContext } from '@basilos-ai/workbench-sdk';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
@@ -49,6 +50,7 @@ export class ExecutionControlService {
     runId: string,
     reason?: string,
     currentUser?: WorkbenchUserIdentity,
+    userContext?: GatewayUserContext | null,
   ): Promise<RunView> {
     const view = await this.runControlAction(
       runId,
@@ -71,7 +73,14 @@ export class ExecutionControlService {
       for (const exec of pendingAgentExecs) {
         if (!exec.remoteRunId) continue;
         try {
-          await this.workbench.cancelExecution(exec.remoteRunId);
+          await this.workbench.cancelExecution(
+            exec.remoteRunId,
+            reason ?? '用户取消运行',
+            {
+              offlineGrantId: exec.delegationGrantId,
+              userContext,
+            },
+          );
           await this.db
             .update(agentExecutions)
             .set({ status: 'cancelled', updatedAt: new Date() })

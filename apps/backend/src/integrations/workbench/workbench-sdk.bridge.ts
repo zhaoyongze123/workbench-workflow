@@ -3,6 +3,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -17,6 +18,7 @@ import {
   receiveUserSync,
   type Actor,
   type AuthorizationRequirements,
+  type GatewayCaller,
   type GatewayUserContext,
   type InboxUpdate,
   type UserSyncRequest,
@@ -84,12 +86,20 @@ const notificationReceiptSchema = z.object({
 });
 
 const inboxExecutionAttemptSchema = z.object({
-  version: z.number().int(),
+  version: z.union([z.number().int(), z.string().regex(/^\d+$/).transform(Number)]),
   status: z.string(),
   recipientUserId: idStringSchema.nullable().optional().default(null),
   actionExecutionId: z.string().nullable().optional().default(null),
   outcome: z.string().nullable().optional().default(null),
 });
+
+const inboxExecutionsResponseSchema = z.union([
+  z.array(inboxExecutionAttemptSchema),
+  z.object({ items: z.array(inboxExecutionAttemptSchema) }).transform((v) => v.items),
+  z
+    .object({ executions: z.array(inboxExecutionAttemptSchema) })
+    .transform((v) => v.executions),
+]);
 
 const orgUserSchema = z.object({
   userId: idStringSchema,
@@ -135,14 +145,23 @@ const orgRolesResponseSchema = z.union([
  * - 鉴权默认 fail-closed，仅在非生产环境显式配置 WORKBENCH_DEV_AUTH_BYPASS=true 时允许本地开发放行；
  * - 尚未开放的统一事件中心（CAP-07）严格通过 UnsupportedCapabilityError 显式报告，不伪造结果。
  */
+const DELEGATED_CALLER_TTL_MS = 240_000;
+const DELEGATED_CALLER_MAX_ENTRIES = 500;
+const NUMERIC_APPLICATION_ID_RE = /^[1-9]\d*$/;
+
 @Injectable()
 export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
   private readonly logger = new Logger(WorkbenchSdkBridge.name);
   private sdkClientCache: { key: string; client: WorkbenchClient } | null = null;
+  private readonly delegatedCallerCache = new Map<
+    string,
+    { caller: GatewayCaller; expiresAt: number }
+  >();
 
   constructor(
     private readonly config: ConfigService,
     @Inject(DATABASE) private readonly db: Database,
+    @Optional() private readonly injectedSdkClient?: WorkbenchClient,
   ) {}
 
   get isGatewayAuthEnabled(): boolean {
@@ -192,14 +211,25 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     return origin;
   }
 
-  private get appId(): string {
+  private get applicationId(): string | null {
+    const raw = (this.config.get<string>('WORKBENCH_APPLICATION_ID') ?? '').trim();
+    return NUMERIC_APPLICATION_ID_RE.test(raw) ? raw : null;
+  }
+
+  private get clientId(): string {
     return (
-      this.config.get<string>('WORKBENCH_APP_ID') ?? 'workbench-workflow'
+      this.config.get<string>('WORKBENCH_CLIENT_ID') ??
+      this.config.get<string>('WORKBENCH_APP_ID') ??
+      ''
     ).trim();
   }
 
-  private get appSecret(): string {
-    return (this.config.get<string>('WORKBENCH_APP_SECRET') ?? '').trim();
+  private get clientSecret(): string {
+    return (
+      this.config.get<string>('WORKBENCH_CLIENT_SECRET') ??
+      this.config.get<string>('WORKBENCH_APP_SECRET') ??
+      ''
+    ).trim();
   }
 
   private get staticAccessToken(): string {
@@ -212,9 +242,18 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     ).trim();
   }
 
-  private get audience(): string {
+  private get apiAudience(): string | undefined {
+    const raw = (
+      this.config.get<string>('WORKBENCH_API_AUDIENCE') ??
+      this.config.get<string>('WORKBENCH_AUDIENCE') ??
+      ''
+    ).trim();
+    return raw || undefined;
+  }
+
+  private get platformAudience(): string {
     return (
-      this.config.get<string>('WORKBENCH_AUDIENCE') ?? 'workbench'
+      this.config.get<string>('WORKBENCH_PLATFORM_AUDIENCE') ?? 'workbench'
     ).trim();
   }
 
@@ -226,7 +265,10 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
   private getSdkClient(): WorkbenchClient | null {
     const origin = this.originOrNull;
     if (!origin) return null;
-    const key = `${origin}|${this.appId}|${this.appSecret}|${this.audience}|${this.requestTimeoutMs}`;
+    if (this.injectedSdkClient) {
+      return this.injectedSdkClient;
+    }
+    const key = `${origin}|${this.clientId}|${this.clientSecret}|${this.apiAudience ?? ''}|${this.requestTimeoutMs}`;
     if (this.sdkClientCache?.key === key) {
       return this.sdkClientCache.client;
     }
@@ -236,12 +278,12 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
       (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
     const client = new WorkbenchClient({
       url: origin,
-      audience: this.audience,
-      ...(this.appId && this.appSecret
+      ...(this.apiAudience ? { audience: this.apiAudience } : {}),
+      ...(this.clientId && this.clientSecret
         ? {
             credentials: {
-              clientId: this.appId,
-              clientSecret: this.appSecret,
+              clientId: this.clientId,
+              clientSecret: this.clientSecret,
             },
           }
         : {}),
@@ -269,13 +311,54 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     return sdkPlatform(sdk.asService());
   }
 
+  evictDelegatedCaller(grantId?: string | null): void {
+    if (!grantId) {
+      this.delegatedCallerCache.clear();
+      return;
+    }
+    const prefix = `${grantId}:`;
+    for (const key of this.delegatedCallerCache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.delegatedCallerCache.delete(key);
+      }
+    }
+  }
+
+  private pruneDelegatedCallers(now: number): void {
+    for (const [key, entry] of this.delegatedCallerCache.entries()) {
+      if (entry.expiresAt <= now) {
+        this.delegatedCallerCache.delete(key);
+      }
+    }
+    while (this.delegatedCallerCache.size >= DELEGATED_CALLER_MAX_ENTRIES) {
+      const oldest = this.delegatedCallerCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.delegatedCallerCache.delete(oldest);
+    }
+  }
+
   async resolveAgentPlatform(
     caller?: AgentCallerContext,
     scopes: string[] = ['agents.invoke'],
   ) {
     const sdk = this.requireSdkClient();
     if (caller?.offlineGrantId) {
-      const delegated = await sdk.asDelegatedUser(caller.offlineGrantId, scopes);
+      const normalizedScopes = [...scopes].sort();
+      const cacheKey = `${caller.offlineGrantId}:${normalizedScopes.join(',')}`;
+      const now = Date.now();
+      const cached = this.delegatedCallerCache.get(cacheKey);
+      if (cached && cached.expiresAt > now) {
+        return sdkPlatform(cached.caller);
+      }
+      this.pruneDelegatedCallers(now);
+      const delegated = await sdk.asDelegatedUser(
+        caller.offlineGrantId,
+        normalizedScopes,
+      );
+      this.delegatedCallerCache.set(cacheKey, {
+        caller: delegated,
+        expiresAt: now + DELEGATED_CALLER_TTL_MS,
+      });
       return sdkPlatform(delegated);
     }
     if (caller?.userContext && caller.userContext.expiresAt > Date.now()) {
@@ -298,7 +381,7 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
 
   getAppManifest(): WorkbenchAppManifest {
     return {
-      appId: this.appId,
+      appId: this.applicationId ?? (this.clientId || 'workbench-workflow'),
       appName: 'Workbench Workflow',
       version: '0.1.0',
       sdkPackage: `@basilos-ai/workbench-sdk@${SDK_VERSION}`,
@@ -355,7 +438,7 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
 
   getCapabilityReadiness(): WorkbenchCapabilityReadinessItem[] {
     const hasOrigin = Boolean(this.originOrNull);
-    const hasAppCreds = Boolean(this.appId && this.appSecret);
+    const hasAppCreds = Boolean(this.clientId && this.clientSecret);
     const hasStaticToken = Boolean(this.staticAccessToken);
     const hasGatewaySecret = Boolean(this.gatewaySigningSecret);
 
@@ -455,9 +538,10 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
 
     if (!identity) {
       const sdkClient = this.getSdkClient();
-      if (sdkClient) {
+      const applicationId = this.applicationId;
+      if (sdkClient && applicationId) {
         try {
-          const browserUser = await sdkClient.readBrowserUser(headers, this.appId);
+          const browserUser = await sdkClient.readBrowserUser(headers, applicationId);
           identity = {
             userId: browserUser.userId,
             username: browserUser.username ?? browserUser.userId,
@@ -833,9 +917,9 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
 
   async getAppAccessToken(scopes: string[] = []): Promise<string> {
     const sdkClient = this.getSdkClient();
-    if (sdkClient && this.appId && this.appSecret) {
+    if (sdkClient && this.clientId && this.clientSecret) {
       const token = await sdkClient.getApplicationToken({
-        audience: this.audience,
+        audience: this.platformAudience,
         scopes,
       });
       return token.accessToken;
@@ -967,7 +1051,7 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     notificationId: string,
   ): Promise<InboxExecutionAttempt[]> {
     const res = await this.getServicePlatform().listInboxExecutions(notificationId);
-    return this.parseEnvelope(res, z.array(inboxExecutionAttemptSchema));
+    return this.parseEnvelope(res, inboxExecutionsResponseSchema);
   }
 
   async listOrgUsers(

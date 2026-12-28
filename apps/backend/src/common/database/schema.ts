@@ -339,6 +339,10 @@ export const agentExecutions = pgTable(
     modelName: varchar('model_name', { length: 120 }),
     interactionRequired: boolean('interaction_required').notNull().default(false),
     usage: jsonb('usage').$type<AgentExecutionUsageRecord | null>(),
+    authMode: varchar('auth_mode', { length: 32 }).$type<
+      'application' | 'offline_delegation' | 'user_delegated'
+    >(),
+    delegationGrantId: varchar('delegation_grant_id', { length: 120 }),
     status: varchar('status', { length: 32 })
       .$type<AgentExecutionPersistStatus>()
       .notNull(),

@@ -16,7 +16,7 @@ import {
 
 /**
  * Workbench 统一集成模块：
- * - WorkbenchClient：供官方 @ExposeApi / WorkbenchGuard 注入使用；
+ * - WorkbenchClient：全进程唯一单例，供 WorkbenchSdkBridge 与官方 @ExposeApi / WorkbenchGuard 共用；
  * - WORKBENCH_PLATFORM_PORT：统一提供 SSO 身份识别、网关鉴权、用户同步、应用 Token、Open API、离线委托与站内信；
  * - WORKBENCH_PORT：默认使用 Workbench 平台官方 SDK；仅在显式配置 AGENT_PROVIDER=deepseek 时启用本地 LLM 闭环验证。
  */
@@ -35,21 +35,29 @@ import {
         const allowInsecureLocalhost =
           parsed.protocol === 'http:' &&
           (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
-        const appId = (
-          config.get<string>('WORKBENCH_APP_ID') ?? 'workbench-workflow'
+        const clientId = (
+          config.get<string>('WORKBENCH_CLIENT_ID') ??
+          config.get<string>('WORKBENCH_APP_ID') ??
+          ''
         ).trim();
-        const appSecret = (config.get<string>('WORKBENCH_APP_SECRET') ?? '').trim();
-        const audience = (
-          config.get<string>('WORKBENCH_AUDIENCE') ?? 'workbench'
+        const clientSecret = (
+          config.get<string>('WORKBENCH_CLIENT_SECRET') ??
+          config.get<string>('WORKBENCH_APP_SECRET') ??
+          ''
+        ).trim();
+        const apiAudience = (
+          config.get<string>('WORKBENCH_API_AUDIENCE') ??
+          config.get<string>('WORKBENCH_AUDIENCE') ??
+          ''
         ).trim();
         const timeoutMsRaw = Number(
           config.get<string>('WORKBENCH_TIMEOUT_MS') ?? '15000',
         );
         return new WorkbenchClient({
           url,
-          audience,
-          ...(appId && appSecret
-            ? { credentials: { clientId: appId, clientSecret: appSecret } }
+          ...(apiAudience ? { audience: apiAudience } : {}),
+          ...(clientId && clientSecret
+            ? { credentials: { clientId, clientSecret } }
             : {}),
           timeoutMs:
             Number.isFinite(timeoutMsRaw) && timeoutMsRaw > 0

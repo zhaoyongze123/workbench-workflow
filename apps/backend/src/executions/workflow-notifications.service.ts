@@ -8,7 +8,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import type { Actor } from '@basilos-ai/workbench-sdk';
-import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
@@ -83,6 +83,7 @@ export class WorkflowNotificationsService {
     }
 
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const retryBefore = new Date(Date.now() - 60 * 1000);
     const candidates = await this.db
       .select({
         id: workflowRuns.id,
@@ -99,7 +100,13 @@ export class WorkflowNotificationsService {
         and(
           eq(workflowRuns.kind, 'production'),
           gte(workflowRuns.createdAt, since),
-          isNull(inboxNotificationRecords.id),
+          or(
+            isNull(inboxNotificationRecords.id),
+            and(
+              eq(inboxNotificationRecords.status, 'failed'),
+              lt(inboxNotificationRecords.updatedAt, retryBefore),
+            ),
+          ),
           sql`${workflows.failureNotificationConfig}->>'enabled' = 'true'`,
         ),
       )
@@ -198,11 +205,11 @@ export class WorkflowNotificationsService {
 
     const idempotencyKey = `wf-fail:${runId}`;
     const [existing] = await this.db
-      .select({ id: inboxNotificationRecords.id })
+      .select()
       .from(inboxNotificationRecords)
       .where(eq(inboxNotificationRecords.idempotencyKey, idempotencyKey))
       .limit(1);
-    if (existing) return;
+    if (existing && existing.status !== 'failed') return;
 
     const recipients = await this.resolveRecipients(
       config,
@@ -210,18 +217,22 @@ export class WorkflowNotificationsService {
     );
     if (recipients.length === 0) return;
 
-    const [claimed] = await this.db
-      .insert(inboxNotificationRecords)
-      .values({
-        workflowId: workflow.id,
-        runId,
-        idempotencyKey,
-        completionMode: config.completionMode,
-        status: 'sent',
-        recipientUsers: recipients,
-      })
-      .onConflictDoNothing()
-      .returning();
+    const claimed =
+      existing ??
+      (
+        await this.db
+          .insert(inboxNotificationRecords)
+          .values({
+            workflowId: workflow.id,
+            runId,
+            idempotencyKey,
+            completionMode: config.completionMode,
+            status: 'sent',
+            recipientUsers: recipients,
+          })
+          .onConflictDoNothing()
+          .returning()
+      )[0];
     if (!claimed) return;
 
     try {
@@ -540,6 +551,113 @@ export class WorkflowNotificationsService {
       .where(eq(inboxNotificationRecords.id, record.id));
 
     return { reconciled: true, status: nextStatus };
+  }
+
+  /**
+   * 当用户在 Workflow 执行中心手动重试或终止 Run 时，主动关闭之前发出的站内信卡片，避免收件箱残留可点按钮。
+   */
+  async closeRunNotificationCards(
+    runId: string,
+    status: 'completed' | 'expired',
+    badgeText: string,
+  ): Promise<void> {
+    if (!this.sdkBridge.getWorkbenchOrigin()) return;
+    const records = await this.db
+      .select()
+      .from(inboxNotificationRecords)
+      .where(
+        and(
+          eq(inboxNotificationRecords.runId, runId),
+          inArray(inboxNotificationRecords.status, ['sent', 'uncertain']),
+        ),
+      );
+
+    for (const record of records) {
+      if (!record.notificationId) continue;
+      try {
+        const attempts = await this.sdkBridge.listInboxExecutions(
+          record.notificationId,
+        );
+        if (record.completionMode === 'individual') {
+          const perUser = new Map<string, number>();
+          for (const a of attempts) {
+            if (
+              a.recipientUserId &&
+              a.status !== 'completed' &&
+              a.status !== 'expired'
+            ) {
+              perUser.set(a.recipientUserId, a.version);
+            }
+          }
+          for (const [recipientUserId, expectedVersion] of perUser.entries()) {
+            await this.sdkBridge
+              .updateInboxNotification(record.notificationId, {
+                expectedVersion,
+                status,
+                badgeText,
+                disableActions: true,
+                recipientUserId,
+              })
+              .catch(() => {});
+          }
+        } else {
+          const active = attempts.find(
+            (a) => a.status !== 'completed' && a.status !== 'expired',
+          );
+          if (active) {
+            await this.sdkBridge
+              .updateInboxNotification(record.notificationId, {
+                expectedVersion: active.version,
+                status,
+                badgeText,
+                disableActions: true,
+              })
+              .catch(() => {});
+          }
+        }
+        await this.db
+          .update(inboxNotificationRecords)
+          .set({ status, updatedAt: new Date() })
+          .where(eq(inboxNotificationRecords.id, record.id));
+      } catch (error) {
+        this.logger.warn(
+          `关闭站内信卡片失败 notificationId=${record.notificationId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+  }
+
+  /**
+   * 后台执行委托失效或缺失时发送普通站内信提醒所有者补授权（按小时去重，不刷屏）。
+   */
+  async notifyDelegationRequired(
+    workflowId: string,
+    ownerUserId: string | null,
+    reason: string,
+  ): Promise<void> {
+    if (!this.sdkBridge.getWorkbenchOrigin() || !ownerUserId) return;
+    const hourBucket = new Date().toISOString().slice(0, 13).replace(/[^0-9]/g, '');
+    const idempotencyKey = `wf-delegation:${workflowId}:${hourBucket}`;
+    await this.sdkBridge
+      .sendInboxNotification(
+        {
+          kind: 'notification',
+          recipientUsers: [ownerUserId],
+          title: '工作流后台执行授权需要确认',
+          content: reason,
+          actionUrl: '/',
+        },
+        idempotencyKey,
+      )
+      .catch((error) => {
+        this.logger.warn(
+          `发送后台授权提醒站内信失败 workflowId=${workflowId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      });
   }
 
   private async resolveRecipients(

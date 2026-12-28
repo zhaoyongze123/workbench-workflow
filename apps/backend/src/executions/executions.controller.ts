@@ -139,7 +139,12 @@ export class ExecutionsController {
       body && typeof body === 'object' && typeof (body as { reason?: unknown }).reason === 'string'
         ? (body as { reason: string }).reason
         : undefined;
-    return this.executions.cancelRun(runId, reason, req.workbenchUser);
+    return this.executions.cancelRun(
+      runId,
+      reason,
+      req.workbenchUser,
+      req.workbenchUserContext,
+    );
   }
 
   @Post('runs/:runId/pause')
@@ -258,6 +263,7 @@ export class ExecutionsController {
       runId,
       taskId,
       req.workbenchUser,
+      req.workbenchUserContext,
     );
   }
 

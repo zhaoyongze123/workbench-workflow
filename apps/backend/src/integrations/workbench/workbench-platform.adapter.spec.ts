@@ -200,4 +200,61 @@ describe('WorkbenchPlatformAdapter', () => {
       PlatformIntegrationError,
     );
   });
+
+  it('离线委托请求遇 401 时驱逐缓存并单次刷新重试', async () => {
+    const getAgentRunMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 0,
+            data: { conversationId: '8001', runId: '9001', status: 'completed', answer: '{}' },
+          }),
+          { status: 200 },
+        ),
+      );
+    const evictDelegatedCaller = vi.fn();
+    const bridge = {
+      resolveAgentPlatform: vi.fn().mockResolvedValue({ getAgentRun: getAgentRunMock }),
+      evictDelegatedCaller,
+    } as unknown as WorkbenchSdkBridge;
+    const { db } = createDbStub({ idempotencyKey: 'k1', remoteRunId: '9001' });
+    const adapter = new WorkbenchPlatformAdapter(
+      createConfigMock(),
+      bridge,
+      db as never,
+    );
+
+    const res = await adapter.getExecution('9001', { offlineGrantId: 'grant-1' });
+    expect(res.status).toBe('succeeded');
+    expect(evictDelegatedCaller).toHaveBeenCalledWith('grant-1');
+    expect(getAgentRunMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancelExecution 在未显式传 caller 时自动恢复持久化 delegationGrantId', async () => {
+    const cancelAgentRunMock = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 200 }));
+    const resolveAgentPlatform = vi
+      .fn()
+      .mockResolvedValue({ cancelAgentRun: cancelAgentRunMock });
+    const bridge = { resolveAgentPlatform } as unknown as WorkbenchSdkBridge;
+    const { db } = createDbStub({
+      remoteRunId: '9001',
+      authMode: 'offline_delegation',
+      delegationGrantId: 'grant-stored-1',
+    });
+    const adapter = new WorkbenchPlatformAdapter(
+      createConfigMock(),
+      bridge,
+      db as never,
+    );
+
+    await adapter.cancelExecution('9001', '用户终止');
+    expect(resolveAgentPlatform).toHaveBeenCalledWith(
+      { offlineGrantId: 'grant-stored-1' },
+      ['agents.invoke'],
+    );
+  });
 });
