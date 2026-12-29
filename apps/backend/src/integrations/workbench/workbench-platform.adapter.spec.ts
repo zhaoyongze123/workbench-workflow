@@ -356,4 +356,55 @@ describe('WorkbenchPlatformAdapter', () => {
       message: 'cursor 参数无效',
     });
   });
+
+  it('getExecution 在 status=running 且带 interactionRequired=true（自动批准过渡态）时保持 running，仅 waiting_human 才返回 failed', async () => {
+    const getAgentRunMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              conversationId: '8001',
+              runId: '9001',
+              status: 'running',
+              interactionRequired: true,
+            },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              conversationId: '8001',
+              runId: '9001',
+              status: 'waiting_human',
+              interactionRequired: true,
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const bridge = {
+      resolveAgentPlatform: vi.fn().mockResolvedValue({ getAgentRun: getAgentRunMock }),
+    } as unknown as WorkbenchSdkBridge;
+    const { db } = createDbStub({ idempotencyKey: 'k1', remoteRunId: '9001' });
+    const adapter = new WorkbenchPlatformAdapter(
+      createConfigMock(),
+      bridge,
+      db as never,
+    );
+
+    const r1 = await adapter.getExecution('9001');
+    expect(r1.status).toBe('running');
+    expect(r1.interactionRequired).toBe(true);
+
+    const r2 = await adapter.getExecution('9001');
+    expect(r2.status).toBe('failed');
+    expect(r2.interactionRequired).toBe(true);
+  });
 });

@@ -714,8 +714,20 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
     const deadline = Date.now() + timeoutMs;
     const delays = [150, 250, 400, 700, 1000];
     let attempt = 0;
+    let waitingHumanRetries = 0;
+    const maxWaitingHumanRetries = 4;
     while (true) {
       const result = await this.workbench.getExecution(executionId, caller);
+      if (
+        result.status === 'failed' &&
+        result.interactionRequired &&
+        waitingHumanRetries < maxWaitingHumanRetries &&
+        Date.now() + 2000 <= deadline
+      ) {
+        waitingHumanRetries += 1;
+        await sleep(2000);
+        continue;
+      }
       if (result.status !== 'pending' && result.status !== 'running') {
         return result;
       }

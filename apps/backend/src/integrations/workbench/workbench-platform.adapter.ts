@@ -122,10 +122,10 @@ const workbenchEnvelopeSchema = z.object({
 
 const ACTIVE_STATUSES = new Set([
   'queued',
+  'running',
   'streaming',
   'recovering',
   'paused',
-  'waiting_human',
 ]);
 
 export function normalizeIdempotencyKey(raw: string): string {
@@ -576,13 +576,22 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
         error: errorMsg,
       };
     }
+    if (ACTIVE_STATUSES.has(result.status)) {
+      return {
+        executionId,
+        status: 'running',
+        answer: result.answer,
+        modelName: result.modelName ?? null,
+        interactionRequired: Boolean(result.interactionRequired),
+        usage,
+      };
+    }
     if (result.status === 'waiting_human' || result.interactionRequired) {
       const errorMsg = `Workbench Agent 要求人工交互确认 (runId=${result.runId})，入口 A 无法自动作答`;
       if (state) {
         await this.db
           .update(agentExecutions)
           .set({
-            status: 'failed',
             answer: result.answer ?? null,
             modelName: result.modelName ?? null,
             interactionRequired: true,
@@ -600,16 +609,6 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
         interactionRequired: true,
         usage,
         error: errorMsg,
-      };
-    }
-    if (ACTIVE_STATUSES.has(result.status)) {
-      return {
-        executionId,
-        status: 'running',
-        answer: result.answer,
-        modelName: result.modelName ?? null,
-        interactionRequired: Boolean(result.interactionRequired),
-        usage,
       };
     }
 

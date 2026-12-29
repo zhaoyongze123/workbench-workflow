@@ -38,6 +38,11 @@ import {
   WorkbenchAuthGuard,
   type WorkbenchAuthenticatedRequest,
 } from '../integrations/workbench/workbench-auth.guard.js';
+import {
+  WorkbenchOpenApiGuard,
+  type WorkbenchOpenApiRequest,
+} from '../integrations/workbench/workbench-openapi.guard.js';
+import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.port.js';
 import { AgentInterventionsService } from './agent-interventions.service.js';
 import { ExecutionSessionService } from './execution-session.service.js';
 import { ExecutionsService } from './executions.service.js';
@@ -303,8 +308,6 @@ export class ExecutionsController {
   }
 
   @Get('runs/:runId')
-  @WorkbenchScope('workflow:runs:read')
-  @WorkbenchIdentities('application', 'user_delegated')
   @ApiOperation({ summary: '查询运行状态、实际任务输入输出与最终结果（实时读取 Conductor）' })
   getRun(
     @Param('runId') runId: string,
@@ -436,8 +439,6 @@ export class ExecutionsController {
   }
 
   @Post('runs/:runId/human-tasks/:taskId/complete')
-  @WorkbenchScope('workflow:human-tasks:complete')
-  @WorkbenchIdentities('user_delegated')
   @ApiOperation({ summary: '提交人工任务输出并推进 Conductor HUMAN 任务完成（含输出 Schema 校验与权限审计）' })
   completeHumanTask(
     @Param('runId') runId: string,
@@ -533,5 +534,54 @@ export class InboxActionsController {
       actorUserId: actor?.userId(),
       idempotencyKey,
     });
+  }
+}
+
+function resolveOpenApiUser(
+  req: WorkbenchOpenApiRequest,
+): WorkbenchUserIdentity | undefined {
+  const userId = req.workbenchActor?.userId();
+  if (!userId) return undefined;
+  return {
+    userId,
+    username: userId,
+    roles: [],
+    authSource: 'gateway_hmac',
+  };
+}
+
+@ApiTags('open-executions')
+@UseGuards(WorkbenchOpenApiGuard)
+@Controller('open/runs')
+export class OpenExecutionsController {
+  constructor(private readonly executions: ExecutionsService) {}
+
+  @Get(':runId')
+  @WorkbenchScope('workflow:runs:read')
+  @WorkbenchIdentities('application', 'user_delegated')
+  @ApiOperation({ summary: 'OpenAPI: 查询运行状态、实际任务输入输出与最终结果' })
+  getRun(
+    @Param('runId') runId: string,
+    @Req() req: WorkbenchOpenApiRequest,
+  ) {
+    return this.executions.getRun(runId, resolveOpenApiUser(req));
+  }
+
+  @Post(':runId/human-tasks/:taskId/complete')
+  @WorkbenchScope('workflow:human-tasks:complete')
+  @WorkbenchIdentities('user_delegated')
+  @ApiOperation({ summary: 'OpenAPI: 提交人工任务输出并推进 Conductor HUMAN 任务完成' })
+  completeHumanTask(
+    @Param('runId') runId: string,
+    @Param('taskId') taskId: string,
+    @Body() body: unknown,
+    @Req() req: WorkbenchOpenApiRequest,
+  ) {
+    return this.executions.completeHumanTask(
+      runId,
+      taskId,
+      body,
+      resolveOpenApiUser(req),
+    );
   }
 }
