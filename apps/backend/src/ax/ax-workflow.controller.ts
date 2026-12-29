@@ -93,6 +93,12 @@ class AxBlueprintSaveDto {
   @ApiPropertyOptional({ description: '为 true 时仅执行排版与编译校验，不落库' })
   dryRun?: boolean;
 
+  @ApiPropertyOptional({
+    description:
+      '是否确认立即生效对线上已启用触发器的修改（默认 false；未确认时若修改已生效触发器将被阻断）',
+  })
+  applyLiveTriggerChanges?: boolean;
+
   @ApiPropertyOptional({ description: '请求级幂等键（并发与重放防重）' })
   idempotencyKey?: string;
 
@@ -112,6 +118,12 @@ class AxBlueprintPatchDto {
 
   @ApiPropertyOptional({ description: '为 true 时重新全图排版；默认 false 保留原画布坐标' })
   relayout?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      '是否确认立即生效对线上已启用触发器的修改（默认 false；未确认时若修改已生效触发器将被阻断）',
+  })
+  applyLiveTriggerChanges?: boolean;
 
   @ApiPropertyOptional({ description: '请求级幂等键（并发与重放防重）' })
   idempotencyKey?: string;
@@ -184,6 +196,11 @@ class AxRunListDto {
 
   @ApiPropertyOptional({ description: '结束时间（ISO 8601）' })
   to?: string;
+
+  @ApiPropertyOptional({
+    description: '是否附带触发受理记录用于诊断未产生 Run 的原因（查无 Run 时默认自动附带）',
+  })
+  includeTriggerRecords?: boolean;
 
   @ApiPropertyOptional({ description: '返回条数（1~50，默认 10）' })
   limit?: number;

@@ -1193,6 +1193,74 @@ export class WorkflowsService {
     return config;
   }
 
+  /**
+   * 事务内保存或新建工作流草稿（带 expectedDraftRevision 乐观锁），供 AX 编排与触发器同事务落库复用。
+   */
+  async saveDraftInTx(
+    tx: Database,
+    params: {
+      workflowId?: string;
+      expectedDraftRevision?: number;
+      name: string;
+      ownerUserId?: string | null;
+      canvas: EditorCanvasDocument;
+      business: WorkbenchBusinessConfig;
+    },
+  ): Promise<{ workflowId: string; draftRevision: number; created: boolean }> {
+    if (!params.workflowId) {
+      const [createdRow] = await tx
+        .insert(workflows)
+        .values({
+          name: params.name,
+          ownerUserId: params.ownerUserId ?? null,
+          canvas: params.canvas,
+          businessConfig: params.business,
+        })
+        .returning();
+      return {
+        workflowId: createdRow.id,
+        draftRevision: createdRow.draftRevision,
+        created: true,
+      };
+    }
+
+    if (params.expectedDraftRevision === undefined) {
+      throw new BadRequestException({
+        code: 'EXPECTED_DRAFT_REVISION_REQUIRED',
+        message: '更新已有工作流必须传入 expectedDraftRevision',
+      });
+    }
+
+    const [updatedRow] = await tx
+      .update(workflows)
+      .set({
+        name: params.name,
+        canvas: params.canvas,
+        businessConfig: params.business,
+        draftRevision: sql`${workflows.draftRevision} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(workflows.id, params.workflowId),
+          eq(workflows.draftRevision, params.expectedDraftRevision),
+        ),
+      )
+      .returning();
+
+    if (!updatedRow) {
+      throw new ConflictException({
+        code: 'DRAFT_REVISION_CONFLICT',
+        message: '草稿已被其他窗口修改，请刷新后再保存',
+      });
+    }
+    return {
+      workflowId: updatedRow.id,
+      draftRevision: updatedRow.draftRevision,
+      created: false,
+    };
+  }
+
   private toView(row: typeof workflows.$inferSelect): WorkflowDraftView {
     return {
       id: row.id,

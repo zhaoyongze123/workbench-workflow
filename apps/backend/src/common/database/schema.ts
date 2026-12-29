@@ -586,7 +586,7 @@ export const axIdempotencyRecords = pgTable(
     idempotencyKey: varchar('idempotency_key', { length: 128 }).notNull(),
     requestHash: varchar('request_hash', { length: 64 }).notNull(),
     status: varchar('status', { length: 20 })
-      .$type<'processing' | 'completed'>()
+      .$type<'processing' | 'completed' | 'unknown'>()
       .notNull(),
     responseJson: jsonb('response_json').$type<Record<string, unknown> | null>(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),

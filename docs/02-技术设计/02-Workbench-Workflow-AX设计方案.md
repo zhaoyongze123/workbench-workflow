@@ -86,8 +86,8 @@
 
 1. **严格按 `user_delegated` 身份执行**：Controller 透传用户在线委托上下文 `tryReadUserContext`，所有创建、修改、发布、运行均受 `workflows.ownerUserId === actor.userId()` 隔离约束；`agentVerification` 明确区分 `verified` / `unverified` / `has_missing`。
 2. **默认只建草稿、不擅自发布**：Agent 建好草稿并确认 `diagnostics.canPublish === true` 后汇报 `editorUrl`；仅在用户明确要求发布时才调用 `workflow.publish`（传入 `bump` 与 `expectedDraftRevision` 锁定版本）。
-3. **敏感配置脱敏 + 事务一致性 + 数据库级并发幂等**：`workflow.get` 复用 `sanitizeTriggerConfigForTransfer` 脱敏触发器密钥并返回 `hasSecret`，更新时服务端自动保留原密钥；草稿与触发器在同一数据库事务中原子更新；写操作基于 `ax_idempotency_records` 表绑定 `(ownerUserId, action, idempotencyKey)` 与请求指纹 `requestHash`，并发与重启防重。
-4. **触发器默认停用 + 委托提醒**：新建定时/Webhook 触发器默认 `enabled: false`；若工作流包含自动触发器且尚未完成 CAP-04 后台离线委托，`workflow.publish` 会在 `warnings` 与 `nextSteps` 中显式提示用户点击「申请后台授权」。
+3. **敏感配置脱敏 + 事务一致性 + 数据库级并发幂等与未知结果对账**：`workflow.get` 复用 `sanitizeTriggerConfigForTransfer` 脱敏触发器密钥并返回 `hasSecret`，更新时服务端自动保留原密钥；草稿与触发器在同一数据库事务中原子更新；写操作由 `AxIdempotencyService` 基于 `ax_idempotency_records` 表绑定 `(ownerUserId, action, idempotencyKey)` 与请求指纹 `requestHash`，明确区分确定未送达（允许重试）与结果未知（保留 `unknown` 状态并对账 `trigger_records`，禁止二次派发）。
+4. **线上触发器安全边界 + 委托提醒**：修改已发布工作流中已启用的实时触发器时，默认阻断未确认修改，需显式传入 `applyLiveTriggerChanges: true`；新建定时/Webhook 触发器默认 `enabled: false`；若工作流包含自动触发器且尚未完成 CAP-04 后台离线委托，`workflow.publish` 会在 `warnings` 与 `nextSteps` 中显式提示用户点击「申请后台授权」。
 
 ---
 

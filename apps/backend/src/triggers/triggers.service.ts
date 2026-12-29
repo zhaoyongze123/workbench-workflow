@@ -593,6 +593,90 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
       ),
     };
   }
+
+  /**
+   * 事务内按名称同步工作流触发器列表：
+   * - 同名且新旧同为 webhook 时继承原密钥（避免脱敏回传丢失 secret）；
+   * - 启用态触发器在事务内校验与当前正式快照的输入兼容性。
+   */
+  async syncWorkflowTriggersInTx(
+    tx: Database,
+    workflowId: string,
+    desired: Array<{
+      name: string;
+      type: TriggerType;
+      enabled: boolean;
+      config: Record<string, JsonValue>;
+    }>,
+  ): Promise<void> {
+    const [wf] = await tx
+      .select({ publishedSnapshot: workflows.publishedSnapshot })
+      .from(workflows)
+      .where(eq(workflows.id, workflowId))
+      .limit(1);
+    if (!wf) throw new NotFoundException('工作流不存在');
+
+    const existing = await tx
+      .select()
+      .from(workflowTriggers)
+      .where(eq(workflowTriggers.workflowId, workflowId));
+    const existingByName = new Map(existing.map((t) => [t.name, t]));
+    const desiredNames = new Set(desired.map((t) => t.name));
+
+    for (const old of existing) {
+      if (!desiredNames.has(old.name)) {
+        await tx
+          .delete(workflowTriggers)
+          .where(eq(workflowTriggers.id, old.id));
+      }
+    }
+
+    for (const trig of desired) {
+      const match = existingByName.get(trig.name);
+      const mergedConfig: Record<string, JsonValue> = { ...trig.config };
+      if (
+        match?.type === 'webhook' &&
+        trig.type === 'webhook' &&
+        match.config &&
+        typeof match.config === 'object' &&
+        'secret' in match.config &&
+        typeof match.config.secret === 'string' &&
+        !('secret' in mergedConfig && mergedConfig.secret)
+      ) {
+        mergedConfig.secret = match.config.secret;
+      }
+
+      if (trig.enabled) {
+        assertTriggerCompatible(
+          trig.type,
+          mergedConfig,
+          wf.publishedSnapshot,
+          trig.name,
+        );
+      }
+
+      if (match) {
+        await tx
+          .update(workflowTriggers)
+          .set({
+            name: trig.name,
+            type: trig.type,
+            config: mergedConfig,
+            enabled: trig.enabled,
+            updatedAt: new Date(),
+          })
+          .where(eq(workflowTriggers.id, match.id));
+      } else {
+        await tx.insert(workflowTriggers).values({
+          workflowId,
+          name: trig.name,
+          type: trig.type,
+          config: mergedConfig,
+          enabled: trig.enabled,
+        });
+      }
+    }
+  }
 }
 
 function parseTriggerConfig(

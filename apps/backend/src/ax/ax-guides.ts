@@ -445,6 +445,7 @@ export function getAxGuide(topicInput?: string): AxGuideContent {
           '   - { "op": "disconnect", "from": "a", "to": "b" }',
           '   - { "op": "upsert_trigger", "trigger": { "name": "...", "type": "schedule", "enabled": false, "config": { ... } } }',
           '   - { "op": "remove_trigger", "name": "触发器名称" }',
+          '3. 线上触发器安全边界：触发器属于实时配置，对已发布工作流修改已启用触发器会立即影响调度；若涉及线上触发器改动，需先向用户确认并传入 applyLiveTriggerChanges: true。',
         ].join('\n'),
         availableTopics: AVAILABLE_TOPICS,
       };
@@ -457,7 +458,8 @@ export function getAxGuide(topicInput?: string): AxGuideContent {
           '1. 可在 blueprint.triggers 中声明 manual / schedule / webhook 触发器；新建触发器默认 enabled: false 保证安全。',
           '2. schedule 示例 config：{ "cronExpression": "0 9 * * 1-5", "zoneId": "Asia/Shanghai", "inputMapping": {}, "staticInput": {} }（注意时区字段为 zoneId）。',
           '3. webhook 示例 config：{ "secret": "whsec_example_123456", "inputMapping": {} }（若填写 secret 长度至少 8 位；查询蓝图时会脱敏返回 hasSecret，更新时未传新密钥自动保留原密钥）。',
-          '4. 提醒：定时或 Webhook 无人值守运行需要工作流所有者在界面点击一次「申请后台授权」完成 CAP-04 离线委托。',
+          '4. 线上实时生效边界：触发器独立于草稿版本，修改或启停已发布工作流的线上触发器会立即影响调度；保存时默认阻断未确认的线上触发器改动，需先向用户确认后传入 applyLiveTriggerChanges: true。',
+          '5. 提醒：定时或 Webhook 无人值守运行需要工作流所有者在界面点击一次「申请后台授权」完成 CAP-04 离线委托。',
         ].join('\n'),
         availableTopics: AVAILABLE_TOPICS,
       };
