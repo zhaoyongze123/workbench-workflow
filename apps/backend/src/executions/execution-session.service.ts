@@ -232,7 +232,11 @@ export class ExecutionSessionService {
     taskId: string,
     currentUser?: WorkbenchUserIdentity,
     userContext?: GatewayUserContext | null,
-  ): Promise<{ items: AgentRunOutputSummary[] }> {
+  ): Promise<{
+    items: AgentRunOutputSummary[];
+    available: boolean;
+    unavailableReason?: string;
+  }> {
     const run = await this.projection.getRun(runId, currentUser);
     const targetTask = run.tasks.find((t) => t.taskId === taskId);
     if (!targetTask) {
@@ -243,8 +247,19 @@ export class ExecutionSessionService {
       .from(agentExecutions)
       .where(eq(agentExecutions.conductorTaskId, taskId))
       .limit(1);
-    if (!exec?.remoteRunId || !this.workbench?.listExecutionOutputs) {
-      return { items: [] };
+    if (!this.workbench?.listExecutionOutputs) {
+      return {
+        items: [],
+        available: false,
+        unavailableReason: '当前平台未开放执行产物查询能力',
+      };
+    }
+    if (!exec?.remoteRunId) {
+      return {
+        items: [],
+        available: false,
+        unavailableReason: '该任务尚未关联远端 Agent 执行记录，无法查询产物',
+      };
     }
     try {
       const page = await this.workbench.listExecutionOutputs(
@@ -252,10 +267,14 @@ export class ExecutionSessionService {
         { limit: 100 },
         { userContext, offlineGrantId: exec.delegationGrantId },
       );
-      return { items: page.items };
+      return { items: page.items, available: true };
     } catch (error) {
       if (error instanceof UnsupportedCapabilityError) {
-        return { items: [] };
+        return {
+          items: [],
+          available: false,
+          unavailableReason: '当前平台未开放执行产物查询能力',
+        };
       }
       throw error;
     }

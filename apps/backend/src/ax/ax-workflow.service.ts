@@ -31,7 +31,11 @@ import {
   type WorkbenchUserIdentity,
 } from '../integrations/workbench/workbench.port.js';
 import { parseCronExpression } from '../triggers/cron-schedule.js';
-import { TriggersService, type TriggerView } from '../triggers/triggers.service.js';
+import {
+  TriggersService,
+  computeTriggersFingerprint,
+  type TriggerView,
+} from '../triggers/triggers.service.js';
 import {
   assertTriggerCompatible,
   manualConfigSchema,
@@ -351,6 +355,15 @@ export class AxWorkflowService {
             tx,
             saved.workflowId,
             validatedTriggers,
+            {
+              ...(input.workflowId
+                ? {
+                    expectedFingerprint:
+                      computeTriggersFingerprint(previousTriggers),
+                  }
+                : {}),
+              applyLiveTriggerChanges: input.applyLiveTriggerChanges,
+            },
           );
         }
 
@@ -566,7 +579,6 @@ export class AxWorkflowService {
                 workflowId: existingRow.id,
                 expectedDraftRevision: existingRow.draftRevision,
                 applyLiveTriggerChanges: true,
-                operations: input.operations,
               },
             },
           ],
@@ -589,6 +601,10 @@ export class AxWorkflowService {
             tx,
             existingRow.id,
             validatedTriggers,
+            {
+              expectedFingerprint: computeTriggersFingerprint(currentTriggers),
+              applyLiveTriggerChanges: input.applyLiveTriggerChanges,
+            },
           );
         }
         return draft;

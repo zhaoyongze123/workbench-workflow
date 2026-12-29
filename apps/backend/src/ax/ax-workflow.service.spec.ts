@@ -980,4 +980,254 @@ describe('AxWorkflowService & Operational AX Regression', () => {
     expect(partialArt.data.artifactQueryStatus).toBe('partial_error');
     expect((partialArt.data.artifacts as unknown[]).length).toBe(1);
   });
+
+  it('6 项边界修复回归：过期 unknown 阻止二次派发、过期并发防穿透、Webhook 密钥零回显、触发时间透传、产物不可用区分、就绪三态与草稿触发兼容', async () => {
+    // 1. P0-1: 已过期的 unknown 记录重试仍先对账并阻断二次派发
+    const unknownStartRun = vi.fn().mockRejectedValue(
+      new BadGatewayException({
+        code: 'CONDUCTOR_START_UNKNOWN',
+        message: '启动结果待核对',
+        recordId: RECORD_ID,
+      }),
+    );
+    const { svc: expiredUnknownSvc, idempStore } = createAxBundle({
+      executions: { startRun: unknownStartRun, startDraftTestRun: vi.fn() },
+      dbOverrides: {
+        triggerTickets: [{ id: RECORD_ID, status: 'unknown', runId: null }],
+      },
+    });
+    await expect(
+      expiredUnknownSvc.executeRun(
+        { workflowId: WF_ID, mode: 'production', idempotencyKey: 'k-exp-unk' },
+        USER,
+      ),
+    ).rejects.toBeInstanceOf(BadGatewayException);
+
+    // 模拟已过期
+    for (const rec of idempStore.values()) {
+      rec.expiresAt = new Date(Date.now() - 60_000);
+    }
+    await expect(
+      expiredUnknownSvc.executeRun(
+        { workflowId: WF_ID, mode: 'production', idempotencyKey: 'k-exp-unk' },
+        USER,
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(unknownStartRun).toHaveBeenCalledTimes(1);
+
+    // 2. P0-3: Webhook 密钥修改触发线上确认拦截时，响应与幂等记录中均不得回显明文 secret
+    const bp = blueprintToCanvasAndBusiness({
+      name: 'Webhook 流程',
+      nodes: [
+        {
+          id: 'a1',
+          kind: 'agent',
+          label: '处理',
+          agentCode: 'collector',
+          instruction: '处理',
+        },
+      ],
+    });
+    const secret = 'whsec_super_secret_987654';
+    const { svc: secretSvc, idempStore: secretIdempStore } = createAxBundle({
+      workflows: {
+        requireRow: vi.fn().mockResolvedValue({
+          id: WF_ID,
+          name: 'Webhook 流程',
+          draftRevision: 2,
+          publishedVersion: 1,
+          canvas: bp.canvas,
+          businessConfig: bp.business,
+          publishedSnapshot: { canvas: bp.canvas, business: bp.business },
+        }),
+      },
+      triggers: {
+        listForWorkflow: vi.fn().mockResolvedValue([
+          {
+            id: 't-wh',
+            workflowId: WF_ID,
+            workflowName: 'Webhook 流程',
+            name: '外部回调',
+            type: 'webhook',
+            enabled: true,
+            config: { secret: 'whsec_old_secret_123456', inputMapping: {} },
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        ]),
+      },
+      workbench: {
+        listAgents: vi
+          .fn()
+          .mockResolvedValue([{ id: 'collector', name: '采集' }]),
+      },
+    });
+    const secretBlocked = await secretSvc.patchBlueprint(
+      {
+        workflowId: WF_ID,
+        expectedDraftRevision: 2,
+        idempotencyKey: 'k-wh-secret',
+        operations: [
+          {
+            op: 'upsert_trigger',
+            trigger: {
+              name: '外部回调',
+              type: 'webhook',
+              enabled: true,
+              config: { secret, inputMapping: {} },
+            },
+          },
+        ],
+      },
+      USER,
+      null,
+    );
+    expect(secretBlocked.ok).toBe(false);
+    expect(JSON.stringify(secretBlocked)).not.toContain(secret);
+    expect(JSON.stringify(Array.from(secretIdempStore.values()))).not.toContain(
+      secret,
+    );
+
+    // 3. P1-1: listRuns 将 from/to 透传给 triggers.listRecords（先时间过滤再分页）
+    const listRecords = vi.fn().mockResolvedValue([]);
+    const { svc: timeFilterSvc } = createAxBundle({
+      triggers: { listRecords },
+    });
+    const fromIso = '2026-12-27T00:00:00.000Z';
+    const toIso = '2026-12-27T23:59:59.999Z';
+    await timeFilterSvc.listRuns(
+      { workflowId: WF_ID, from: fromIso, to: toIso },
+      USER,
+    );
+    expect(listRecords).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowId: WF_ID,
+        from: new Date(fromIso),
+        to: new Date(toIso),
+      }),
+      USER,
+    );
+
+    // 4. P1-2: 平台未开放产物查询能力时，返回 ok: false 与 artifactQueryStatus: 'unavailable'
+    const { svc: unavailArtSvc } = createAxBundle({
+      projection: {
+        getRun: vi.fn().mockResolvedValue({
+          runId: RUN_ID,
+          workflowId: WF_ID,
+          workflowName: '日报',
+          kind: 'production',
+          status: 'COMPLETED',
+          output: {},
+          reasonForIncompletion: null,
+          startTime: 1000,
+          endTime: 2000,
+          pendingIntervention: null,
+          tasks: [
+            {
+              taskId: 't-1',
+              referenceTaskName: 'a1',
+              taskType: 'workbench_agent',
+              status: 'COMPLETED',
+              startTime: 1000,
+              endTime: 2000,
+              reasonForIncompletion: null,
+              outputData: {},
+            },
+          ],
+        }),
+      },
+      sessionService: {
+        listTaskOutputs: vi.fn().mockResolvedValue({
+          items: [],
+          available: false,
+          unavailableReason: '当前平台未开放执行产物查询能力',
+        }),
+      },
+    });
+    const unavailArt = await unavailArtSvc.inspectRun(
+      { runId: RUN_ID, view: 'artifacts' },
+      USER,
+      null,
+    );
+    expect(unavailArt.ok).toBe(false);
+    expect(unavailArt.data.artifactQueryStatus).toBe('unavailable');
+    expect(unavailArt.summary).not.toContain('0 个业务产物');
+
+    // 5. P1-3: 草稿新增无默认值必填参数导致已启用触发器不兼容 -> draftReadyToPublish=false；Agent 目录不可访问 -> readinessStatus='unverified'
+    const draftWithRequiredParam = blueprintToCanvasAndBusiness({
+      name: '就绪边界流程',
+      start: {
+        inputSchema: [
+          { name: 'region', label: '区域', type: 'string', required: true },
+        ],
+      },
+      nodes: [
+        {
+          id: 'a1',
+          kind: 'agent',
+          label: '采集',
+          agentCode: 'collector',
+          instruction: '采集 ${workflow.input.region}',
+        },
+      ],
+    });
+    const { svc: readinessEdgeSvc } = createAxBundle({
+      workflows: {
+        get: vi.fn().mockResolvedValue({
+          id: WF_ID,
+          name: '就绪边界流程',
+          draftRevision: 2,
+          publishedVersion: 1,
+          publishedVersionLabel: '1.0.0',
+          hasUnpublishedChanges: true,
+          enabled: true,
+          canvas: draftWithRequiredParam.canvas,
+          business: draftWithRequiredParam.business,
+          publishedSnapshot: { canvas: bp.canvas, business: bp.business },
+        }),
+        requireRow: vi.fn().mockResolvedValue({
+          id: WF_ID,
+          publishedSnapshot: { canvas: bp.canvas, business: bp.business },
+        }),
+      },
+      triggers: {
+        listForWorkflow: vi.fn().mockResolvedValue([
+          {
+            id: 't1',
+            name: '每天9点',
+            type: 'schedule',
+            enabled: true,
+            config: {
+              cronExpression: '0 9 * * *',
+              zoneId: 'Asia/Shanghai',
+              inputMapping: {},
+              staticInput: {},
+            },
+          },
+        ]),
+      },
+      delegations: {
+        getStatus: vi.fn().mockResolvedValue({
+          delegation: { status: 'approved', expiresAt: null },
+        }),
+      },
+      workbench: {
+        listAgents: vi.fn().mockRejectedValue(new Error('catalog unreachable')),
+      },
+    });
+
+    const readinessEdge = await readinessEdgeSvc.getWorkflow(
+      { workflowId: WF_ID, view: 'readiness' },
+      USER,
+      null,
+    );
+    expect(readinessEdge.data.draftReadyToPublish).toBe(false);
+    expect(
+      (readinessEdge.data.draftIssues as Array<{ code: string }>).some(
+        (i) => i.code === 'TRIGGER_INPUT_INCOMPATIBLE',
+      ),
+    ).toBe(true);
+    expect(readinessEdge.data.readinessStatus).toBe('unverified');
+    expect(readinessEdge.data.publishedReadyForAutoRun).toBe(false);
+  });
 });

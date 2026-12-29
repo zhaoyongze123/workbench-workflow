@@ -7,7 +7,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { stableSerialize } from '@workbench-workflow/contracts';
-import { and, eq, lt } from 'drizzle-orm';
+import { and, eq, lt, ne } from 'drizzle-orm';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
   axIdempotencyRecords,
@@ -108,7 +108,72 @@ export class AxIdempotencyService {
         )
         .limit(1);
 
-      if (existing && existing.expiresAt < now) {
+      if (!existing) {
+        claimed = await this.tryClaim(
+          owner,
+          params.action,
+          params.idempotencyKey,
+          requestHash,
+          expiresAt,
+        );
+        if (!claimed) {
+          throw new ConflictException({
+            code: 'IDEMPOTENCY_IN_PROGRESS',
+            message: '相同 idempotencyKey 的请求正在处理中，请稍后重试或查询结果',
+          });
+        }
+      } else if (existing.status === 'unknown') {
+        // 无论是否过期，unknown 状态必须先对账，严禁直接删除并二次派发
+        if (existing.requestHash !== requestHash) {
+          throw new ConflictException({
+            code: 'IDEMPOTENCY_CONFLICT',
+            message:
+              '相同 idempotencyKey 不能用于不同的工作流或请求参数，请更换新的 idempotencyKey',
+          });
+        }
+        const reconciled = await this.reconcileUnknown<T>(
+          owner,
+          params.action,
+          params.idempotencyKey,
+          existing.responseJson,
+        );
+        if (reconciled.kind === 'replay_result') {
+          return reconciled.result;
+        }
+        if (reconciled.kind === 'allow_retry') {
+          await this.db
+            .delete(axIdempotencyRecords)
+            .where(
+              and(
+                eq(axIdempotencyRecords.ownerUserId, owner),
+                eq(axIdempotencyRecords.action, params.action),
+                eq(axIdempotencyRecords.idempotencyKey, params.idempotencyKey),
+                eq(axIdempotencyRecords.status, 'unknown'),
+              ),
+            );
+          claimed = await this.tryClaim(
+            owner,
+            params.action,
+            params.idempotencyKey,
+            requestHash,
+            expiresAt,
+          );
+          if (!claimed) {
+            throw new ConflictException({
+              code: 'IDEMPOTENCY_IN_PROGRESS',
+              message: '相同 idempotencyKey 的请求正在处理中，请稍后重试或查询结果',
+            });
+          }
+        } else {
+          throw new ConflictException({
+            code: 'IDEMPOTENCY_OUTCOME_UNKNOWN',
+            message:
+              '上次使用该幂等键的请求执行结果尚待核对，已阻止重复派发；请先查询运行或触发记录确认结果。',
+            ...(reconciled.recordId ? { recordId: reconciled.recordId } : {}),
+          });
+        }
+      } else if (existing.expiresAt < now) {
+        // 仅清理已过期且非 unknown 的记录，并在清理后严格校验占位是否抢占成功
         await this.db
           .delete(axIdempotencyRecords)
           .where(
@@ -117,6 +182,7 @@ export class AxIdempotencyService {
               eq(axIdempotencyRecords.action, params.action),
               eq(axIdempotencyRecords.idempotencyKey, params.idempotencyKey),
               lt(axIdempotencyRecords.expiresAt, now),
+              ne(axIdempotencyRecords.status, 'unknown'),
             ),
           );
         claimed = await this.tryClaim(
@@ -126,7 +192,13 @@ export class AxIdempotencyService {
           requestHash,
           expiresAt,
         );
-      } else if (existing) {
+        if (!claimed) {
+          throw new ConflictException({
+            code: 'IDEMPOTENCY_IN_PROGRESS',
+            message: '相同 idempotencyKey 的请求正在处理中，请稍后重试或查询结果',
+          });
+        }
+      } else {
         if (existing.requestHash !== requestHash) {
           throw new ConflictException({
             code: 'IDEMPOTENCY_CONFLICT',
@@ -139,55 +211,18 @@ export class AxIdempotencyService {
           return existing.responseJson as unknown as T;
         }
 
-        if (existing.status === 'unknown') {
-          const reconciled = await this.reconcileUnknown<T>(
-            owner,
-            params.action,
-            params.idempotencyKey,
-            existing.responseJson,
-          );
-          if (reconciled.kind === 'replay_result') {
-            return reconciled.result;
-          }
-          if (reconciled.kind === 'allow_retry') {
-            await this.db
-              .delete(axIdempotencyRecords)
-              .where(
-                and(
-                  eq(axIdempotencyRecords.ownerUserId, owner),
-                  eq(axIdempotencyRecords.action, params.action),
-                  eq(axIdempotencyRecords.idempotencyKey, params.idempotencyKey),
-                  eq(axIdempotencyRecords.status, 'unknown'),
-                ),
-              );
-            claimed = await this.tryClaim(
-              owner,
-              params.action,
-              params.idempotencyKey,
-              requestHash,
-              expiresAt,
-            );
-            if (!claimed) {
-              throw new ConflictException({
-                code: 'IDEMPOTENCY_IN_PROGRESS',
-                message: '相同 idempotencyKey 的请求正在处理中，请稍后重试或查询结果',
-              });
-            }
-          } else {
-            throw new ConflictException({
-              code: 'IDEMPOTENCY_OUTCOME_UNKNOWN',
-              message:
-                '上次使用该幂等键的请求执行结果尚待核对，已阻止重复派发；请先查询运行或触发记录确认结果。',
-              ...(reconciled.recordId ? { recordId: reconciled.recordId } : {}),
-            });
-          }
-        } else {
-          throw new ConflictException({
-            code: 'IDEMPOTENCY_IN_PROGRESS',
-            message: '相同 idempotencyKey 的请求正在处理中，请稍后重试或查询结果',
-          });
-        }
+        throw new ConflictException({
+          code: 'IDEMPOTENCY_IN_PROGRESS',
+          message: '相同 idempotencyKey 的请求正在处理中，请稍后重试或查询结果',
+        });
       }
+    }
+
+    if (!claimed) {
+      throw new ConflictException({
+        code: 'IDEMPOTENCY_IN_PROGRESS',
+        message: '未能取得幂等执行占位，请稍后重试',
+      });
     }
 
     // 阶段 A：执行业务操作

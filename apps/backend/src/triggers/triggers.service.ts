@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
@@ -9,9 +10,13 @@ import {
   OnModuleInit,
   UnauthorizedException,
 } from '@nestjs/common';
-import { and, desc, eq, lt } from 'drizzle-orm';
+import { and, desc, eq, gte, lt, lte } from 'drizzle-orm';
 import { z } from 'zod';
-import { jsonValueSchema, type JsonValue } from '@workbench-workflow/contracts';
+import {
+  jsonValueSchema,
+  stableSerialize,
+  type JsonValue,
+} from '@workbench-workflow/contracts';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
   triggerRecords,
@@ -93,6 +98,25 @@ export interface TriggerRecordView {
   reason: string | null;
   input: Record<string, JsonValue> | null;
   createdAt: Date;
+}
+
+export function computeTriggersFingerprint(
+  triggers: Array<{
+    name: string;
+    type: string;
+    enabled: boolean;
+    config: Record<string, unknown>;
+  }>,
+): string {
+  const sorted = [...triggers]
+    .map((t) => ({
+      name: t.name,
+      type: t.type,
+      enabled: t.enabled,
+      config: t.config,
+    }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return stableSerialize(sorted);
 }
 
 /**
@@ -336,6 +360,8 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     params: {
       workflowId?: string;
       triggerId?: string;
+      from?: Date;
+      to?: Date;
       limit?: number;
     } = {},
     currentUser?: WorkbenchUserIdentity,
@@ -351,6 +377,12 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
       conditions.push(
         eq(triggerRecords.triggerId, this.parseTriggerId(params.triggerId)),
       );
+    }
+    if (params.from) {
+      conditions.push(gte(triggerRecords.createdAt, params.from));
+    }
+    if (params.to) {
+      conditions.push(lte(triggerRecords.createdAt, params.to));
     }
     if (currentUser) {
       conditions.push(eq(workflows.ownerUserId, currentUser.userId));
@@ -608,20 +640,73 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
       enabled: boolean;
       config: Record<string, JsonValue>;
     }>,
+    options?: {
+      expectedFingerprint?: string;
+      applyLiveTriggerChanges?: boolean;
+    },
   ): Promise<void> {
     const [wf] = await tx
-      .select({ publishedSnapshot: workflows.publishedSnapshot })
+      .select({
+        publishedVersion: workflows.publishedVersion,
+        publishedSnapshot: workflows.publishedSnapshot,
+      })
       .from(workflows)
       .where(eq(workflows.id, workflowId))
-      .limit(1);
+      .for('update');
     if (!wf) throw new NotFoundException('工作流不存在');
 
     const existing = await tx
       .select()
       .from(workflowTriggers)
       .where(eq(workflowTriggers.workflowId, workflowId));
+
+    if (
+      options?.expectedFingerprint !== undefined &&
+      computeTriggersFingerprint(existing) !== options.expectedFingerprint
+    ) {
+      throw new ConflictException({
+        code: 'TRIGGER_CONFLICT',
+        message:
+          '触发器配置在编辑期间已被其他操作修改，请重新获取最新配置后再提交',
+      });
+    }
+
     const existingByName = new Map(existing.map((t) => [t.name, t]));
     const desiredNames = new Set(desired.map((t) => t.name));
+
+    if (wf.publishedVersion !== null && !options?.applyLiveTriggerChanges) {
+      const hasLiveImpact =
+        existing.some((old) => !desiredNames.has(old.name) && old.enabled) ||
+        desired.some((next) => {
+          const match = existingByName.get(next.name);
+          if (!match) return next.enabled;
+          if (match.enabled !== next.enabled) return true;
+          if (!match.enabled) return false;
+          const effectiveConfig: Record<string, JsonValue> = { ...next.config };
+          if (
+            match.type === 'webhook' &&
+            next.type === 'webhook' &&
+            match.config &&
+            typeof match.config === 'object' &&
+            'secret' in match.config &&
+            typeof match.config.secret === 'string' &&
+            !('secret' in effectiveConfig && effectiveConfig.secret)
+          ) {
+            effectiveConfig.secret = match.config.secret;
+          }
+          return (
+            match.type !== next.type ||
+            stableSerialize(match.config) !== stableSerialize(effectiveConfig)
+          );
+        });
+      if (hasLiveImpact) {
+        throw new ConflictException({
+          code: 'LIVE_TRIGGER_CONFIRMATION_REQUIRED',
+          message:
+            '检测到已启用的线上触发器变更，需先向用户确认后传入 applyLiveTriggerChanges=true 再提交',
+        });
+      }
+    }
 
     for (const old of existing) {
       if (!desiredNames.has(old.name)) {

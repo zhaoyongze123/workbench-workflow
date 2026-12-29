@@ -558,6 +558,8 @@ export class AxQueryService {
         .listRecords(
           {
             workflowId: input.workflowId,
+            from: fromDate,
+            to: toDate,
             limit: Math.min(input.limit, 20),
           },
           currentUser,
@@ -675,8 +677,14 @@ export class AxQueryService {
         nodeId: string;
         message: string;
       }> = [];
+      const unavailableReasons: Array<{
+        taskId: string;
+        nodeId: string;
+        reason: string;
+      }> = [];
       let queriedTaskCount = 0;
       let failedTaskCount = 0;
+      let unavailableTaskCount = 0;
 
       if (this.sessionService) {
         const agentTasks = run.tasks.filter(
@@ -693,6 +701,14 @@ export class AxQueryService {
               currentUser,
               userContext,
             );
+            if (res.available === false) {
+              unavailableTaskCount += 1;
+              unavailableReasons.push({
+                taskId: t.taskId!,
+                nodeId: t.referenceTaskName ?? '',
+                reason: res.unavailableReason ?? '当前平台未开放执行产物查询能力',
+              });
+            }
             for (const item of res.items) {
               artifacts.push({
                 ...item,
@@ -712,22 +728,34 @@ export class AxQueryService {
         }
       }
 
-      const artifactQueryStatus: 'complete' | 'partial_error' | 'failed' =
+      const artifactQueryStatus:
+        | 'complete'
+        | 'partial_error'
+        | 'unavailable'
+        | 'failed' =
         queriedTaskCount > 0 && failedTaskCount === queriedTaskCount
           ? 'failed'
-          : failedTaskCount > 0
-            ? 'partial_error'
-            : 'complete';
+          : queriedTaskCount > 0 &&
+              failedTaskCount === 0 &&
+              unavailableTaskCount === queriedTaskCount
+            ? 'unavailable'
+            : failedTaskCount > 0 || unavailableTaskCount > 0
+              ? 'partial_error'
+              : 'complete';
 
       const summary =
         artifactQueryStatus === 'failed'
           ? `运行 ${run.runId} 的产物查询全部失败（${failedTaskCount}/${queriedTaskCount} 个任务查询异常），无法确认是否生成产物。`
-          : artifactQueryStatus === 'partial_error'
-            ? `运行 ${run.runId} 已查到 ${artifacts.length} 个产物，但有 ${failedTaskCount}/${queriedTaskCount} 个任务查询失败，结果可能不完整。`
-            : `运行 ${run.runId} 共产生 ${artifacts.length} 个业务产物。`;
+          : artifactQueryStatus === 'unavailable'
+            ? `当前平台未开放执行产物查询能力或缺少远端关联，无法确认运行 ${run.runId} 是否生成产物（请勿误判为 0 个产物）。`
+            : artifactQueryStatus === 'partial_error'
+              ? `运行 ${run.runId} 已查到 ${artifacts.length} 个产物，但有 ${failedTaskCount + unavailableTaskCount}/${queriedTaskCount} 个任务查询受限或失败，结果可能不完整。`
+              : `运行 ${run.runId} 共产生 ${artifacts.length} 个业务产物。`;
 
       return {
-        ok: artifactQueryStatus !== 'failed',
+        ok:
+          artifactQueryStatus !== 'failed' &&
+          artifactQueryStatus !== 'unavailable',
         summary,
         data: {
           runId: run.runId,
@@ -737,7 +765,9 @@ export class AxQueryService {
           artifactQueryStatus,
           queriedTaskCount,
           failedTaskCount,
+          unavailableTaskCount,
           ...(queryErrors.length > 0 ? { queryErrors } : {}),
+          ...(unavailableReasons.length > 0 ? { unavailableReasons } : {}),
           artifacts,
           output: run.output,
           executionUrl: `/executions?runId=${run.runId}`,
@@ -975,13 +1005,37 @@ export class AxQueryService {
       );
     }
 
-    const draftReadyToPublish = draftDiagnostics.canPublish;
+    // P1-3: 校验草稿定义与已启用触发器的发布兼容性（与 WorkflowsService.publish 保持一致）
+    const draftSnapshot = { canvas: detail.canvas, business: detail.business };
+    const draftTriggerIssues: typeof draftDiagnostics.errors = [];
+    for (const t of triggers) {
+      if (!t.enabled) continue;
+      try {
+        assertTriggerCompatible(t.type, t.config, draftSnapshot, t.name);
+      } catch (err) {
+        draftTriggerIssues.push({
+          severity: 'error',
+          code: 'TRIGGER_INPUT_INCOMPATIBLE',
+          message: err instanceof Error ? err.message : String(err),
+          fixHint:
+            '请为新增或修改的必填启动输入配置触发器静态入参/映射，或先停用对应触发器后再发布。',
+        });
+      }
+    }
+    const draftIssues = [...draftDiagnostics.errors, ...draftTriggerIssues];
+    const draftReadyToPublish =
+      draftDiagnostics.canPublish && draftTriggerIssues.length === 0;
+
+    const agentsVerified = publishedDiagnostics?.agentVerification === 'verified';
+    const agentsUnverified =
+      publishedDiagnostics?.agentVerification === 'unverified';
+
     const publishedReadyForManualRun = Boolean(
       detail.publishedVersionLabel &&
         snapshot &&
         detail.enabled &&
         publishedDiagnostics?.canPublish &&
-        publishedDiagnostics.agentVerification !== 'has_missing',
+        agentsVerified,
     );
     const publishedReadyForAutoRun = Boolean(
       publishedReadyForManualRun &&
@@ -990,30 +1044,44 @@ export class AxQueryService {
         delegationStatus === 'approved',
     );
 
+    const unverifiedChecks: string[] = [];
     const unknownPlatformConditions = [
       '外部应用（如 Studio/OA）的运行时权限与免交互授权状态需以实际平台执行结果为准（unknown）',
       '进程内调度器运行状态需以实际触发记录为准（unknown）',
     ];
     if (
-      publishedDiagnostics?.agentVerification === 'unverified' ||
+      agentsUnverified ||
       (!publishedDiagnostics && draftDiagnostics.agentVerification === 'unverified')
     ) {
-      unknownPlatformConditions.push(
-        '未能连接 Agent 目录，无法确认相关 Agent 是否已在 Explore 安装（unknown）',
-      );
+      const msg =
+        '未能连接 Agent 目录或目录为空，无法确认正式版本引用的 Agent 是否已在 Explore 安装（unverified）';
+      unverifiedChecks.push(msg);
+      unknownPlatformConditions.push(msg);
     }
 
+    const readinessStatus: 'ready' | 'blocked' | 'unverified' =
+      blockers.length > 0
+        ? 'blocked'
+        : agentsUnverified
+          ? 'unverified'
+          : 'ready';
+
     const draftHint = !draftReadyToPublish
-      ? `；另检测到未发布草稿存在 ${draftDiagnostics.errorCount} 个待修复项（不影响当前线上正式版运行判断）`
+      ? `；另检测到未发布草稿存在 ${draftIssues.length} 个待修复项（不影响当前线上正式版运行判断）`
       : '';
 
-    const summary = publishedReadyForAutoRun
-      ? `工作流「${detail.name}」的本地发布、触发与后台授权条件已满足（外部应用运行时权限与调度器状态需以实际执行为准）${draftHint}。`
-      : `工作流「${detail.name}」${
-          blockers.length > 0
-            ? `存在 ${blockers.length} 项正式运行待处理条件：${blockers.join('；')}`
-            : '当前满足手动运行正式版条件'
-        }${draftHint}。`;
+    const summary =
+      readinessStatus === 'ready' && publishedReadyForAutoRun
+        ? `工作流「${detail.name}」的本地发布、Agent 核验、触发与后台授权条件已满足（外部应用运行时权限与调度器状态需以实际执行为准）${draftHint}。`
+        : readinessStatus === 'unverified'
+          ? `工作流「${detail.name}」因 Agent 目录不可访问暂无法核验，不能确认${
+              hasAutoTrigger ? '自动' : '手动'
+            }运行就绪${draftHint}。`
+          : `工作流「${detail.name}」${
+              blockers.length > 0
+                ? `存在 ${blockers.length} 项正式运行待处理条件：${blockers.join('；')}`
+                : '当前满足手动运行正式版条件'
+            }${draftHint}。`;
 
     return {
       ok: true,
@@ -1021,13 +1089,15 @@ export class AxQueryService {
       data: {
         workflowId: detail.id,
         name: detail.name,
+        readinessStatus,
         draftReadyToPublish,
         publishedReadyForManualRun,
         publishedReadyForAutoRun,
         readyForManualRun: publishedReadyForManualRun,
         readyForAutoRun: publishedReadyForAutoRun,
         blockers,
-        draftIssues: draftDiagnostics.errors,
+        unverifiedChecks,
+        draftIssues,
         checks: {
           publishedVersionLabel: detail.publishedVersionLabel,
           enabled: detail.enabled,
