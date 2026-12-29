@@ -7,7 +7,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { stableSerialize } from '@workbench-workflow/contracts';
-import { and, eq, lt, ne } from 'drizzle-orm';
+import { and, eq, lt } from 'drizzle-orm';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
   axIdempotencyRecords,
@@ -172,8 +172,28 @@ export class AxIdempotencyService {
             ...(reconciled.recordId ? { recordId: reconciled.recordId } : {}),
           });
         }
-      } else if (existing.expiresAt < now) {
-        // 仅清理已过期且非 unknown 的记录，并在清理后严格校验占位是否抢占成功
+      } else if (existing.status === 'processing') {
+        if (existing.requestHash !== requestHash) {
+          throw new ConflictException({
+            code: 'IDEMPOTENCY_CONFLICT',
+            message:
+              '相同 idempotencyKey 不能用于不同的工作流或请求参数，请更换新的 idempotencyKey',
+          });
+        }
+        if (existing.expiresAt < now) {
+          // processing 超时后执行结果未知，严禁删除占位，防止并发二次派发
+          throw new ConflictException({
+            code: 'IDEMPOTENCY_OUTCOME_UNKNOWN',
+            message:
+              '上次使用该幂等键的请求处理已超时且执行结果未知，已阻止重复派发；请先核对运行或触发记录。',
+          });
+        }
+        throw new ConflictException({
+          code: 'IDEMPOTENCY_IN_PROGRESS',
+          message: '相同 idempotencyKey 的请求正在处理中，请稍后重试或查询结果',
+        });
+      } else if (existing.status === 'completed' && existing.expiresAt < now) {
+        // 仅允许已完成的记录按 TTL 清理，并在清理后严格校验占位是否抢占成功
         await this.db
           .delete(axIdempotencyRecords)
           .where(
@@ -182,7 +202,7 @@ export class AxIdempotencyService {
               eq(axIdempotencyRecords.action, params.action),
               eq(axIdempotencyRecords.idempotencyKey, params.idempotencyKey),
               lt(axIdempotencyRecords.expiresAt, now),
-              ne(axIdempotencyRecords.status, 'unknown'),
+              eq(axIdempotencyRecords.status, 'completed'),
             ),
           );
         claimed = await this.tryClaim(
@@ -271,6 +291,7 @@ export class AxIdempotencyService {
         .set({
           status: 'completed',
           responseJson: result as unknown as Record<string, unknown>,
+          expiresAt: new Date(Date.now() + IDEMPOTENCY_TTL_MS),
           updatedAt: new Date(),
         })
         .where(
@@ -386,6 +407,7 @@ export class AxIdempotencyService {
         .set({
           status: 'completed',
           responseJson: reconciled as unknown as Record<string, unknown>,
+          expiresAt: new Date(Date.now() + IDEMPOTENCY_TTL_MS),
           updatedAt: new Date(),
         })
         .where(

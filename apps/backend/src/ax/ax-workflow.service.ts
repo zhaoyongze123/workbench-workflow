@@ -64,6 +64,10 @@ const saveBlueprintInputSchema = z
     expectedDraftRevision: z.number().int().nonnegative().optional(),
     dryRun: z.boolean().optional(),
     applyLiveTriggerChanges: z.boolean().default(false),
+    expectedTriggersFingerprint: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/i)
+      .optional(),
     idempotencyKey: z.string().trim().min(1).max(128).optional(),
     blueprint: workflowBlueprintSchema,
   })
@@ -76,6 +80,10 @@ const patchBlueprintInputSchema = z
     dryRun: z.boolean().optional(),
     relayout: z.boolean().optional(),
     applyLiveTriggerChanges: z.boolean().default(false),
+    expectedTriggersFingerprint: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/i)
+      .optional(),
     idempotencyKey: z.string().trim().min(1).max(128).optional(),
     operations: z.array(blueprintPatchOpSchema).min(1),
   })
@@ -234,6 +242,9 @@ export class AxWorkflowService {
       const previousTriggers = input.workflowId
         ? await this.triggers.listForWorkflow(input.workflowId, currentUser)
         : [];
+      const currentTriggersFingerprint = input.workflowId
+        ? computeTriggersFingerprint(previousTriggers)
+        : undefined;
       const liveTriggerChanges =
         existingRow && input.blueprint.triggers !== undefined
           ? this.detectLiveTriggerImpact(
@@ -306,6 +317,9 @@ export class AxWorkflowService {
             liveTriggerImpact: {
               willAffectLiveSchedule: liveTriggerChanges.length > 0,
               requiresConfirmation: liveTriggerChanges.length > 0,
+              ...(currentTriggersFingerprint
+                ? { triggersFingerprint: currentTriggersFingerprint }
+                : {}),
               changes: liveTriggerChanges,
             },
           },
@@ -313,14 +327,18 @@ export class AxWorkflowService {
         };
       }
 
-      if (liveTriggerChanges.length > 0 && !input.applyLiveTriggerChanges) {
+      if (
+        liveTriggerChanges.length > 0 &&
+        (!input.applyLiveTriggerChanges || !input.expectedTriggersFingerprint)
+      ) {
         return {
           ok: false,
           summary:
-            '检测到对已生效线上触发器的变更（保存后将立即影响线上调度），请先向用户确认后传入 applyLiveTriggerChanges=true，或移除触发器改动仅保存草稿。',
+            '检测到对已生效线上触发器的变更（保存后将立即影响线上调度），请先向用户确认后传入 applyLiveTriggerChanges=true 与 expectedTriggersFingerprint，或移除触发器改动仅保存草稿。',
           data: {
             workflowId: existingRow!.id,
             requiresLiveTriggerConfirmation: true,
+            triggersFingerprint: currentTriggersFingerprint,
             liveTriggerChanges,
           },
           diagnostics,
@@ -328,16 +346,29 @@ export class AxWorkflowService {
             {
               action: 'workflow.blueprint.save',
               reason:
-                '向用户确认需要立即生效线上触发器变更后，传入 applyLiveTriggerChanges=true 重新提交',
+                '向用户确认需要立即生效线上触发器变更后，传入 applyLiveTriggerChanges=true 与 expectedTriggersFingerprint 重新提交',
               when: '用户明确确认修改线上触发器时',
               suggestedInput: {
                 workflowId: existingRow!.id,
                 expectedDraftRevision: existingRow!.draftRevision,
                 applyLiveTriggerChanges: true,
+                expectedTriggersFingerprint: currentTriggersFingerprint,
               },
             },
           ],
         };
+      }
+
+      if (
+        liveTriggerChanges.length > 0 &&
+        input.applyLiveTriggerChanges &&
+        input.expectedTriggersFingerprint !== currentTriggersFingerprint
+      ) {
+        throw new ConflictException({
+          code: 'TRIGGER_CONFLICT',
+          message:
+            '等待确认期间线上触发器已被其他操作修改，请重新查看最新触发器并向用户再次确认后再提交',
+        });
       }
 
       const result = await this.db.transaction(async (tx) => {
@@ -356,10 +387,11 @@ export class AxWorkflowService {
             saved.workflowId,
             validatedTriggers,
             {
-              ...(input.workflowId
+              ...(currentTriggersFingerprint
                 ? {
                     expectedFingerprint:
-                      computeTriggersFingerprint(previousTriggers),
+                      input.expectedTriggersFingerprint ??
+                      currentTriggersFingerprint,
                   }
                 : {}),
               applyLiveTriggerChanges: input.applyLiveTriggerChanges,
@@ -404,6 +436,7 @@ export class AxWorkflowService {
           workflowId: input.workflowId ?? null,
           expectedDraftRevision: input.expectedDraftRevision ?? null,
           applyLiveTriggerChanges: input.applyLiveTriggerChanges,
+          expectedTriggersFingerprint: input.expectedTriggersFingerprint ?? null,
           blueprint: input.blueprint,
         },
         handler: executeSave,
@@ -494,6 +527,8 @@ export class AxWorkflowService {
         availableAgentCodes,
       });
 
+      const currentTriggersFingerprint =
+        computeTriggersFingerprint(currentTriggers);
       const liveTriggerChanges = hasTriggerOps
         ? this.detectLiveTriggerImpact(
             existingRow.publishedVersion,
@@ -551,6 +586,7 @@ export class AxWorkflowService {
             liveTriggerImpact: {
               willAffectLiveSchedule: liveTriggerChanges.length > 0,
               requiresConfirmation: liveTriggerChanges.length > 0,
+              triggersFingerprint: currentTriggersFingerprint,
               changes: liveTriggerChanges,
             },
           },
@@ -558,14 +594,18 @@ export class AxWorkflowService {
         };
       }
 
-      if (liveTriggerChanges.length > 0 && !input.applyLiveTriggerChanges) {
+      if (
+        liveTriggerChanges.length > 0 &&
+        (!input.applyLiveTriggerChanges || !input.expectedTriggersFingerprint)
+      ) {
         return {
           ok: false,
           summary:
-            '检测到对已生效线上触发器的变更（保存后将立即影响线上调度），请先向用户确认后传入 applyLiveTriggerChanges=true，或移除触发器操作仅保存草稿。',
+            '检测到对已生效线上触发器的变更（保存后将立即影响线上调度），请先向用户确认后传入 applyLiveTriggerChanges=true 与 expectedTriggersFingerprint，或移除触发器操作仅保存草稿。',
           data: {
             workflowId: existingRow.id,
             requiresLiveTriggerConfirmation: true,
+            triggersFingerprint: currentTriggersFingerprint,
             liveTriggerChanges,
           },
           diagnostics,
@@ -573,16 +613,29 @@ export class AxWorkflowService {
             {
               action: 'workflow.blueprint.patch',
               reason:
-                '向用户确认需要立即生效线上触发器变更后，传入 applyLiveTriggerChanges=true 重新提交',
+                '向用户确认需要立即生效线上触发器变更后，传入 applyLiveTriggerChanges=true 与 expectedTriggersFingerprint 重新提交',
               when: '用户明确确认修改线上触发器时',
               suggestedInput: {
                 workflowId: existingRow.id,
                 expectedDraftRevision: existingRow.draftRevision,
                 applyLiveTriggerChanges: true,
+                expectedTriggersFingerprint: currentTriggersFingerprint,
               },
             },
           ],
         };
+      }
+
+      if (
+        liveTriggerChanges.length > 0 &&
+        input.applyLiveTriggerChanges &&
+        input.expectedTriggersFingerprint !== currentTriggersFingerprint
+      ) {
+        throw new ConflictException({
+          code: 'TRIGGER_CONFLICT',
+          message:
+            '等待确认期间线上触发器已被其他操作修改，请重新查看最新触发器并向用户再次确认后再提交',
+        });
       }
 
       const expectedRev =
@@ -602,7 +655,8 @@ export class AxWorkflowService {
             existingRow.id,
             validatedTriggers,
             {
-              expectedFingerprint: computeTriggersFingerprint(currentTriggers),
+              expectedFingerprint:
+                input.expectedTriggersFingerprint ?? currentTriggersFingerprint,
               applyLiveTriggerChanges: input.applyLiveTriggerChanges,
             },
           );
@@ -646,6 +700,7 @@ export class AxWorkflowService {
           expectedDraftRevision: input.expectedDraftRevision ?? null,
           relayout: input.relayout ?? false,
           applyLiveTriggerChanges: input.applyLiveTriggerChanges,
+          expectedTriggersFingerprint: input.expectedTriggersFingerprint ?? null,
           operations: input.operations,
         },
         handler: executePatch,

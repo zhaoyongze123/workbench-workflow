@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -116,7 +117,7 @@ export function computeTriggersFingerprint(
       config: t.config,
     }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return stableSerialize(sorted);
+  return createHash('sha256').update(stableSerialize(sorted)).digest('hex');
 }
 
 /**
@@ -360,6 +361,7 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     params: {
       workflowId?: string;
       triggerId?: string;
+      source?: WorkflowRunSource;
       from?: Date;
       to?: Date;
       limit?: number;
@@ -377,6 +379,9 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
       conditions.push(
         eq(triggerRecords.triggerId, this.parseTriggerId(params.triggerId)),
       );
+    }
+    if (params.source) {
+      conditions.push(eq(triggerRecords.source, params.source));
     }
     if (params.from) {
       conditions.push(gte(triggerRecords.createdAt, params.from));

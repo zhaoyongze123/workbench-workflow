@@ -558,6 +558,7 @@ export class AxQueryService {
         .listRecords(
           {
             workflowId: input.workflowId,
+            source: input.source,
             from: fromDate,
             to: toDate,
             limit: Math.min(input.limit, 20),
@@ -568,6 +569,7 @@ export class AxQueryService {
 
       if (rawRecords) {
         const filteredRecords = rawRecords.filter((rec) => {
+          if (input.source && rec.source !== input.source) return false;
           const ts =
             rec.createdAt instanceof Date
               ? rec.createdAt.getTime()
@@ -728,24 +730,29 @@ export class AxQueryService {
         }
       }
 
+      const succeededTaskCount =
+        queriedTaskCount - failedTaskCount - unavailableTaskCount;
+
       const artifactQueryStatus:
         | 'complete'
         | 'partial_error'
         | 'unavailable'
         | 'failed' =
-        queriedTaskCount > 0 && failedTaskCount === queriedTaskCount
-          ? 'failed'
-          : queriedTaskCount > 0 &&
-              failedTaskCount === 0 &&
-              unavailableTaskCount === queriedTaskCount
-            ? 'unavailable'
-            : failedTaskCount > 0 || unavailableTaskCount > 0
-              ? 'partial_error'
-              : 'complete';
+        queriedTaskCount > 0 && succeededTaskCount === 0
+          ? failedTaskCount > 0
+            ? 'failed'
+            : 'unavailable'
+          : failedTaskCount > 0 || unavailableTaskCount > 0
+            ? 'partial_error'
+            : 'complete';
 
       const summary =
         artifactQueryStatus === 'failed'
-          ? `运行 ${run.runId} 的产物查询全部失败（${failedTaskCount}/${queriedTaskCount} 个任务查询异常），无法确认是否生成产物。`
+          ? `运行 ${run.runId} 的产物查询未获取到任何有效结果（${failedTaskCount}/${queriedTaskCount} 个任务失败${
+              unavailableTaskCount > 0
+                ? `，${unavailableTaskCount}/${queriedTaskCount} 个任务能力不可用`
+                : ''
+            }），无法确认是否生成产物。`
           : artifactQueryStatus === 'unavailable'
             ? `当前平台未开放执行产物查询能力或缺少远端关联，无法确认运行 ${run.runId} 是否生成产物（请勿误判为 0 个产物）。`
             : artifactQueryStatus === 'partial_error'

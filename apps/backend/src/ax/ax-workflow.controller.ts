@@ -99,6 +99,12 @@ class AxBlueprintSaveDto {
   })
   applyLiveTriggerChanges?: boolean;
 
+  @ApiPropertyOptional({
+    description:
+      '绑定确认预览时的触发器 SHA-256 指纹；applyLiveTriggerChanges=true 时必填以防等待确认期间覆盖线上触发器',
+  })
+  expectedTriggersFingerprint?: string;
+
   @ApiPropertyOptional({ description: '请求级幂等键（并发与重放防重）' })
   idempotencyKey?: string;
 
@@ -124,6 +130,12 @@ class AxBlueprintPatchDto {
       '是否确认立即生效对线上已启用触发器的修改（默认 false；未确认时若修改已生效触发器将被阻断）',
   })
   applyLiveTriggerChanges?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      '绑定确认预览时的触发器 SHA-256 指纹；applyLiveTriggerChanges=true 时必填以防等待确认期间覆盖线上触发器',
+  })
+  expectedTriggersFingerprint?: string;
 
   @ApiPropertyOptional({ description: '请求级幂等键（并发与重放防重）' })
   idempotencyKey?: string;
