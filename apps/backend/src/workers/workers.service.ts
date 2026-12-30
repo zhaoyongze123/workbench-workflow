@@ -26,6 +26,7 @@ import {
 } from '../common/database/schema.js';
 import { AgentInterventionsService } from '../executions/agent-interventions.service.js';
 import { WorkflowNotificationsService } from '../executions/workflow-notifications.service.js';
+import { WorkflowArtifactsService } from '../artifacts/workflow-artifacts.service.js';
 import {
   ConductorAdapter,
   type ConductorPendingTask,
@@ -71,6 +72,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
     @Optional() private readonly delegations?: WorkflowDelegationsService,
     @Optional() private readonly notifications?: WorkflowNotificationsService,
     @Optional() private readonly interventions?: AgentInterventionsService,
+    @Optional() private readonly artifacts?: WorkflowArtifactsService,
   ) {}
 
   private get concurrencyPerType(): number {
@@ -677,6 +679,27 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
           );
         }
       }
+
+      if (this.artifacts && handle.executionId && params.conductorWorkflowId) {
+        const archived = await this.artifacts
+          .archiveRunOutputs({
+            conductorWorkflowId: params.conductorWorkflowId,
+            conductorTaskId: params.conductorTaskId,
+            nodeId: params.nodeId,
+            remoteRunId: handle.executionId,
+            caller,
+          })
+          .catch(() => []);
+        if (archived.length > 0) {
+          outputData._artifacts = archived.map((item) => ({
+            ref: item.ref,
+            fileName: item.fileName,
+            mimeType: item.mimeType,
+            sizeBytes: item.sizeBytes,
+          })) as unknown as JsonValue;
+        }
+      }
+
       return { outputData, sessionId: handle.sessionId };
     } catch (error) {
       if (offlineGrantId && this.isDelegationInvalidError(error)) {

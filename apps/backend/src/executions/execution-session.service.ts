@@ -9,6 +9,7 @@ import type { GatewayUserContext } from '@basilos-ai/workbench-sdk';
 import { asc, eq } from 'drizzle-orm';
 import { Observable } from 'rxjs';
 import { DATABASE, type Database } from '../common/database/database.module.js';
+import { WorkflowArtifactsService } from '../artifacts/workflow-artifacts.service.js';
 import {
   agentExecutions,
   type AgentExecutionUsageRecord,
@@ -129,6 +130,8 @@ export class ExecutionSessionService {
     @Optional()
     @Inject(WORKBENCH_PORT)
     private readonly workbench?: WorkbenchPort,
+    @Optional()
+    private readonly artifacts?: WorkflowArtifactsService,
   ) {}
 
   async getTaskSession(
@@ -362,7 +365,27 @@ export class ExecutionSessionService {
       .from(agentExecutions)
       .where(eq(agentExecutions.conductorTaskId, taskId))
       .limit(1);
+    const localItems: AgentRunOutputSummary[] = [];
+    if (this.artifacts) {
+      const archived = await this.artifacts
+        .listArtifactsForRun(runId, currentUser)
+        .catch(() => ({ items: [] }));
+      for (const item of archived.items) {
+        if (item.sourceOutputId) continue;
+        localItems.push({
+          outputId: item.ref,
+          name: item.fileName,
+          mimeType: item.mimeType,
+          sizeBytes: item.sizeBytes,
+          createdAt: item.createdAt,
+        });
+      }
+    }
+
     if (!this.workbench?.listExecutionOutputs) {
+      if (localItems.length > 0) {
+        return { items: localItems, available: true };
+      }
       return {
         items: [],
         available: false,
@@ -370,6 +393,9 @@ export class ExecutionSessionService {
       };
     }
     if (!exec?.remoteRunId) {
+      if (localItems.length > 0) {
+        return { items: localItems, available: true };
+      }
       return {
         items: [],
         available: false,
@@ -382,14 +408,20 @@ export class ExecutionSessionService {
         { limit: 100 },
         { userContext, offlineGrantId: exec.delegationGrantId },
       );
-      return { items: page.items, available: true };
+      return { items: [...page.items, ...localItems], available: true };
     } catch (error) {
       if (error instanceof UnsupportedCapabilityError) {
+        if (localItems.length > 0) {
+          return { items: localItems, available: true };
+        }
         return {
           items: [],
           available: false,
           unavailableReason: '当前平台未开放执行产物查询能力',
         };
+      }
+      if (localItems.length > 0) {
+        return { items: localItems, available: true };
       }
       throw error;
     }

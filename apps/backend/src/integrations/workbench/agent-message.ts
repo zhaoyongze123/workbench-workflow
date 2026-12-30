@@ -36,6 +36,59 @@ function sanitizeSchemaFieldsForPrompt(
   }));
 }
 
+export interface UpstreamArtifactHint {
+  ref: string;
+  fileName: string;
+  mimeType?: string;
+  sizeBytes?: number;
+}
+
+export function collectUpstreamArtifacts(
+  ...sources: Array<Record<string, unknown> | undefined>
+): UpstreamArtifactHint[] {
+  const seen = new Set<string>();
+  const results: UpstreamArtifactHint[] = [];
+
+  const visit = (value: unknown, depth: number): void => {
+    if (depth > 4 || !value || typeof value !== 'object') return;
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+      return;
+    }
+    const obj = value as Record<string, unknown>;
+    if (Array.isArray(obj._artifacts)) {
+      for (const entry of obj._artifacts) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        const rec = entry as Record<string, unknown>;
+        const ref = typeof rec.ref === 'string' ? rec.ref.trim() : '';
+        const fileName =
+          typeof rec.fileName === 'string' ? rec.fileName.trim() : '';
+        if (!ref || !fileName || seen.has(ref)) continue;
+        seen.add(ref);
+        results.push({
+          ref,
+          fileName,
+          ...(typeof rec.mimeType === 'string' && rec.mimeType
+            ? { mimeType: rec.mimeType }
+            : {}),
+          ...(typeof rec.sizeBytes === 'number' && Number.isFinite(rec.sizeBytes)
+            ? { sizeBytes: rec.sizeBytes }
+            : {}),
+        });
+      }
+    }
+    for (const [key, child] of Object.entries(obj)) {
+      if (key === '_artifacts') continue;
+      visit(child, depth + 1);
+    }
+  };
+
+  for (const src of sources) {
+    visit(src, 0);
+  }
+  return results;
+}
+
 /** 构造与具体平台无关的节点消息：指令 + 上游交接成果 + 显式输入 + 输出约定 */
 export function buildAgentUserMessage(request: AgentExecutionRequest): string {
   const sections: string[] = ['[节点任务指令]', request.instruction.trim() || '请完成当前节点任务。'];
@@ -52,6 +105,25 @@ export function buildAgentUserMessage(request: AgentExecutionRequest): string {
     sections.push('', '[指定输入参数]', JSON.stringify(request.input, null, 2));
   }
 
+  const upstreamArtifacts = collectUpstreamArtifacts(
+    request.upstreamHandoff,
+    request.input,
+  );
+  if (upstreamArtifacts.length > 0) {
+    sections.push(
+      '',
+      '[上游可用文件产物]',
+      JSON.stringify(upstreamArtifacts, null, 2),
+    );
+  }
+
+  const artifactProtocolLine =
+    upstreamArtifacts.length > 0
+      ? [
+          '5. 若需读取或处理上述「上游可用文件产物」原件，请先使用 workbench_action_search 查找 workflow.fetchArtifact，并传入 {"refs": ["<ref>"]} 将文件原件拉取到当前沙箱后再读取，禁止凭空猜测文件路径。',
+        ]
+      : [];
+
   if (request.outputSchema && request.outputSchema.length > 0) {
     sections.push(
       '',
@@ -63,6 +135,7 @@ export function buildAgentUserMessage(request: AgentExecutionRequest): string {
       '2. 完成所有必要工具调用后，最终回复只输出一个合法的纯 JSON 对象，不要附带任何 JSON 之外的解释文字；字段名与数据类型严格匹配上述输出约定（number 不加引号，boolean 仅使用 true/false，必填字段不可省略）。',
       '3. 若因外部应用权限未授权（如 requires_authorization）、凭证失效或外部服务不可用等不可自动恢复的系统级阻塞项导致无法完成核心目标，请直接返回 {"_blocked": true, "_blockReason": "具体阻塞原因"}；工作流将在当前节点立即断点停机并通知管理员处理。',
       '4. 若遇到缺少关键业务信息、多选一业务决策歧义或需人工确认下一步方向（而非系统故障/未授权），请不要编造数据，直接返回 {"_needHuman": true, "_question": "需要人工确认的具体问题与已有事实摘要", "_options": [{"label": "选项展示名", "value": "选项值"}], "_allowCustomInput": true, "_inputPlaceholder": "可选：补充说明或自定义指令"}；工作流将挂起当前节点并推送交互卡片，人工回复后将沿用同一会话继续完成本节点。',
+      ...artifactProtocolLine,
     );
   } else {
     sections.push(
@@ -72,6 +145,7 @@ export function buildAgentUserMessage(request: AgentExecutionRequest): string {
       '2. 最终回复只输出一个包含实际结果的合法纯 JSON 对象，不要附带任何 JSON 之外的解释文字。',
       '3. 若因外部应用权限未授权（如 requires_authorization）、凭证失效或外部服务不可用等不可自动恢复的系统级阻塞项导致无法完成核心目标，请直接返回 {"_blocked": true, "_blockReason": "具体阻塞原因"}；工作流将在当前节点立即断点停机并通知管理员处理。',
       '4. 若遇到缺少关键业务信息、多选一业务决策歧义或需人工确认下一步方向（而非系统故障/未授权），请不要编造数据，直接返回 {"_needHuman": true, "_question": "需要人工确认的具体问题与已有事实摘要", "_options": [{"label": "选项展示名", "value": "选项值"}], "_allowCustomInput": true, "_inputPlaceholder": "可选：补充说明或自定义指令"}；工作流将挂起当前节点并推送交互卡片，人工回复后将沿用同一会话继续完成本节点。',
+      ...artifactProtocolLine,
     );
   }
 

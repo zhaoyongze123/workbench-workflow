@@ -474,6 +474,16 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
           endpoints: ['POST /api/open/ax/workflows/runs/execute'],
         },
         {
+          scope: 'workflow.artifacts.read',
+          description: '按引用 ref 读取工作流归档文件原件（workbench_files_v1）',
+          endpoints: ['POST /api/open/artifacts/fetch'],
+        },
+        {
+          scope: 'workflow.artifacts.write',
+          description: '通过 multipart/form-data 上传文件原件至工作流产物库',
+          endpoints: ['POST /api/open/artifacts/upload'],
+        },
+        {
           scope: 'users.sync',
           description: '接收 Workbench 平台推送的成员变更与启停状态同步',
           endpoints: ['PUT /api/integration/users/:workbenchUserId'],

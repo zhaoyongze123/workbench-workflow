@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ArtifactsModule } from '../artifacts/artifacts.module.js';
 import { ConductorModule } from '../integrations/conductor/conductor.module.js';
 import { WorkbenchModule } from '../integrations/workbench/workbench.module.js';
 import { WorkflowsModule } from '../workflows/workflows.module.js';
@@ -17,7 +18,7 @@ import { WorkflowNotificationsService } from './workflow-notifications.service.j
 
 // 执行投影与运行控制：业务 Run 元数据落库，执行详情实时读取 Conductor
 @Module({
-  imports: [ConductorModule, WorkbenchModule, WorkflowsModule],
+  imports: [ArtifactsModule, ConductorModule, WorkbenchModule, WorkflowsModule],
   controllers: [
     ExecutionsController,
     InboxActionsController,

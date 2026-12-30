@@ -290,4 +290,82 @@ describe('WorkersService (_blocked halt & taskId idempotency)', () => {
       }),
     );
   });
+
+  it('节点完成后自动归档产物并写入 _artifacts，不破坏严格 outputSchema 校验', async () => {
+    const updateTask = vi.fn().mockResolvedValue(undefined);
+    const conductor = { updateTask } as unknown as ConductorAdapter;
+    const executeAgent = vi.fn().mockResolvedValue({
+      executionId: 'exec-art-1',
+      sessionId: 'sess-art-1',
+    });
+    const getExecution = vi.fn().mockResolvedValue({
+      executionId: 'exec-art-1',
+      status: 'succeeded',
+      output: { summary: 'ok' },
+    });
+    const workbench = { executeAgent, getExecution } as unknown as WorkbenchPort;
+    const archiveRunOutputs = vi.fn().mockResolvedValue([
+      {
+        ref: 'art_abc123',
+        fileName: 'report.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        sizeBytes: 4096,
+        sha256: 'a'.repeat(64),
+        sourceNodeId: 'collect_agent',
+      },
+    ]);
+
+    const worker = new WorkersService(
+      conductor,
+      workbench,
+      {} as never,
+      createConfigMock(),
+      undefined,
+      undefined,
+      undefined,
+      { archiveRunOutputs } as never,
+    );
+
+    const task: ConductorPendingTask = {
+      taskId: 'task-art-1',
+      workflowInstanceId: 'cw-art-1',
+      referenceTaskName: 'collect_agent__1',
+      iteration: 1,
+      inputData: {
+        agentCode: 'wf-data-collector',
+        instruction: '生成报表',
+        outputSchema: [{ name: 'summary', type: 'string', required: true }],
+      },
+    } as unknown as ConductorPendingTask;
+
+    await (worker as unknown as { handleTask: (t: ConductorPendingTask, type: string) => Promise<void> }).handleTask(
+      task,
+      'workbench_agent',
+    );
+
+    expect(archiveRunOutputs).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conductorWorkflowId: 'cw-art-1',
+        conductorTaskId: 'task-art-1',
+        nodeId: 'collect_agent',
+        remoteRunId: 'exec-art-1',
+      }),
+    );
+    expect(updateTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'COMPLETED',
+        outputData: {
+          summary: 'ok',
+          _artifacts: [
+            {
+              ref: 'art_abc123',
+              fileName: 'report.xlsx',
+              mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+              sizeBytes: 4096,
+            },
+          ],
+        },
+      }),
+    );
+  });
 });

@@ -113,4 +113,37 @@ describe('agent-message', () => {
     expect(msg).toContain('补充说明/自定义输入：按 Q4 预算归集');
     expect(msg).toContain('"approved"');
   });
+
+  it('buildAgentUserMessage 仅在上游存在 _artifacts 时按需注入文件产物提示与 workflow.fetchArtifact 指引', () => {
+    const plainMsg = buildAgentUserMessage({
+      agentId: 'wf-helper',
+      instruction: '汇总数据',
+      upstreamHandoff: { step1: { output: { count: 3 } } },
+    });
+    expect(plainMsg).not.toContain('[上游可用文件产物]');
+    expect(plainMsg).not.toContain('workflow.fetchArtifact');
+
+    const withArtifactMsg = buildAgentUserMessage({
+      agentId: 'wf-helper',
+      instruction: '读取上游 Excel 报表',
+      upstreamHandoff: {
+        collect: {
+          output: {
+            summary: 'ok',
+            _artifacts: [
+              {
+                ref: 'art_112233',
+                fileName: 'orders.xlsx',
+                mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                sizeBytes: 2048,
+              },
+            ],
+          },
+        },
+      },
+    });
+    expect(withArtifactMsg).toContain('[上游可用文件产物]');
+    expect(withArtifactMsg).toContain('"ref": "art_112233"');
+    expect(withArtifactMsg).toContain('workflow.fetchArtifact');
+  });
 });

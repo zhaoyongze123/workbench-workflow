@@ -73,6 +73,7 @@ async function main(): Promise<void> {
       ...(clientId && clientSecret
         ? { credentials: { clientId, clientSecret } }
         : {}),
+      publicPaths: ['/api/public/artifacts/**'],
       allowInsecureLocalhost,
     });
 

@@ -189,8 +189,8 @@ describe('AxWorkflowService & Operational AX Regression', () => {
       fs.readFileSync(path.join(drizzleDir, 'meta/_journal.json'), 'utf8'),
     ) as { entries: Array<{ idx: number; tag: string }> };
 
-    expect(sqlFiles).toHaveLength(16);
-    expect(journal.entries).toHaveLength(16);
+    expect(sqlFiles).toHaveLength(17);
+    expect(journal.entries).toHaveLength(17);
     expect(journal.entries.map((e) => `${e.tag}.sql`)).toEqual(sqlFiles);
     expect(journal.entries[14]?.tag).toBe('0014_agent_human_interventions');
     expect(journal.entries[15]?.tag).toBe('0015_ax_idempotency_records');

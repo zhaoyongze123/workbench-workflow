@@ -60,6 +60,7 @@ import {
           ...(clientId && clientSecret
             ? { credentials: { clientId, clientSecret } }
             : {}),
+          publicPaths: ['/api/public/artifacts/**'],
           timeoutMs:
             Number.isFinite(timeoutMsRaw) && timeoutMsRaw > 0
               ? timeoutMsRaw

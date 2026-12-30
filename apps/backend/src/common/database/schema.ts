@@ -601,3 +601,52 @@ export const axIdempotencyRecords = pgTable(
     index('ax_idempotency_records_expires_idx').on(table.expiresAt),
   ],
 );
+
+export type ArtifactStorageDriver = 'local' | 's3';
+
+/**
+ * Workflow 自管文件产物元数据表：
+ * 对外仅暴露不含凭证的 ref（art_<32hex>），原件存储在本地磁盘或 S3/阿里云 OSS。
+ */
+export const workflowArtifacts = pgTable(
+  'workflow_artifacts',
+  {
+    ref: varchar('ref', { length: 64 }).primaryKey(),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .references(() => workflows.id, { onDelete: 'cascade' }),
+    runId: uuid('run_id').references(() => workflowRuns.id, {
+      onDelete: 'cascade',
+    }),
+    conductorWorkflowId: varchar('conductor_workflow_id', { length: 120 }),
+    conductorTaskId: varchar('conductor_task_id', { length: 120 }),
+    sourceNodeId: varchar('source_node_id', { length: 120 })
+      .notNull()
+      .default(''),
+    sourceOutputId: varchar('source_output_id', { length: 120 }),
+    ownerUserId: varchar('owner_user_id', { length: 120 }),
+    label: varchar('label', { length: 120 }),
+    storageDriver: varchar('storage_driver', { length: 24 })
+      .$type<ArtifactStorageDriver>()
+      .notNull(),
+    objectKey: varchar('object_key', { length: 512 }).notNull(),
+    fileName: varchar('file_name', { length: 255 }).notNull(),
+    mimeType: varchar('mime_type', { length: 255 })
+      .notNull()
+      .default('application/octet-stream'),
+    sizeBytes: integer('size_bytes').notNull(),
+    sha256: varchar('sha256', { length: 64 }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index('workflow_artifacts_run_idx').on(table.runId, table.createdAt),
+    index('workflow_artifacts_cwf_idx').on(
+      table.conductorWorkflowId,
+      table.createdAt,
+    ),
+    index('workflow_artifacts_expires_idx').on(table.expiresAt),
+  ],
+);
