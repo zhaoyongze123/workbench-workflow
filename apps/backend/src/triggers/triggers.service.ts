@@ -9,6 +9,7 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { and, desc, eq, gte, lt, lte } from 'drizzle-orm';
@@ -39,22 +40,30 @@ import {
 
 import {
   assertTriggerCompatible,
+  eventConfigSchema,
   manualConfigSchema,
   webhookConfigSchema,
   scheduleConfigSchema,
 } from '../workflows/trigger-compatibility.js';
+import {
+  isDeclarativeEventTriple,
+  matchesEventFilter,
+  PlatformEventsService,
+} from '../integrations/workbench/platform-events.service.js';
+import type { RedeemedPlatformEvent } from '../integrations/workbench/workbench.port.js';
 
 const triggerIdSchema = z.string().uuid();
 
 type ManualConfig = z.infer<typeof manualConfigSchema>;
 type WebhookConfig = z.infer<typeof webhookConfigSchema>;
 type ScheduleConfig = z.infer<typeof scheduleConfigSchema>;
-type TriggerConfig = ManualConfig | WebhookConfig | ScheduleConfig;
+type EventConfig = z.infer<typeof eventConfigSchema>;
+type TriggerConfig = ManualConfig | WebhookConfig | ScheduleConfig | EventConfig;
 
 const createTriggerSchema = z
   .object({
     name: z.string().min(1).max(200),
-    type: z.enum(['manual', 'schedule', 'webhook']),
+    type: z.enum(['manual', 'schedule', 'webhook', 'event']),
     config: z.record(z.string(), jsonValueSchema).default({}),
     enabled: z.boolean().default(true),
   })
@@ -129,14 +138,19 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TriggersService.name);
   private timer?: NodeJS.Timeout;
   private ticking = false;
+  private readonly dispatchedEventTriggers = new Set<string>();
 
   constructor(
     @Inject(DATABASE) private readonly db: Database,
     private readonly workflows: WorkflowsService,
     private readonly executions: ExecutionsService,
+    @Optional() private readonly platformEvents?: PlatformEventsService,
   ) {}
 
   onModuleInit(): void {
+    this.platformEvents?.registerBusinessEventDispatcher((event, inboxId) =>
+      this.dispatchPlatformEvent(event, inboxId),
+    );
     if (process.env.TRIGGERS_SCHEDULER_DISABLED === 'true') return;
     this.timer = setInterval(() => {
       void this.tickSchedules();
@@ -203,7 +217,7 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
       });
     }
     const config = this.validateConfig(parsed.data.type, parsed.data.config);
-    return this.db.transaction(async (tx) => {
+    const created = await this.db.transaction(async (tx) => {
       const [locked] = await tx
         .select()
         .from(workflows)
@@ -226,6 +240,13 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
         .returning();
       return { ...row, workflowName: locked.name };
     });
+    if (created.type === 'event') {
+      const evCfg = eventConfigSchema.parse(created.config);
+      await this.platformEvents
+        ?.reconcileSubscription(evCfg.sourceApp, evCfg.eventKey, evCfg.version)
+        .catch(() => {});
+    }
+    return created;
   }
 
   async update(
@@ -244,7 +265,7 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
         ),
       });
     }
-    return this.db.transaction(async (tx) => {
+    const updated = await this.db.transaction(async (tx) => {
       const [workflow] = await tx
         .select()
         .from(workflows)
@@ -277,6 +298,35 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
         .returning();
       return { ...row, workflowName: workflow.name };
     });
+    if (updated.type === 'event') {
+      const prevCfg = eventConfigSchema.safeParse(existing.trigger.config);
+      const nextCfg = eventConfigSchema.safeParse(updated.config);
+      if (prevCfg.success) {
+        await this.platformEvents
+          ?.reconcileSubscription(
+            prevCfg.data.sourceApp,
+            prevCfg.data.eventKey,
+            prevCfg.data.version,
+          )
+          .catch(() => {});
+      }
+      if (
+        nextCfg.success &&
+        (!prevCfg.success ||
+          prevCfg.data.sourceApp !== nextCfg.data.sourceApp ||
+          prevCfg.data.eventKey !== nextCfg.data.eventKey ||
+          prevCfg.data.version !== nextCfg.data.version)
+      ) {
+        await this.platformEvents
+          ?.reconcileSubscription(
+            nextCfg.data.sourceApp,
+            nextCfg.data.eventKey,
+            nextCfg.data.version,
+          )
+          .catch(() => {});
+      }
+    }
+    return updated;
   }
 
   async setEnabled(
@@ -295,6 +345,18 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     await this.db
       .delete(workflowTriggers)
       .where(eq(workflowTriggers.id, existing.trigger.id));
+    if (existing.trigger.type === 'event') {
+      const evCfg = eventConfigSchema.safeParse(existing.trigger.config);
+      if (evCfg.success) {
+        await this.platformEvents
+          ?.reconcileSubscription(
+            evCfg.data.sourceApp,
+            evCfg.data.eventKey,
+            evCfg.data.version,
+          )
+          .catch(() => {});
+      }
+    }
   }
 
   /** 手动触发入口：请求体要求 { input: {...} }，按触发器输入映射后启动真实运行 */
@@ -514,9 +576,9 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     payload: Record<string, JsonValue>,
   ): Record<string, JsonValue> {
     const config = parseTriggerConfig(type, rawConfig);
-    if (type === 'schedule' && 'staticInput' in config) {
+    if ((type === 'schedule' || type === 'event') && 'staticInput' in config) {
       const base: Record<string, JsonValue> = config.staticInput ?? {};
-      if (!config.inputMapping) return base;
+      if (!config.inputMapping) return type === 'event' ? { ...payload, ...base } : base;
       return {
         ...base,
         ...resolveInputMapping(config.inputMapping, payload),
@@ -537,12 +599,24 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
           ? scheduleConfigSchema.parse(rawConfig)
           : type === 'webhook'
             ? webhookConfigSchema.parse(rawConfig)
-            : manualConfigSchema.parse(rawConfig);
+            : type === 'event'
+              ? eventConfigSchema.parse(rawConfig)
+              : manualConfigSchema.parse(rawConfig);
     } catch (error) {
       throw new BadRequestException({
         code: 'INVALID_TRIGGER_CONFIG',
         message: `触发器配置不合法：${error instanceof Error ? error.message : String(error)}`,
       });
+    }
+    if (type === 'event') {
+      const ev = config as EventConfig;
+      if (isDeclarativeEventTriple(ev.sourceApp, ev.eventKey, ev.version)) {
+        throw new BadRequestException({
+          code: 'INVALID_TRIGGER_CONFIG',
+          message:
+            'Agent 终态事件（workbench/agent.run.*@1）由运行引擎声明式独占，不可作为工作流动态触发器',
+        });
+      }
     }
     if (type === 'schedule') {
       const scheduleConfig = config as ScheduleConfig;
@@ -767,6 +841,62 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
       }
     }
   }
+  private async dispatchPlatformEvent(
+    event: Omit<RedeemedPlatformEvent, 'ack'>,
+    inboxId: string,
+  ): Promise<{ dispatchedRunIds: string[] }> {
+    const rows = await this.db
+      .select()
+      .from(workflowTriggers)
+      .where(
+        and(
+          eq(workflowTriggers.type, 'event'),
+          eq(workflowTriggers.enabled, true),
+        ),
+      );
+    const dispatchedRunIds: string[] = [];
+    const payload: Record<string, JsonValue> = {
+      ...event.data,
+      _event: {
+        eventId: event.eventId,
+        deliveryId: event.deliveryId,
+        subscriptionId: event.subscriptionId,
+        sourceApp: event.sourceApp,
+        eventKey: event.eventKey,
+        version: event.version,
+        occurredAt: event.occurredAt,
+      },
+    };
+    for (const trigger of rows) {
+      const parsed = eventConfigSchema.safeParse(trigger.config);
+      if (!parsed.success) continue;
+      if (
+        parsed.data.sourceApp !== event.sourceApp ||
+        parsed.data.eventKey !== event.eventKey ||
+        parsed.data.version !== event.version
+      ) {
+        continue;
+      }
+      if (!matchesEventFilter(event.data, parsed.data.filter)) {
+        continue;
+      }
+      const dedupeKey = `${inboxId}:${trigger.id}`;
+      if (this.dispatchedEventTriggers.has(dedupeKey)) {
+        continue;
+      }
+      const res = await this.fireTrigger(trigger, payload, 'event');
+      this.dispatchedEventTriggers.add(dedupeKey);
+      if (
+        res &&
+        typeof res === 'object' &&
+        'runId' in res &&
+        typeof res.runId === 'string'
+      ) {
+        dispatchedRunIds.push(res.runId);
+      }
+    }
+    return { dispatchedRunIds };
+  }
 }
 
 function parseTriggerConfig(
@@ -777,7 +907,9 @@ function parseTriggerConfig(
     ? scheduleConfigSchema.parse(raw)
     : type === 'webhook'
       ? webhookConfigSchema.parse(raw)
-      : manualConfigSchema.parse(raw);
+      : type === 'event'
+        ? eventConfigSchema.parse(raw)
+        : manualConfigSchema.parse(raw);
 }
 
 function resolveInputMapping(

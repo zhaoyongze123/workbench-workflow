@@ -42,7 +42,7 @@ export type BlueprintEdge = z.infer<typeof blueprintEdgeSchema>;
 export const blueprintTriggerSchema = z
   .object({
     name: z.string().trim().min(1).max(200),
-    type: z.enum(['manual', 'schedule', 'webhook']),
+    type: z.enum(['manual', 'schedule', 'webhook', 'event']),
     enabled: z.boolean().optional(),
     config: z.record(z.string(), jsonValueSchema).default({}),
   })

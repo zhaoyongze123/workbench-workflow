@@ -46,6 +46,7 @@ import {
   PlatformIntegrationError,
   classifyPlatformError,
 } from '../integrations/workbench/platform-error.js';
+import { PlatformEventsService } from '../integrations/workbench/platform-events.service.js';
 import { WorkflowDelegationsService } from '../workflows/workflow-delegations.service.js';
 
 /**
@@ -73,6 +74,7 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
     @Optional() private readonly notifications?: WorkflowNotificationsService,
     @Optional() private readonly interventions?: AgentInterventionsService,
     @Optional() private readonly artifacts?: WorkflowArtifactsService,
+    @Optional() private readonly platformEvents?: PlatformEventsService,
   ) {}
 
   private get concurrencyPerType(): number {
@@ -759,7 +761,11 @@ export class WorkersService implements OnApplicationBootstrap, OnApplicationShut
       }
       const delay = delays[Math.min(attempt, delays.length - 1)];
       attempt += 1;
-      await sleep(delay);
+      if (this.platformEvents) {
+        await this.platformEvents.waitForAgentRunTerminal(executionId, delay);
+      } else {
+        await sleep(delay);
+      }
     }
   }
 

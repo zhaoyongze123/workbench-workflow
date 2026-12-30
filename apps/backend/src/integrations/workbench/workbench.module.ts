@@ -4,6 +4,8 @@ import { DiscoveryModule, DiscoveryService, Reflector } from '@nestjs/core';
 import { WorkbenchClient } from '@basilos-ai/workbench-sdk';
 import { WorkbenchRegistry } from '@basilos-ai/workbench-sdk/nestjs';
 import { DeepSeekAgentAdapter } from './deepseek.adapter.js';
+import { EventReceiverController } from './event-receiver.controller.js';
+import { PlatformEventsService } from './platform-events.service.js';
 import { WorkbenchAuthGuard } from './workbench-auth.guard.js';
 import { WorkbenchController } from './workbench.controller.js';
 import { WorkbenchOpenApiGuard } from './workbench-openapi.guard.js';
@@ -24,7 +26,7 @@ import {
 @Global()
 @Module({
   imports: [DiscoveryModule],
-  controllers: [WorkbenchController],
+  controllers: [WorkbenchController, EventReceiverController],
   providers: [
     {
       provide: WorkbenchClient,
@@ -84,6 +86,7 @@ import {
         }),
     },
     WorkbenchSdkBridge,
+    PlatformEventsService,
     WorkbenchAuthGuard,
     WorkbenchOpenApiGuard,
     WorkbenchPlatformAdapter,
@@ -127,6 +130,7 @@ import {
         }),
     },
     WorkbenchSdkBridge,
+    PlatformEventsService,
     WorkbenchAuthGuard,
     WorkbenchOpenApiGuard,
   ],

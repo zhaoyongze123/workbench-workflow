@@ -18,6 +18,7 @@ export const exportTriggerTypeSchema = z.enum([
   'manual',
   'schedule',
   'webhook',
+  'event',
 ]);
 export type ExportTriggerType = z.infer<typeof exportTriggerTypeSchema>;
 

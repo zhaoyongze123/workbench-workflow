@@ -161,7 +161,7 @@ export interface TriggerView {
   workflowId: string
   workflowName: string | null
   name: string
-  type: 'manual' | 'schedule' | 'webhook'
+  type: 'manual' | 'schedule' | 'webhook' | 'event'
   config: Record<string, unknown>
   enabled: boolean
   createdAt: string
@@ -213,7 +213,7 @@ export function createTrigger(
   workflowId: string,
   payload: {
     name: string
-    type: 'manual' | 'schedule' | 'webhook'
+    type: 'manual' | 'schedule' | 'webhook' | 'event'
     config: Record<string, unknown>
     enabled?: boolean
   }

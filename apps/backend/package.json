@@ -21,7 +21,7 @@
     "sdk:publish-contract": "node dist/scripts/publish-contract.js"
   },
   "dependencies": {
-    "@basilos-ai/workbench-sdk": "file:../../vendor/basilos-ai-workbench-sdk-0.1.0-beta.12-dev.86ee7d6.tgz",
+    "@basilos-ai/workbench-sdk": "file:../../vendor/basilos-ai-workbench-sdk-0.1.0-beta.12-dev.04e6525.tgz",
     "@io-orkes/conductor-javascript": "^4.0.1",
     "@nestjs/common": "^12.0.1",
     "@nestjs/config": "^12.1.2",

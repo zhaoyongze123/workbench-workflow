@@ -1,4 +1,5 @@
 import { Logger, LoggerModule } from 'nestjs-pino';
+import { RequestMethod } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import type { WorkbenchRegistry } from '@basilos-ai/workbench-sdk/nestjs';
@@ -9,7 +10,9 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule, { bufferLogs: true });
 
   app.useLogger(app.get(Logger));
-  app.setGlobalPrefix('api');
+  app.setGlobalPrefix('api', {
+    exclude: [{ path: '_workbench/events', method: RequestMethod.POST }],
+  });
   app.enableShutdownHooks();
 
   const swaggerConfig = new DocumentBuilder()

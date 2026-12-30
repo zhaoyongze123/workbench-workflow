@@ -120,6 +120,13 @@
       "when": 1799000000000,
       "tag": "0016_workflow_artifacts",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1799100000000,
+      "tag": "0017_platform_event_inbox",
+      "breakpoints": true
     }
   ]
 }

@@ -541,7 +541,9 @@ export class WorkflowDelegationsService {
     if (
       this.sdkBridge.getWorkbenchOrigin() &&
       run.kind === 'production' &&
-      (run.source === 'schedule' || run.source === 'webhook') &&
+      (run.source === 'schedule' ||
+        run.source === 'webhook' ||
+        run.source === 'event') &&
       run.ownerUserId
     ) {
       return {

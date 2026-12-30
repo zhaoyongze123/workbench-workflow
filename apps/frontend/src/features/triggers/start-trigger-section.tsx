@@ -264,6 +264,10 @@ export function StartTriggerSection({
                         <span className='font-mono break-all'>
                           POST /api/webhooks/{trigger.id}
                         </span>
+                      ) : trigger.type === 'event' ? (
+                        <span className='font-mono break-all'>
+                          {String(trigger.config.sourceApp ?? '')}/{String(trigger.config.eventKey ?? '')}@{String(trigger.config.version ?? 1)}
+                        </span>
                       ) : (
                         <span>点击“触发一次”启动</span>
                       )}

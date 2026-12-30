@@ -65,6 +65,10 @@ export default defineConfig({
         target: backendUrl,
         changeOrigin: true,
       },
+      '/_workbench': {
+        target: backendUrl,
+        changeOrigin: true,
+      },
     },
   },
   preview: {
@@ -73,6 +77,10 @@ export default defineConfig({
     allowedHosts: true,
     proxy: {
       '/api': {
+        target: backendUrl,
+        changeOrigin: true,
+      },
+      '/_workbench': {
         target: backendUrl,
         changeOrigin: true,
       },

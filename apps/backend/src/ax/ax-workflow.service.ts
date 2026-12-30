@@ -123,7 +123,7 @@ const executeRunInputSchema = z
 
 type ValidatedTrigger = {
   name: string;
-  type: 'manual' | 'schedule' | 'webhook';
+  type: 'manual' | 'schedule' | 'webhook' | 'event';
   enabled: boolean;
   config: Record<string, JsonValue>;
 };

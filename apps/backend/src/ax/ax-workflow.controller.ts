@@ -200,8 +200,8 @@ class AxRunListDto {
   @ApiPropertyOptional({ enum: ['production', 'test'], description: '区分正式运行与草稿测试' })
   kind?: 'production' | 'test';
 
-  @ApiPropertyOptional({ enum: ['manual', 'trigger', 'webhook', 'schedule', 'rerun', 'capability'], description: '触发来源' })
-  source?: 'manual' | 'trigger' | 'webhook' | 'schedule' | 'rerun' | 'capability';
+  @ApiPropertyOptional({ enum: ['manual', 'trigger', 'webhook', 'schedule', 'event', 'rerun', 'capability'], description: '触发来源' })
+  source?: 'manual' | 'trigger' | 'webhook' | 'schedule' | 'event' | 'rerun' | 'capability';
 
   @ApiPropertyOptional({ description: '起始时间（ISO 8601）' })
   from?: string;

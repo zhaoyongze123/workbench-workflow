@@ -39,7 +39,11 @@ import {
   type OfflineDelegationDetailView,
   type OfflineDelegationRequestView,
   type OfflineDelegationStatusView,
+  type PlatformEventCatalogItem,
+  type PlatformEventFilter,
   type PlatformEventSubscription,
+  type PlatformEventSubscriptionItem,
+  type RedeemedPlatformEvent,
   type SyncedWorkbenchUser,
   type WorkbenchAppCapability,
   type WorkbenchAppManifest,
@@ -571,9 +575,9 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
       {
         key: 'event_center',
         name: '统一事件中心',
-        category: 'unsupported',
-        status: 'unsupported',
-        note: '待平台开发（CAP-07 P2，显式返回 UnsupportedCapabilityError）',
+        category: 'sdk_direct',
+        status: hasOrigin && hasAppCreds ? 'configured' : 'awaiting_env',
+        note: '已对接事件中心 v1：支持目录查询、动态订阅、/_workbench/events 票据兑换接收器、收件箱幂等与 Agent 终态通知',
       },
     ];
   }
@@ -1201,13 +1205,182 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
   }
 
   // -------------------------------------------------------------------------
-  // CAP-07：统一事件中心（P2，平台暂未交付，保持显式 UnsupportedCapabilityError）
+  // CAP-07：统一事件中心 v1（基于官方 client.event）
   // -------------------------------------------------------------------------
 
-  subscribePlatformEvent(
-    _eventType: string,
+  private async readAllEventPages<T>(
+    operation: 'catalog' | 'list',
+  ): Promise<T[]> {
+    const client = this.requireSdkClient();
+    const rows: T[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = (await client.event({
+        operation,
+        ...(cursor ? { cursor } : {}),
+      })) as { items?: unknown; nextCursor?: unknown };
+      if (!Array.isArray(page?.items)) {
+        throw new PlatformIntegrationError(
+          'CONTRACT_MISMATCH',
+          `事件中心 ${operation} 返回缺少 items 数组`,
+        );
+      }
+      rows.push(...(page.items as T[]));
+      if (page.nextCursor === null || page.nextCursor === undefined) break;
+      if (typeof page.nextCursor !== 'string' || !page.nextCursor) {
+        throw new PlatformIntegrationError(
+          'CONTRACT_MISMATCH',
+          `事件中心 ${operation} 返回非法游标`,
+        );
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    return rows;
+  }
+
+  async listPlatformEventCatalog(): Promise<PlatformEventCatalogItem[]> {
+    return this.readAllEventPages<PlatformEventCatalogItem>('catalog');
+  }
+
+  async listPlatformEventSubscriptions(): Promise<
+    PlatformEventSubscriptionItem[]
+  > {
+    return this.readAllEventPages<PlatformEventSubscriptionItem>('list');
+  }
+
+  async subscribePlatformEventV1(params: {
+    sourceApp: string;
+    eventKey: string;
+    version: number;
+    filter?: PlatformEventFilter[];
+  }): Promise<{ id: string }> {
+    const client = this.requireSdkClient();
+    const data = (await client.event({
+      operation: 'subscribe',
+      sourceApp: params.sourceApp,
+      eventKey: params.eventKey,
+      version: params.version,
+      ...(params.filter?.length ? { filter: params.filter } : {}),
+    })) as { id?: unknown };
+    if (typeof data?.id !== 'string' || !data.id) {
+      throw new PlatformIntegrationError(
+        'CONTRACT_MISMATCH',
+        '事件中心 subscribe 未返回合法订阅 ID',
+      );
+    }
+    return { id: data.id };
+  }
+
+  async updatePlatformEventSubscription(params: {
+    id: string;
+    revision: string;
+    enabled: boolean;
+    filter?: PlatformEventFilter[];
+  }): Promise<{ id: string; revision: string }> {
+    const client = this.requireSdkClient();
+    const data = (await client.event({
+      operation: 'update',
+      id: params.id,
+      revision: params.revision,
+      enabled: params.enabled,
+      ...(params.filter !== undefined ? { filter: params.filter } : {}),
+    })) as { id?: unknown; revision?: unknown };
+    if (typeof data?.id !== 'string' || typeof data?.revision !== 'string') {
+      throw new PlatformIntegrationError(
+        'CONTRACT_MISMATCH',
+        '事件中心 update 返回格式异常',
+      );
+    }
+    return { id: data.id, revision: data.revision };
+  }
+
+  async unsubscribePlatformEvent(params: {
+    id: string;
+    revision: string;
+  }): Promise<{ id: string; revision: string }> {
+    const client = this.requireSdkClient();
+    const data = (await client.event({
+      operation: 'unsubscribe',
+      id: params.id,
+      revision: params.revision,
+    })) as { id?: unknown; revision?: unknown };
+    if (typeof data?.id !== 'string' || typeof data?.revision !== 'string') {
+      throw new PlatformIntegrationError(
+        'CONTRACT_MISMATCH',
+        '事件中心 unsubscribe 返回格式异常',
+      );
+    }
+    return { id: data.id, revision: data.revision };
+  }
+
+  async redeemPlatformEventTicket(
+    ticket: string,
+  ): Promise<RedeemedPlatformEvent> {
+    const client = this.requireSdkClient();
+    const redeemed = (await client.event({
+      operation: 'redeem',
+      ticket,
+    })) as Record<string, unknown>;
+    const {
+      ack,
+      eventId,
+      deliveryId,
+      subscriptionId,
+      sourceApp,
+      eventKey,
+      version,
+      occurredAt,
+      data,
+    } = redeemed;
+    if (
+      typeof ack !== 'string' ||
+      !/^[a-f0-9-]{36}$/.test(ack) ||
+      typeof eventId !== 'string' ||
+      typeof deliveryId !== 'string' ||
+      typeof subscriptionId !== 'string' ||
+      typeof sourceApp !== 'string' ||
+      typeof eventKey !== 'string' ||
+      typeof version !== 'number' ||
+      typeof occurredAt !== 'string' ||
+      !data ||
+      typeof data !== 'object' ||
+      Array.isArray(data) ||
+      !Object.values(data).every((v) =>
+        ['string', 'number', 'boolean'].includes(typeof v),
+      )
+    ) {
+      throw new PlatformIntegrationError(
+        'CONTRACT_MISMATCH',
+        '事件票据兑换响应不符合协议约束',
+      );
+    }
+    return {
+      ack,
+      eventId,
+      deliveryId,
+      subscriptionId,
+      sourceApp,
+      eventKey,
+      version,
+      occurredAt,
+      data: data as Record<string, string | number | boolean>,
+    };
+  }
+
+  async subscribePlatformEvent(
+    eventType: string,
   ): Promise<PlatformEventSubscription> {
-    return Promise.reject(new UnsupportedCapabilityError('events.center'));
+    const match = /^([^/]+)\/([^@]+)@(\d+)$/.exec(eventType.trim());
+    if (!match) {
+      throw new UnsupportedCapabilityError(`events.center:${eventType}`);
+    }
+    const [, sourceApp, eventKey, ver] = match;
+    const { id } = await this.subscribePlatformEventV1({
+      sourceApp,
+      eventKey,
+      version: Number(ver),
+    });
+    return { subscriptionId: id, eventType, active: true };
   }
 
   private async parseEnvelope<T>(

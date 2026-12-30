@@ -103,10 +103,11 @@ export type WorkflowRunSource =
   | 'trigger'
   | 'webhook'
   | 'schedule'
+  | 'event'
   | 'rerun'
   | 'capability';
 
-export type TriggerType = 'manual' | 'schedule' | 'webhook';
+export type TriggerType = 'manual' | 'schedule' | 'webhook' | 'event';
 
 export type TriggerInputMapping = Record<
   string,
@@ -648,5 +649,66 @@ export const workflowArtifacts = pgTable(
       table.createdAt,
     ),
     index('workflow_artifacts_expires_idx').on(table.expiresAt),
+  ],
+);
+
+export type PlatformEventInboxStatus =
+  | 'pending'
+  | 'processing'
+  | 'processed'
+  | 'failed';
+
+/**
+ * Workbench 事件中心收件箱：
+ * 先原子落库再返回 x-workbench-event-ack，随后异步分发并支持指数退避重试；
+ * 以 (subscriptionId, eventId) 唯一约束保证并发与重投幂等。
+ */
+export const platformEventInbox = pgTable(
+  'platform_event_inbox',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    subscriptionId: varchar('subscription_id', { length: 120 }).notNull(),
+    eventId: varchar('event_id', { length: 120 }).notNull(),
+    deliveryId: varchar('delivery_id', { length: 120 }).notNull(),
+    sourceApp: varchar('source_app', { length: 128 }).notNull(),
+    eventKey: varchar('event_key', { length: 128 }).notNull(),
+    version: integer('version').notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    payload: jsonb('payload')
+      .$type<Record<string, string | number | boolean>>()
+      .notNull(),
+    status: varchar('status', { length: 24 })
+      .$type<PlatformEventInboxStatus>()
+      .notNull()
+      .default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    nextRetryAt: timestamp('next_retry_at', { withTimezone: true }),
+    lastError: varchar('last_error', { length: 1000 }),
+    dispatchedRunIds: jsonb('dispatched_run_ids')
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    processedAt: timestamp('processed_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('platform_event_inbox_sub_event_uidx').on(
+      table.subscriptionId,
+      table.eventId,
+    ),
+    index('platform_event_inbox_status_retry_idx').on(
+      table.status,
+      table.nextRetryAt,
+    ),
+    index('platform_event_inbox_triple_idx').on(
+      table.sourceApp,
+      table.eventKey,
+      table.version,
+    ),
   ],
 );

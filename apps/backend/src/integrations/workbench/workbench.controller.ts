@@ -20,12 +20,13 @@ import {
 } from '@basilos-ai/workbench-sdk/nestjs';
 
 type OpenApiDoc = Parameters<WorkbenchRegistry['openApi']>[0];
-import {
-  WorkbenchAuthGuard,
-  type WorkbenchAuthenticatedRequest,
-} from './workbench-auth.guard.js';
+import { WorkbenchAuthGuard, type WorkbenchAuthenticatedRequest } from './workbench-auth.guard.js';
 import { WorkbenchOpenApiGuard } from './workbench-openapi.guard.js';
 import { WorkbenchSdkBridge } from './workbench-sdk.bridge.js';
+import {
+  DECLARATIVE_EVENT_SUBSCRIPTIONS,
+  PlatformEventsService,
+} from './platform-events.service.js';
 import {
   WORKBENCH_PLATFORM_PORT,
   type WorkbenchPlatformPort,
@@ -45,6 +46,7 @@ export class WorkbenchController {
     private readonly platform: WorkbenchPlatformPort,
     private readonly sdkBridge: WorkbenchSdkBridge,
     private readonly registry: WorkbenchRegistry,
+    private readonly platformEvents: PlatformEventsService,
   ) {}
 
   @Get('workbench/manifest')
@@ -59,7 +61,35 @@ export class WorkbenchController {
     if (!WorkbenchController.openApiDoc) {
       return this.registry.getManifest();
     }
-    return this.registry.openApi(WorkbenchController.openApiDoc);
+    return {
+      ...this.registry.openApi(WorkbenchController.openApiDoc),
+      'x-workbench-event-receiver': { protocolVersion: 1 },
+      'x-workbench-subscriptions': [...DECLARATIVE_EVENT_SUBSCRIPTIONS],
+    };
+  }
+
+  @Get('workbench/events/catalog')
+  @UseGuards(WorkbenchAuthGuard)
+  @ApiOperation({ summary: '查询 Workbench 事件中心可用事件目录' })
+  listEventCatalog() {
+    return this.platform.listPlatformEventCatalog?.() ?? [];
+  }
+
+  @Get('workbench/events/subscriptions')
+  @UseGuards(WorkbenchAuthGuard)
+  @ApiOperation({ summary: '查询当前应用在 Workbench 事件中心的订阅列表' })
+  listEventSubscriptions() {
+    return this.platform.listPlatformEventSubscriptions?.() ?? [];
+  }
+
+  @Get('workbench/events/inbox')
+  @UseGuards(WorkbenchAuthGuard)
+  @ApiOperation({ summary: '查询本地事件中心收件箱记录（排查与投递验证）' })
+  listEventInbox(@Query('limit') limit?: string) {
+    const parsed = limit ? Number(limit) : 50;
+    return this.platformEvents.listInboxRecords(
+      Number.isFinite(parsed) ? parsed : 50,
+    );
   }
 
   @Get('workbench/status')

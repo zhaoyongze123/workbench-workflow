@@ -8,6 +8,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { WorkbenchClient } from '@basilos-ai/workbench-sdk';
 import { WorkbenchRegistry } from '@basilos-ai/workbench-sdk/nestjs';
 import { AppModule } from '../app.module.js';
+import { DECLARATIVE_EVENT_SUBSCRIPTIONS } from '../integrations/workbench/platform-events.service.js';
 
 function parseArgs(argv: string[]): { dryRun: boolean } {
   return { dryRun: argv.includes('--dry-run') };
@@ -93,7 +94,11 @@ async function main(): Promise<void> {
     );
     await registry.onApplicationBootstrap();
 
-    const contract = registry.openApi(swaggerDocument);
+    const contract = {
+      ...registry.openApi(swaggerDocument),
+      'x-workbench-event-receiver': { protocolVersion: 1 as const },
+      'x-workbench-subscriptions': [...DECLARATIVE_EVENT_SUBSCRIPTIONS],
+    };
     const pathCount = Object.keys(contract.paths).length;
     const scopes = contract['x-workbench-scopes'].map((s) => s.code);
 
@@ -106,6 +111,8 @@ async function main(): Promise<void> {
             previousRevision,
             pathCount,
             scopes,
+            eventReceiver: contract['x-workbench-event-receiver'],
+            subscriptions: contract['x-workbench-subscriptions'],
             paths: Object.keys(contract.paths),
           },
           null,

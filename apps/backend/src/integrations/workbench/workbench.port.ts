@@ -222,6 +222,48 @@ export interface PlatformEventSubscription {
   active: boolean;
 }
 
+export type PlatformEventScalar = string | boolean | number;
+
+export type PlatformEventFilter = { field: string } & (
+  | { op: 'eq'; value: PlatformEventScalar }
+  | { op: 'in'; value: PlatformEventScalar[] }
+  | { op: 'exists'; value: boolean }
+);
+
+export interface PlatformEventCatalogItem {
+  sourceApp: string;
+  eventKey: string;
+  version: number;
+  name?: string;
+  description?: string;
+  payloadSchema?: Record<string, unknown>;
+}
+
+export interface PlatformEventSubscriptionItem {
+  id: string;
+  revision: string;
+  sourceApp: string;
+  eventKey: string;
+  version: number;
+  enabled: boolean;
+  paused: boolean;
+  available: boolean;
+  managedBy?: 'contract' | 'sdk' | string;
+  filter?: PlatformEventFilter[];
+}
+
+export interface RedeemedPlatformEvent {
+  ack: string;
+  eventId: string;
+  deliveryId: string;
+  subscriptionId: string;
+  sourceApp: string;
+  eventKey: string;
+  version: number;
+  occurredAt: string;
+  data: Record<string, PlatformEventScalar>;
+}
+
 export interface InboxNotificationReceipt {
   notificationId: string;
   acceptedAt: string;
@@ -384,6 +426,25 @@ export interface WorkbenchPlatformPort {
   subscribePlatformEvent(
     eventType: string,
   ): Promise<PlatformEventSubscription>;
+  listPlatformEventCatalog?(): Promise<PlatformEventCatalogItem[]>;
+  listPlatformEventSubscriptions?(): Promise<PlatformEventSubscriptionItem[]>;
+  subscribePlatformEventV1?(params: {
+    sourceApp: string;
+    eventKey: string;
+    version: number;
+    filter?: PlatformEventFilter[];
+  }): Promise<{ id: string }>;
+  updatePlatformEventSubscription?(params: {
+    id: string;
+    revision: string;
+    enabled: boolean;
+    filter?: PlatformEventFilter[];
+  }): Promise<{ id: string; revision: string }>;
+  unsubscribePlatformEvent?(params: {
+    id: string;
+    revision: string;
+  }): Promise<{ id: string; revision: string }>;
+  redeemPlatformEventTicket?(ticket: string): Promise<RedeemedPlatformEvent>;
 }
 
 export class UnsupportedCapabilityError extends Error {

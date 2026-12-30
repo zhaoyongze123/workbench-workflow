@@ -215,8 +215,8 @@ importers:
   apps/backend:
     dependencies:
       '@basilos-ai/workbench-sdk':
-        specifier: file:../../vendor/basilos-ai-workbench-sdk-0.1.0-beta.12-dev.86ee7d6.tgz
-        version: file:vendor/basilos-ai-workbench-sdk-0.1.0-beta.12-dev.86ee7d6.tgz(@nestjs/common@12.7.6(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.6)(react@19.3.1)(reflect-metadata@0.2.2)
+        specifier: file:../../vendor/basilos-ai-workbench-sdk-0.1.0-beta.12-dev.04e6525.tgz
+        version: file:vendor/basilos-ai-workbench-sdk-0.1.0-beta.12-dev.04e6525.tgz(@nestjs/common@12.7.6(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.6)(react@19.3.1)(reflect-metadata@0.2.2)
       '@io-orkes/conductor-javascript':
         specifier: ^4.0.1
         version: 4.0.1(zod@4.6.7)
@@ -327,8 +327,8 @@ importers:
   apps/frontend:
     dependencies:
       '@basilos-ai/workbench-sdk':
-        specifier: file:../../vendor/basilos-ai-workbench-sdk-0.1.0-beta.12-dev.86ee7d6.tgz
-        version: file:vendor/basilos-ai-workbench-sdk-0.1.0-beta.12-dev.86ee7d6.tgz(@nestjs/common@12.7.6(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.6)(react@19.3.1)(reflect-metadata@0.2.2)
+        specifier: file:../../vendor/basilos-ai-workbench-sdk-0.1.0-beta.12-dev.04e6525.tgz
+        version: file:vendor/basilos-ai-workbench-sdk-0.1.0-beta.12-dev.04e6525.tgz(@nestjs/common@12.7.6(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.6)(react@19.3.1)(reflect-metadata@0.2.2)
       '@dagrejs/dagre':
         specifier: ^3.1.5
         version: 3.1.5
@@ -713,8 +713,8 @@ packages:
     resolution: {integrity: sha512-w3mTVpalNxUkJYefGAdlRZv+58cxy/DbyR1/78a98hZosWRkGxWGy4Kj4kuMxB0N25vOrKo26G1TU4N+43Loqw==}
     engines: {node: ^22.18.0 || >=24.11.0}
 
-  '@basilos-ai/workbench-sdk@file:vendor/basilos-ai-workbench-sdk-0.1.0-beta.12-dev.86ee7d6.tgz':
-    resolution: {integrity: sha512-w438qPbfl+vFtyW1P/gDUjXoILgl061fqAwPUf87/55Ec1txWzyVddH6Myd+kOEapKRNmr0I9DFaoWgWFwDuDA==, tarball: file:vendor/basilos-ai-workbench-sdk-0.1.0-beta.12-dev.86ee7d6.tgz}
+  '@basilos-ai/workbench-sdk@file:vendor/basilos-ai-workbench-sdk-0.1.0-beta.12-dev.04e6525.tgz':
+    resolution: {integrity: sha512-DjrjLx9ogZBgcTZXBhKUheAlVQzBaGGHySb1q48fD6eBet49mVaeX5HPlXZfx1cufx5g04Uwej2BM3azNcr4wQ==, tarball: file:vendor/basilos-ai-workbench-sdk-0.1.0-beta.12-dev.04e6525.tgz}
     version: 0.1.0-beta.12
     engines: {node: '>=22.12'}
     hasBin: true
@@ -6393,7 +6393,7 @@ snapshots:
       '@babel/helper-string-parser': 8.1.8
       '@babel/helper-validator-identifier': 8.1.8
 
-  '@basilos-ai/workbench-sdk@file:vendor/basilos-ai-workbench-sdk-0.1.0-beta.12-dev.86ee7d6.tgz(@nestjs/common@12.7.6(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.6)(react@19.3.1)(reflect-metadata@0.2.2)':
+  '@basilos-ai/workbench-sdk@file:vendor/basilos-ai-workbench-sdk-0.1.0-beta.12-dev.04e6525.tgz(@nestjs/common@12.7.6(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.6)(react@19.3.1)(reflect-metadata@0.2.2)':
     dependencies:
       jose: 6.3.1
       server-only: 0.0.1

@@ -67,7 +67,7 @@ export const listRunsInputSchema = z
     status: z.string().trim().max(32).optional(),
     kind: z.enum(['production', 'test']).optional(),
     source: z
-      .enum(['manual', 'trigger', 'webhook', 'schedule', 'rerun', 'capability'])
+      .enum(['manual', 'trigger', 'webhook', 'schedule', 'event', 'rerun', 'capability'])
       .optional(),
     from: z.string().datetime().optional(),
     to: z.string().datetime().optional(),
@@ -951,10 +951,12 @@ export class AxQueryService {
     });
 
     const hasAutoTrigger = triggers.some(
-      (t) => t.type === 'schedule' || t.type === 'webhook',
+      (t) => t.type === 'schedule' || t.type === 'webhook' || t.type === 'event',
     );
     const enabledAutoTriggers = triggerChecks.filter(
-      (t) => (t.type === 'schedule' || t.type === 'webhook') && t.enabled,
+      (t) =>
+        (t.type === 'schedule' || t.type === 'webhook' || t.type === 'event') &&
+        t.enabled,
     );
 
     let delegationStatus: string | null = null;

@@ -39,6 +39,24 @@ export const scheduleConfigSchema = z
   })
   .strict();
 
+const eventScalarSchema = z.union([z.string(), z.number().finite(), z.boolean()]);
+export const eventFilterSchema = z.discriminatedUnion('op', [
+  z.object({ field: z.string().min(1).max(128), op: z.literal('eq'), value: eventScalarSchema }).strict(),
+  z.object({ field: z.string().min(1).max(128), op: z.literal('in'), value: z.array(eventScalarSchema).min(1).max(32) }).strict(),
+  z.object({ field: z.string().min(1).max(128), op: z.literal('exists'), value: z.boolean() }).strict(),
+]);
+
+export const eventConfigSchema = z
+  .object({
+    sourceApp: z.string().min(1).max(128),
+    eventKey: z.string().min(1).max(128),
+    version: z.number().int().min(1).max(2147483647),
+    filter: z.array(eventFilterSchema).max(12).optional(),
+    inputMapping: inputMappingSchema.optional(),
+    staticInput: z.record(z.string(), jsonValueSchema).default({}),
+  })
+  .strict();
+
 /** 对发布或回滚目标快照复用触发器启用时的输入兼容性规则。 */
 export function assertTriggerCompatible(
   type: TriggerType,
@@ -50,14 +68,17 @@ export function assertTriggerCompatible(
   let config:
     | z.infer<typeof manualConfigSchema>
     | z.infer<typeof webhookConfigSchema>
-    | z.infer<typeof scheduleConfigSchema>;
+    | z.infer<typeof scheduleConfigSchema>
+    | z.infer<typeof eventConfigSchema>;
   try {
     config =
       type === 'schedule'
         ? scheduleConfigSchema.parse(rawConfig)
         : type === 'webhook'
           ? webhookConfigSchema.parse(rawConfig)
-          : manualConfigSchema.parse(rawConfig);
+          : type === 'event'
+            ? eventConfigSchema.parse(rawConfig)
+            : manualConfigSchema.parse(rawConfig);
   } catch (error) {
     throw new BadRequestException({
       code: 'INVALID_TRIGGER_CONFIG',
@@ -71,9 +92,12 @@ export function assertTriggerCompatible(
   const fields: SchemaField[] = startConfig.inputSchema;
   const names = new Set(fields.map((field) => field.name));
   const mapping = 'inputMapping' in config ? config.inputMapping : undefined;
-  const staticInput =
-    type === 'schedule'
-      ? scheduleConfigSchema.parse(rawConfig).staticInput
+  const staticInput: Record<string, JsonValue> =
+    'staticInput' in config &&
+    config.staticInput &&
+    typeof config.staticInput === 'object' &&
+    !Array.isArray(config.staticInput)
+      ? (config.staticInput as Record<string, JsonValue>)
       : {};
   const keys = new Set([
     ...Object.keys(mapping ?? {}),

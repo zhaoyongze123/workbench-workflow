@@ -1,6 +1,6 @@
 import type { JsonValue, SchemaField } from '@workbench-workflow/contracts'
 
-export type TriggerType = 'manual' | 'schedule' | 'webhook'
+export type TriggerType = 'manual' | 'schedule' | 'webhook' | 'event'
 export type ScheduleMode = 'daily' | 'weekdays' | 'weekly' | 'hourly' | 'custom'
 export type MappingSource = 'payload' | 'literal' | 'unmapped'
 
@@ -69,7 +69,9 @@ export function triggerTypeLabel(type: TriggerType | string): string {
       ? '定时调度'
       : type === 'webhook'
         ? 'Webhook'
-        : type
+        : type === 'event'
+          ? '平台事件'
+          : type
 }
 
 export function triggerTypeDescription(type: TriggerType): string {
@@ -78,6 +80,9 @@ export function triggerTypeDescription(type: TriggerType): string {
   }
   if (type === 'webhook') {
     return '外部系统通过 HTTP 请求调用该触发器，自动启动正式运行。'
+  }
+  if (type === 'event') {
+    return '订阅 Workbench 事件中心业务事件，事件到达后自动启动正式运行。'
   }
   return '由你手动点击「触发一次」启动正式运行，适合联调和按需执行。'
 }
