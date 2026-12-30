@@ -385,9 +385,7 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
           request.agentId,
           {
             message,
-            ...(request.session === 'run' && request.sessionId
-              ? { conversationId: request.sessionId }
-              : {}),
+            ...(request.sessionId ? { conversationId: request.sessionId } : {}),
           },
           idempotencyKey,
         ),

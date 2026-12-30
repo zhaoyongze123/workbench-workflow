@@ -44,6 +44,7 @@ describe('agent-message', () => {
     expect(msg).toContain('"passed"');
     expect(msg).toContain('[执行与输出协议]');
     expect(msg).toContain('禁止在纯文本中反问或等待聊天窗口交互');
+    expect(msg).toContain('禁止调用 request_user_input');
     expect(msg).toContain('只输出一个合法的纯 JSON 对象');
     expect(msg).toContain('number 不加引号');
     expect(msg).toContain('"_blocked": true');
@@ -58,6 +59,7 @@ describe('agent-message', () => {
 
     expect(msg).toContain('[执行与输出协议]');
     expect(msg).toContain('禁止在纯文本中反问或等待聊天窗口交互');
+    expect(msg).toContain('禁止调用 request_user_input');
     expect(msg).toContain('只输出一个包含实际结果的合法纯 JSON 对象');
   });
 
@@ -109,6 +111,7 @@ describe('agent-message', () => {
     });
 
     expect(msg).toContain('[人工确认回复]');
+    expect(msg).toContain('禁止调用 request_user_input');
     expect(msg).toContain('选择方案：研发部（rd）');
     expect(msg).toContain('补充说明/自定义输入：按 Q4 预算归集');
     expect(msg).toContain('"approved"');

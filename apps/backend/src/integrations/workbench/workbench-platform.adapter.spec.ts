@@ -532,4 +532,40 @@ describe('WorkbenchPlatformAdapter', () => {
       { runId: '9001', status: 'completed', question: 'Q1', answer: 'A1' },
     ]);
   });
+
+  it('executeAgent 在 isolated 模式下显式传入 sessionId（人工确认续跑）时仍透传 conversationId', async () => {
+    const invokeAgentMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          code: 0,
+          data: { conversationId: 'conv-resume-1', runId: '9002', status: 'queued' },
+        }),
+        { status: 200 },
+      ),
+    );
+    const bridge = {
+      resolveAgentPlatform: vi.fn().mockResolvedValue({ invokeAgent: invokeAgentMock }),
+      getWorkbenchOrigin: () => 'https://wb.local',
+    } as unknown as WorkbenchSdkBridge;
+    const { db } = createDbStub();
+    const adapter = new WorkbenchPlatformAdapter(
+      createConfigMock(),
+      bridge,
+      db as never,
+    );
+
+    await adapter.executeAgent({
+      agentId: 'oa-agent',
+      instruction: '继续审批',
+      session: 'isolated',
+      sessionId: 'conv-resume-1',
+      idempotencyKey: 'wf-1:node_a:human:1',
+    });
+
+    expect(invokeAgentMock).toHaveBeenCalledWith(
+      'oa-agent',
+      expect.objectContaining({ conversationId: 'conv-resume-1' }),
+      'wf-1:node_a:human:1',
+    );
+  });
 });

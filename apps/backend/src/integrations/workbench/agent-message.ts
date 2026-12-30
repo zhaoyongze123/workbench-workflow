@@ -131,20 +131,20 @@ export function buildAgentUserMessage(request: AgentExecutionRequest): string {
       JSON.stringify(sanitizeSchemaFieldsForPrompt(request.outputSchema), null, 2),
       '',
       '[执行与输出协议]',
-      '1. 当前运行在 Workbench Workflow 后台自动化流程中，禁止在纯文本中反问或等待聊天窗口交互；如遇工具调用失败或无数据，直接如实写入对应输出字段，禁止编造事实。',
+      '1. 当前运行在 Workbench Workflow 后台自动化流程中，禁止在纯文本中反问或等待聊天窗口交互，严禁调用 request_user_input 等实时聊天交互工具；如遇工具调用失败或无数据，直接如实写入对应输出字段，禁止编造事实。',
       '2. 完成所有必要工具调用后，最终回复只输出一个合法的纯 JSON 对象，不要附带任何 JSON 之外的解释文字；字段名与数据类型严格匹配上述输出约定（number 不加引号，boolean 仅使用 true/false，必填字段不可省略）。',
       '3. 若因外部应用权限未授权（如 requires_authorization）、凭证失效或外部服务不可用等不可自动恢复的系统级阻塞项导致无法完成核心目标，请直接返回 {"_blocked": true, "_blockReason": "具体阻塞原因"}；工作流将在当前节点立即断点停机并通知管理员处理。',
-      '4. 若遇到缺少关键业务信息、多选一业务决策歧义或需人工确认下一步方向（而非系统故障/未授权），请不要编造数据，直接返回 {"_needHuman": true, "_question": "需要人工确认的具体问题与已有事实摘要", "_options": [{"label": "选项展示名", "value": "选项值"}], "_allowCustomInput": true, "_inputPlaceholder": "可选：补充说明或自定义指令"}；工作流将挂起当前节点并推送交互卡片，人工回复后将沿用同一会话继续完成本节点。',
+      '4. 若遇到缺少关键业务信息、审批模板或必填字段缺失、多选一业务决策歧义或需人工确认下一步方向（而非系统故障/未授权），请不要编造数据，也禁止调用 request_user_input 工具，必须直接以纯 JSON 返回 {"_needHuman": true, "_question": "需要人工确认的具体问题与已有事实摘要", "_options": [{"label": "选项展示名", "value": "选项值"}], "_allowCustomInput": true, "_inputPlaceholder": "可选：补充说明或自定义指令"}；工作流将挂起当前节点并推送交互卡片，人工回复后将沿用同一会话继续完成本节点。',
       ...artifactProtocolLine,
     );
   } else {
     sections.push(
       '',
       '[执行与输出协议]',
-      '1. 当前运行在 Workbench Workflow 后台自动化流程中，禁止在纯文本中反问或等待聊天窗口交互；如遇工具调用失败或无数据，直接如实写入结果，禁止编造事实。',
+      '1. 当前运行在 Workbench Workflow 后台自动化流程中，禁止在纯文本中反问或等待聊天窗口交互，严禁调用 request_user_input 等实时聊天交互工具；如遇工具调用失败或无数据，直接如实写入结果，禁止编造事实。',
       '2. 最终回复只输出一个包含实际结果的合法纯 JSON 对象，不要附带任何 JSON 之外的解释文字。',
       '3. 若因外部应用权限未授权（如 requires_authorization）、凭证失效或外部服务不可用等不可自动恢复的系统级阻塞项导致无法完成核心目标，请直接返回 {"_blocked": true, "_blockReason": "具体阻塞原因"}；工作流将在当前节点立即断点停机并通知管理员处理。',
-      '4. 若遇到缺少关键业务信息、多选一业务决策歧义或需人工确认下一步方向（而非系统故障/未授权），请不要编造数据，直接返回 {"_needHuman": true, "_question": "需要人工确认的具体问题与已有事实摘要", "_options": [{"label": "选项展示名", "value": "选项值"}], "_allowCustomInput": true, "_inputPlaceholder": "可选：补充说明或自定义指令"}；工作流将挂起当前节点并推送交互卡片，人工回复后将沿用同一会话继续完成本节点。',
+      '4. 若遇到缺少关键业务信息、审批模板或必填字段缺失、多选一业务决策歧义或需人工确认下一步方向（而非系统故障/未授权），请不要编造数据，也禁止调用 request_user_input 工具，必须直接以纯 JSON 返回 {"_needHuman": true, "_question": "需要人工确认的具体问题与已有事实摘要", "_options": [{"label": "选项展示名", "value": "选项值"}], "_allowCustomInput": true, "_inputPlaceholder": "可选：补充说明或自定义指令"}；工作流将挂起当前节点并推送交互卡片，人工回复后将沿用同一会话继续完成本节点。',
       ...artifactProtocolLine,
     );
   }
@@ -253,15 +253,15 @@ export function buildHumanReplyMessage(params: {
       JSON.stringify(sanitizeSchemaFieldsForPrompt(params.outputSchema), null, 2),
       '',
       '[执行与输出协议]',
-      '1. 完成任务后只输出一个合法纯 JSON 对象，字段名与类型严格匹配上述输出约定，不要附带额外解释文字。',
-      '2. 若仍缺少其他关键业务信息需要再次确认，可再次返回 {"_needHuman": true, "_question": "...", "_options": [...], "_allowCustomInput": true}；若遇系统/权限硬阻塞，返回 {"_blocked": true, "_blockReason": "..."}。',
+      '1. 禁止调用 request_user_input 等实时聊天交互工具；完成任务后只输出一个合法纯 JSON 对象，字段名与类型严格匹配上述输出约定，不要附带额外解释文字。',
+      '2. 若仍缺少其他关键业务信息或必填字段需要再次确认，禁止调用 request_user_input，必须再次以纯 JSON 返回 {"_needHuman": true, "_question": "...", "_options": [...], "_allowCustomInput": true}；若遇系统/权限硬阻塞，返回 {"_blocked": true, "_blockReason": "..."}。',
     );
   } else {
     sections.push(
       '',
       '[执行与输出协议]',
-      '1. 完成任务后只输出一个包含实际结果的合法纯 JSON 对象，不要附带额外解释文字。',
-      '2. 若仍缺少其他关键业务信息需要再次确认，可再次返回 {"_needHuman": true, "_question": "...", "_options": [...], "_allowCustomInput": true}；若遇系统/权限硬阻塞，返回 {"_blocked": true, "_blockReason": "..."}。',
+      '1. 禁止调用 request_user_input 等实时聊天交互工具；完成任务后只输出一个包含实际结果的合法纯 JSON 对象，不要附带额外解释文字。',
+      '2. 若仍缺少其他关键业务信息或必填字段需要再次确认，禁止调用 request_user_input，必须再次以纯 JSON 返回 {"_needHuman": true, "_question": "...", "_options": [...], "_allowCustomInput": true}；若遇系统/权限硬阻塞，返回 {"_blocked": true, "_blockReason": "..."}。',
     );
   }
 
