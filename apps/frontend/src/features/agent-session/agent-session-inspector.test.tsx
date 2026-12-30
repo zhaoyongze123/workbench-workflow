@@ -96,4 +96,53 @@ describe('AgentSessionInspector', () => {
     await screen.getByRole('tab', { name: '输出' }).click()
     await expect.element(screen.getByText('审核结果')).toBeVisible()
   })
+
+  it('renders historical rich toolTraces with displayName, durationMs, and errorCode', async () => {
+    const richSession: AgentSessionView = {
+      ...mockSession,
+      turns: [
+        {
+          ...mockSession.turns[1],
+          turnIndex: 1,
+          toolTraces: [
+            {
+              toolCallId: 'exec-1',
+              toolKey: 'workbench_action_execute',
+              displayName: 'Studio · 分页查询Base',
+              actionKey: 'app.studio.base.query',
+              status: 'completed',
+              durationMs: 245,
+              resultSuccess: true,
+            },
+            {
+              toolCallId: 'exec-2',
+              toolKey: 'workbench_action_execute',
+              displayName: 'OA · 发起审批',
+              status: 'failed',
+              errorCode: 'TOOL_EXECUTION_FAILED',
+              errorMessage: '缺少审批模板参数',
+            },
+          ],
+        },
+      ],
+    }
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify(richSession), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    )
+
+    const screen = await render(
+      <AgentSessionInspector runId='run-1' taskId='task-2' />
+    )
+
+    await expect.element(screen.getByText('已完成 2 次工具调用')).toBeVisible()
+    await screen.getByText('已完成 2 次工具调用').click()
+    await expect.element(screen.getByText('Studio · 分页查询Base')).toBeVisible()
+    await expect.element(screen.getByText('已完成 · 245ms')).toBeVisible()
+    await expect.element(screen.getByText('OA · 发起审批')).toBeVisible()
+    await expect.element(screen.getByText('TOOL_EXECUTION_FAILED · 失败')).toBeVisible()
+  })
 })

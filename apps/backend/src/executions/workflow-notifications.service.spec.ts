@@ -530,17 +530,116 @@ describe('WorkflowNotificationsService', () => {
     const [payload, key] = sendInboxNotification.mock.calls[0];
     expect(key).toBe('wf-human:int-uuid-1');
     expect(payload.recipientUsers).toEqual(['10001']);
-    expect(payload.actions).toHaveLength(4);
+    expect(payload.actions).toHaveLength(2);
     expect(payload.actions.map((a: { actionKey: string }) => a.actionKey)).toEqual([
       'workflow.intervention.respond',
       'workflow.intervention.respond',
-      'workflow.intervention.respond',
-      'workflow.intervention.respond',
     ]);
-    expect(payload.actions[2].inputFields?.[0]?.name).toBe('customInput');
-    expect(payload.actions[3].payload).toEqual({
+    expect(payload.actions[0].inputFields).toMatchObject([
+      {
+        name: 'selectedOption',
+        type: 'radio',
+        required: false,
+        options: [
+          { label: '研发中心', value: 'rd' },
+          { label: '市场部', value: 'mkt' },
+        ],
+      },
+      {
+        name: 'customInput',
+        type: 'textarea',
+        required: false,
+      },
+    ]);
+    expect(payload.actions[1].payload).toEqual({
       interventionId: 'int-uuid-1',
       action: 'terminate',
     });
+  });
+
+  it('notifyHumanInterventionRequired 在超过 4 个选项时切换为 select 下拉并去重', async () => {
+    let selectCall = 0;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => {
+              selectCall += 1;
+              if (selectCall === 1) return [{ id: RUN_UUID, workflowId: WORKFLOW_UUID }];
+              if (selectCall === 2) {
+                return [{ id: WORKFLOW_UUID, name: '审批流', ownerUserId: '10001', failureNotificationConfig: null }];
+              }
+              return [];
+            },
+          }),
+        }),
+      }),
+      insert: () => ({
+        values: () => ({
+          onConflictDoNothing: () => ({
+            returning: async () => [{ id: 'notif-rec-2' }],
+          }),
+        }),
+      }),
+      update: () => ({
+        set: () => ({ where: async () => undefined }),
+      }),
+    };
+    const sendInboxNotification = vi.fn().mockResolvedValue({ notificationId: 'n-2' });
+    const bridge = {
+      getWorkbenchOrigin: () => 'https://wb.local',
+      sendInboxNotification,
+    } as unknown as WorkbenchSdkBridge;
+
+    const svc = new WorkflowNotificationsService(
+      db as never,
+      {} as WorkflowsService,
+      {} as ExecutionProjectionService,
+      {} as ExecutionControlService,
+      bridge,
+    );
+
+    await svc.notifyHumanInterventionRequired({
+      id: 'int-uuid-2',
+      workflowId: WORKFLOW_UUID,
+      runId: RUN_UUID,
+      conductorWorkflowId: 'cwf-2',
+      conductorTaskId: 'task-2',
+      nodeId: 'agent_1',
+      agentCode: 'collector',
+      conversationId: 'conv-2',
+      sessionMode: 'isolated',
+      outputSchema: null,
+      round: 1,
+      question: '请选择仓库',
+      options: [
+        { label: '上海仓', value: 'sh' },
+        { label: '北京仓', value: 'bj' },
+        { label: '广州仓', value: 'gz' },
+        { label: '成都仓', value: 'cd' },
+        { label: '武汉仓', value: 'wh' },
+        { label: '上海仓重复', value: 'sh' },
+      ],
+      allowCustomInput: false,
+      inputPlaceholder: null,
+      status: 'pending',
+      selectedOption: null,
+      customInput: null,
+      actorUserId: null,
+      lastError: null,
+      resolvedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const [payload] = sendInboxNotification.mock.calls[0];
+    expect(payload.actions).toHaveLength(2);
+    expect(payload.actions[0].inputFields).toHaveLength(1);
+    expect(payload.actions[0].inputFields[0]).toMatchObject({
+      name: 'selectedOption',
+      type: 'select',
+      required: true,
+    });
+    expect(payload.actions[0].inputFields[0].options).toHaveLength(5);
   });
 });

@@ -61,15 +61,33 @@ const envelopeSchema = z.object({
   data: z.unknown(),
 });
 
+const delegationPermissionScopeSchema = z.object({
+  code: z.string(),
+  name: z.string(),
+});
+
+const delegationPermissionAppSchema = z.object({
+  appCode: z.string(),
+  appName: z.string(),
+  scopes: z.array(delegationPermissionScopeSchema).default([]),
+});
+
 const delegationRequestCreateSchema = z.object({
   requestId: z.string().min(1),
   expiresAt: z.string().nullable().optional(),
+  requestExpiresAt: z.string().nullable().optional(),
+  maxDays: z.number().int().positive().nullable().optional(),
+  availableDurations: z.array(z.number().int().positive()).optional(),
+  permissionMode: z.enum(['current', 'scoped']).optional(),
+  permissions: z.array(delegationPermissionAppSchema).optional(),
 });
 
 const delegationStatusSchema = z.object({
+  requestId: z.string().optional(),
   status: z.enum(['pending', 'approved', 'expired', 'revoked']),
   userId: idStringSchema.nullable().optional().default(null),
   grantId: z.string().nullable().optional().default(null),
+  permissionMode: z.enum(['current', 'scoped']).optional(),
   scopes: z.array(z.string()).default([]),
   expiresAt: z.string().nullable().optional().default(null),
 });
@@ -77,6 +95,7 @@ const delegationStatusSchema = z.object({
 const delegationDetailSchema = z.object({
   grantId: z.string().min(1),
   status: z.string().min(1),
+  permissionMode: z.enum(['current', 'scoped']).optional(),
   scopes: z.array(z.string()).default([]),
   expiresAt: z.string().nullable().optional().default(null),
 });
@@ -341,22 +360,18 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
 
   async resolveAgentPlatform(
     caller?: AgentCallerContext,
-    scopes: string[] = ['agents.invoke'],
+    _scopes: string[] = ['agents.invoke'],
   ) {
     const sdk = this.requireSdkClient();
     if (caller?.offlineGrantId) {
-      const normalizedScopes = [...scopes].sort();
-      const cacheKey = `${caller.offlineGrantId}:${normalizedScopes.join(',')}`;
+      const cacheKey = `${caller.offlineGrantId}:dynamic`;
       const now = Date.now();
       const cached = this.delegatedCallerCache.get(cacheKey);
       if (cached && cached.expiresAt > now) {
         return sdkPlatform(cached.caller);
       }
       this.pruneDelegatedCallers(now);
-      const delegated = await sdk.asDelegatedUser(
-        caller.offlineGrantId,
-        normalizedScopes,
-      );
+      const delegated = await sdk.asDelegatedUser(caller.offlineGrantId);
       this.delegatedCallerCache.set(cacheKey, {
         caller: delegated,
         expiresAt: now + DELEGATED_CALLER_TTL_MS,
@@ -394,6 +409,7 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
         'agents.invoke',
         'agents.outputs.read',
         'delegations.manage',
+        'delegations.approve',
         'notifications.send',
         'notifications.interact',
         'notifications.update',
@@ -1017,7 +1033,7 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
   async createOfflineDelegation(params: {
     description: string;
     resourceRef?: string;
-    scopes: string[];
+    scopes?: string[];
     expiresInDays?: 7 | 30 | 90 | 180;
   }): Promise<OfflineDelegationRequestView> {
     const res = await this.getServicePlatform().createOfflineDelegation(params);
@@ -1025,7 +1041,34 @@ export class WorkbenchSdkBridge implements WorkbenchPlatformPort {
     return {
       requestId: data.requestId,
       expiresAt: data.expiresAt ?? undefined,
+      ...(data.requestExpiresAt !== undefined
+        ? { requestExpiresAt: data.requestExpiresAt }
+        : {}),
+      ...(data.maxDays !== undefined ? { maxDays: data.maxDays } : {}),
+      ...(data.availableDurations !== undefined
+        ? { availableDurations: data.availableDurations }
+        : {}),
+      ...(data.permissionMode !== undefined
+        ? { permissionMode: data.permissionMode }
+        : {}),
+      ...(data.permissions !== undefined
+        ? { permissions: data.permissions }
+        : {}),
     };
+  }
+
+  async approveOfflineDelegation(
+    params: {
+      requestId: string;
+      expiresInDays?: 7 | 30 | 90 | 180;
+      scopes?: string[];
+    },
+    userContext: GatewayUserContext,
+  ): Promise<OfflineDelegationStatusView> {
+    const sdk = this.requireSdkClient();
+    const online = sdkPlatform(sdk.asUser(userContext));
+    const res = await online.approveOfflineDelegation(params);
+    return this.parseEnvelope(res, delegationStatusSchema);
   }
 
   async getDelegationRequest(

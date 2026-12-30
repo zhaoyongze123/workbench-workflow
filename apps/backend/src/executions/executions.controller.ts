@@ -221,7 +221,12 @@ export class ExecutionsController {
     @Param('taskId') taskId: string,
     @Req() req: WorkbenchAuthenticatedRequest,
   ) {
-    return this.sessionService.getTaskSession(runId, taskId, req.workbenchUser);
+    return this.sessionService.getTaskSession(
+      runId,
+      taskId,
+      req.workbenchUser,
+      req.workbenchUserContext,
+    );
   }
 
   @Get('runs/:runId/tasks/:taskId/outputs')

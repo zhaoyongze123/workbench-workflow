@@ -16,13 +16,28 @@ import {
 import {
   UnsupportedCapabilityError,
   WORKBENCH_PORT,
+  type AgentCallerContext,
   type AgentOutputDownload,
   type AgentRunOutputSummary,
+  type AgentStreamEvent,
   type WorkbenchPort,
   type WorkbenchUserIdentity,
 } from '../integrations/workbench/workbench.port.js';
 import { ExecutionProjectionService } from './execution-projection.service.js';
 import type { RunTaskView } from './execution-types.js';
+
+export interface AgentToolTraceSummary {
+  toolCallId: string;
+  toolKey: string;
+  displayName?: string;
+  actionKey?: string;
+  status: 'running' | 'completed' | 'failed';
+  durationMs?: number;
+  resultSuccess?: boolean;
+  resultImageCount?: number;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+}
 
 export interface AgentSessionTurnView {
   turnIndex: number;
@@ -41,6 +56,7 @@ export interface AgentSessionTurnView {
   error: string | null;
   startedAt: number | null;
   endedAt: number | null;
+  toolTraces?: AgentToolTraceSummary[];
 }
 
 export interface AgentSessionView {
@@ -119,6 +135,7 @@ export class ExecutionSessionService {
     runId: string,
     taskId: string,
     currentUser?: WorkbenchUserIdentity,
+    userContext?: GatewayUserContext | null,
   ): Promise<AgentSessionView> {
     const run = await this.projection.getRun(runId, currentUser);
     const targetTask = run.tasks.find((t) => t.taskId === taskId);
@@ -213,6 +230,84 @@ export class ExecutionSessionService {
       });
     }
 
+    const caller: AgentCallerContext = {
+      userContext,
+      offlineGrantId: targetExec?.delegationGrantId ?? null,
+    };
+
+    if (conversationId && this.workbench?.listConversationTurns) {
+      try {
+        const page = await this.workbench.listConversationTurns(
+          conversationId,
+          { limit: 50 },
+          caller,
+        );
+        const byRemoteRunId = new Map<string, AgentSessionTurnView>();
+        for (const t of turns) {
+          if (t.remoteRunId) byRemoteRunId.set(t.remoteRunId, t);
+        }
+        for (const item of page.items) {
+          const matched = byRemoteRunId.get(item.runId);
+          if (matched) {
+            if (matched.answer === null && item.answer !== null) {
+              matched.answer = item.answer;
+            }
+            continue;
+          }
+          turns.push({
+            turnIndex: turns.length + 1,
+            taskId: `platform-turn-${item.runId}`,
+            referenceTaskName: null,
+            remoteRunId: item.runId,
+            status: item.status,
+            sourceLabel: '平台会话历史',
+            inputMessage: item.question,
+            answer: item.answer,
+            inputData: {},
+            outputData: null,
+            modelName: null,
+            interactionRequired: false,
+            usage: null,
+            error: null,
+            startedAt: null,
+            endedAt: null,
+          });
+        }
+      } catch {
+        // 平台历史查询失败时降级保留本地会话记录
+      }
+    }
+
+    if (this.workbench?.listExecutionEvents) {
+      const targetTurns = this.pickRichEventTargets(turns, taskId);
+      await Promise.all(
+        targetTurns.map(async (turn) => {
+          if (!turn.remoteRunId) return;
+          const turnExec = execRows.find(
+            (r) => r.remoteRunId === turn.remoteRunId,
+          );
+          const turnCaller: AgentCallerContext = {
+            userContext,
+            offlineGrantId:
+              turnExec?.delegationGrantId ?? targetExec?.delegationGrantId ?? null,
+          };
+          try {
+            const page = await this.workbench!.listExecutionEvents!(
+              turn.remoteRunId,
+              { includeRichEvents: true, limit: 200 },
+              turnCaller,
+            );
+            const traces = foldToolTraces(page.items);
+            if (traces.length > 0) {
+              turn.toolTraces = traces;
+            }
+          } catch {
+            // 详细事件查询失败时保持静默降级
+          }
+        }),
+      );
+    }
+
     return {
       runId: run.runId,
       workflowId: run.workflowId,
@@ -225,6 +320,26 @@ export class ExecutionSessionService {
       ),
       turns,
     };
+  }
+
+  private pickRichEventTargets(
+    turns: AgentSessionTurnView[],
+    activeTaskId: string,
+  ): AgentSessionTurnView[] {
+    const selected: AgentSessionTurnView[] = [];
+    const seen = new Set<string>();
+    const activeTurn = turns.find((t) => t.taskId === activeTaskId);
+    if (activeTurn?.remoteRunId) {
+      selected.push(activeTurn);
+      seen.add(activeTurn.remoteRunId);
+    }
+    for (let i = turns.length - 1; i >= 0 && selected.length < 3; i -= 1) {
+      const t = turns[i];
+      if (!t.remoteRunId || seen.has(t.remoteRunId)) continue;
+      selected.push(t);
+      seen.add(t.remoteRunId);
+    }
+    return selected;
   }
 
   async listTaskOutputs(
@@ -365,6 +480,7 @@ export class ExecutionSessionService {
             activeTurn.remoteRunId,
             controller.signal,
             caller,
+            { includeRichEvents: true },
           )) {
             if (closed) break;
             subscriber.next({ type: 'agent_event', data: event });
@@ -441,4 +557,67 @@ export class ExecutionSessionService {
 
     return [targetTask];
   }
+}
+
+function foldToolTraces(events: AgentStreamEvent[]): AgentToolTraceSummary[] {
+  const order: string[] = [];
+  const byId = new Map<string, AgentToolTraceSummary>();
+  for (const event of events) {
+    if (
+      event.type !== 'tool.started' &&
+      event.type !== 'tool.completed' &&
+      event.type !== 'tool.failed'
+    ) {
+      continue;
+    }
+    const id = event.toolExecutionId || event.toolCallId;
+    if (!id) continue;
+    const prev = byId.get(id);
+    if (!prev) {
+      order.push(id);
+    }
+    if (event.type === 'tool.started') {
+      byId.set(id, {
+        toolCallId: id,
+        toolKey: event.toolKey || prev?.toolKey || 'tool',
+        displayName: event.displayName ?? prev?.displayName,
+        actionKey: event.actionKey ?? prev?.actionKey,
+        status: prev?.status ?? 'running',
+        durationMs: prev?.durationMs,
+        resultSuccess: prev?.resultSuccess,
+        resultImageCount: prev?.resultImageCount,
+        errorCode: prev?.errorCode,
+        errorMessage: prev?.errorMessage,
+      });
+    } else if (event.type === 'tool.completed') {
+      byId.set(id, {
+        toolCallId: id,
+        toolKey: event.toolKey || prev?.toolKey || 'tool',
+        displayName: event.displayName ?? prev?.displayName,
+        actionKey: event.actionKey ?? prev?.actionKey,
+        status: 'completed',
+        durationMs: event.durationMs ?? prev?.durationMs,
+        resultSuccess: event.resultSummary?.success ?? prev?.resultSuccess,
+        resultImageCount:
+          event.resultSummary?.imageCount ?? prev?.resultImageCount,
+        errorCode: prev?.errorCode,
+        errorMessage: prev?.errorMessage,
+      });
+    } else {
+      byId.set(id, {
+        toolCallId: id,
+        toolKey: event.toolKey || prev?.toolKey || 'tool',
+        displayName: event.displayName ?? prev?.displayName,
+        actionKey: event.actionKey ?? prev?.actionKey,
+        status: 'failed',
+        durationMs: event.durationMs ?? prev?.durationMs,
+        resultSuccess: event.resultSummary?.success ?? prev?.resultSuccess,
+        resultImageCount:
+          event.resultSummary?.imageCount ?? prev?.resultImageCount,
+        errorCode: event.errorCode ?? event.code ?? prev?.errorCode ?? null,
+        errorMessage: event.message ?? prev?.errorMessage ?? null,
+      });
+    }
+  }
+  return order.map((id) => byId.get(id)!).filter(Boolean);
 }

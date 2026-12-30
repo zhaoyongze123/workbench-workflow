@@ -1,10 +1,12 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, desc, eq, gt } from 'drizzle-orm';
+import { WorkbenchError, type GatewayUserContext } from '@basilos-ai/workbench-sdk';
+import { and, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { DATABASE, type Database } from '../common/database/database.module.js';
 import {
@@ -12,8 +14,13 @@ import {
   workflowRuns,
   workflows,
 } from '../common/database/schema.js';
+import { PlatformIntegrationError } from '../integrations/workbench/platform-error.js';
 import { WorkbenchSdkBridge } from '../integrations/workbench/workbench-sdk.bridge.js';
-import type { WorkbenchUserIdentity } from '../integrations/workbench/workbench.port.js';
+import type {
+  DelegationPermissionAppView,
+  OfflineDelegationStatusView,
+  WorkbenchUserIdentity,
+} from '../integrations/workbench/workbench.port.js';
 import { WorkflowsService } from './workflows.service.js';
 
 const requestDelegationSchema = z
@@ -28,6 +35,15 @@ const requestDelegationSchema = z
 const pollDelegationSchema = z
   .object({
     requestId: z.string().trim().min(1).max(120),
+  })
+  .strict();
+
+const approveDelegationSchema = z
+  .object({
+    requestId: z.string().trim().min(1).max(120),
+    expiresInDays: z
+      .union([z.literal(7), z.literal(30), z.literal(90), z.literal(180)])
+      .optional(),
   })
   .strict();
 
@@ -106,8 +122,15 @@ export class WorkflowDelegationsService {
     workflowId: string,
     body: unknown,
     currentUser?: WorkbenchUserIdentity,
+    userContext?: GatewayUserContext | null,
   ): Promise<{
     requestId: string;
+    requestExpiresAt: string | null;
+    maxDays: number | null;
+    availableDurations: number[];
+    permissionMode: 'current' | 'scoped';
+    permissions: DelegationPermissionAppView[];
+    canApproveInline: boolean;
     workbenchOrigin: string | null;
     delegation: WorkflowDelegationView;
   }> {
@@ -126,16 +149,15 @@ export class WorkflowDelegationsService {
       });
     }
 
-    const scopes = ['agents.invoke', 'agents.outputs.read'];
     const description =
       parsed.data.description || `工作流「${workflow.name}」后台自动执行`;
     const created = await this.sdkBridge.createOfflineDelegation({
       description,
       resourceRef: workflowId,
-      scopes,
       expiresInDays: parsed.data.expiresInDays ?? 90,
     });
 
+    const requestExpiresAt = created.requestExpiresAt ?? created.expiresAt ?? null;
     const [row] = await this.db
       .insert(workflowDelegations)
       .values({
@@ -143,18 +165,127 @@ export class WorkflowDelegationsService {
         ownerUserId: currentUser.userId,
         requestId: created.requestId,
         status: 'pending',
-        requestedScopes: scopes,
+        requestedScopes: [],
         grantedScopes: [],
         description,
-        expiresAt: created.expiresAt ? new Date(created.expiresAt) : null,
+        expiresAt: requestExpiresAt ? new Date(requestExpiresAt) : null,
       })
       .returning();
 
     return {
       requestId: created.requestId,
+      requestExpiresAt,
+      maxDays: created.maxDays ?? null,
+      availableDurations: created.availableDurations ?? [7, 30, 90, 180],
+      permissionMode: created.permissionMode ?? 'current',
+      permissions: created.permissions ?? [],
+      canApproveInline: Boolean(userContext && userContext.expiresAt > Date.now()),
       workbenchOrigin: this.sdkBridge.getWorkbenchOrigin(),
       delegation: toDelegationView(row),
     };
+  }
+
+  async approveDelegation(
+    workflowId: string,
+    body: unknown,
+    currentUser?: WorkbenchUserIdentity,
+    userContext?: GatewayUserContext | null,
+  ): Promise<{ delegation: WorkflowDelegationView }> {
+    if (!currentUser) {
+      throw new BadRequestException({
+        code: 'AUTH_REQUIRED_FOR_DELEGATION',
+        message: '需要登录 Workbench 用户后才能确认后台执行授权',
+      });
+    }
+    if (!userContext || userContext.expiresAt <= Date.now()) {
+      throw new BadRequestException({
+        code: 'DELEGATION_INLINE_APPROVE_UNAVAILABLE',
+        message: '当前请求缺少有效的在线用户委托上下文，请使用 Workbench 弹窗确认',
+      });
+    }
+    await this.workflows.requireRow(workflowId, currentUser);
+    const parsed = approveDelegationSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException({
+        code: 'INVALID_DELEGATION_APPROVE',
+        message: '后台授权确认参数不合法',
+      });
+    }
+
+    const [record] = await this.db
+      .select()
+      .from(workflowDelegations)
+      .where(
+        and(
+          eq(workflowDelegations.workflowId, workflowId),
+          eq(workflowDelegations.requestId, parsed.data.requestId),
+          eq(workflowDelegations.ownerUserId, currentUser.userId),
+        ),
+      )
+      .limit(1);
+
+    if (!record) {
+      throw new NotFoundException('未找到对应的后台授权申请记录');
+    }
+    if (record.status !== 'pending') {
+      throw new BadRequestException({
+        code: 'DELEGATION_REQUEST_NOT_PENDING',
+        message: '当前授权申请已处理或已失效，请重新发起申请',
+      });
+    }
+    if (record.expiresAt && record.expiresAt.getTime() <= Date.now()) {
+      await this.db
+        .update(workflowDelegations)
+        .set({ status: 'expired', updatedAt: new Date() })
+        .where(eq(workflowDelegations.id, record.id));
+      throw new BadRequestException({
+        code: 'DELEGATION_REQUEST_EXPIRED',
+        message: '授权确认已超过 90 秒有效期，请重新发起申请',
+      });
+    }
+
+    let remote: OfflineDelegationStatusView;
+    try {
+      remote = await this.sdkBridge.approveOfflineDelegation(
+        {
+          requestId: record.requestId,
+          ...(parsed.data.expiresInDays !== undefined
+            ? { expiresInDays: parsed.data.expiresInDays }
+            : {}),
+        },
+        userContext,
+      );
+    } catch (error) {
+      const isForbidden =
+        (error instanceof WorkbenchError &&
+          (error.code === 'insufficient_scope' || error.status === 403)) ||
+        (error instanceof PlatformIntegrationError &&
+          (error.code === 'USER_FORBIDDEN' || error.code === 'APP_UNAUTHORIZED'));
+      if (isForbidden) {
+        throw new ForbiddenException({
+          code: 'DELEGATION_INLINE_APPROVE_UNAVAILABLE',
+          message:
+            '平台尚未为本应用开放 delegations.approve 权限，请切换宿主弹窗确认或联系管理员授权',
+        });
+      }
+      // 响应丢失等不确定错误先对账一次，避免重复申请
+      const reconciled = await this.sdkBridge
+        .getDelegationRequest(record.requestId)
+        .catch(() => null);
+      if (reconciled && reconciled.status === 'approved') {
+        remote = reconciled;
+      } else {
+        throw error;
+      }
+    }
+
+    const saved = await this.verifyAndSaveApprovedGrant(
+      workflowId,
+      record,
+      currentUser.userId,
+      remote,
+    );
+    return { delegation: toDelegationView(saved) };
   }
 
   async pollDelegation(
@@ -207,21 +338,45 @@ export class WorkflowDelegationsService {
       return { delegation: toDelegationView(updated ?? record) };
     }
 
-    // 严格核对授权人、grantId、必备 Scope 与过期时间
+    const saved = await this.verifyAndSaveApprovedGrant(
+      workflowId,
+      record,
+      currentUser.userId,
+      remote,
+    );
+    return { delegation: toDelegationView(saved) };
+  }
+
+  private async verifyAndSaveApprovedGrant(
+    workflowId: string,
+    record: typeof workflowDelegations.$inferSelect,
+    initiatingUserId: string,
+    remote: OfflineDelegationStatusView,
+  ) {
+    // 严格核对授权人、requestId、grantId、动态/显式 Scope 与过期时间
     const expiresMs = remote.expiresAt ? Date.parse(remote.expiresAt) : NaN;
+    const hasScopeOrDynamic =
+      remote.permissionMode === 'current' ||
+      (record.requestedScopes?.length ?? 0) === 0 ||
+      remote.scopes.includes('agents.invoke');
+    const requestMatches =
+      !remote.requestId || remote.requestId === record.requestId;
     const valid =
       remote.status === 'approved' &&
-      remote.userId === currentUser.userId &&
+      requestMatches &&
+      remote.userId === initiatingUserId &&
       Boolean(remote.grantId) &&
-      remote.scopes.includes('agents.invoke') &&
+      hasScopeOrDynamic &&
       Number.isFinite(expiresMs) &&
       expiresMs > Date.now();
 
     if (!valid || !remote.grantId || !remote.expiresAt) {
       const reason =
-        remote.userId !== currentUser.userId
+        remote.userId !== initiatingUserId
           ? '授权用户与工作流所有者不一致'
-          : '授权结果缺少必要权限或已过期';
+          : !requestMatches
+            ? '授权申请编号不匹配'
+            : '授权结果缺少必要权限或已过期';
       await this.db
         .update(workflowDelegations)
         .set({
@@ -236,7 +391,7 @@ export class WorkflowDelegationsService {
       });
     }
 
-    const updated = await this.db.transaction(async (tx) => {
+    return this.db.transaction(async (tx) => {
       await tx
         .update(workflowDelegations)
         .set({ status: 'revoked', updatedAt: new Date() })
@@ -260,8 +415,6 @@ export class WorkflowDelegationsService {
         .returning();
       return saved;
     });
-
-    return { delegation: toDelegationView(updated) };
   }
 
   async revokeDelegation(

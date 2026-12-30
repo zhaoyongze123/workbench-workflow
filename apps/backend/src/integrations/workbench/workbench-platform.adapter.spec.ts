@@ -407,4 +407,129 @@ describe('WorkbenchPlatformAdapter', () => {
     expect(r2.status).toBe('failed');
     expect(r2.interactionRequired).toBe(true);
   });
+
+  it('listExecutionEvents 透传 includeRichEvents 并正确归一化嵌套 tool 与 message.delta', async () => {
+    const listAgentRunEventsMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            items: [
+              {
+                eventId: 'ev-1',
+                runId: '9001',
+                type: 'tool.started',
+                tool: {
+                  name: 'workbench_action_execute',
+                  executionId: 'exec-1',
+                  displayName: 'Studio · 读取文件',
+                },
+              },
+              {
+                eventId: 'ev-2',
+                runId: '9001',
+                type: 'tool.completed',
+                tool: {
+                  name: 'workbench_action_execute',
+                  executionId: 'exec-1',
+                  actionKey: 'app.studio.read',
+                  durationMs: 128,
+                  result: { success: true },
+                },
+              },
+              {
+                eventId: 'ev-3',
+                runId: '9001',
+                type: 'message.delta',
+                message: { id: 'msg-1', index: 2, delta: 'world' },
+              },
+            ],
+            nextCursor: null,
+            hasMore: false,
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+    const bridge = {
+      resolveAgentPlatform: vi
+        .fn()
+        .mockResolvedValue({ listAgentRunEvents: listAgentRunEventsMock }),
+    } as unknown as WorkbenchSdkBridge;
+    const { db } = createDbStub();
+    const adapter = new WorkbenchPlatformAdapter(
+      createConfigMock(),
+      bridge,
+      db as never,
+    );
+
+    const page = await adapter.listExecutionEvents('9001', {
+      includeRichEvents: true,
+      limit: 50,
+    });
+    expect(listAgentRunEventsMock).toHaveBeenCalledWith('9001', {
+      includeRichEvents: true,
+      limit: 50,
+    });
+    expect(page.items[0]).toMatchObject({
+      type: 'tool.started',
+      toolCallId: 'exec-1',
+      toolKey: 'workbench_action_execute',
+      displayName: 'Studio · 读取文件',
+    });
+    expect(page.items[1]).toMatchObject({
+      type: 'tool.completed',
+      toolCallId: 'exec-1',
+      actionKey: 'app.studio.read',
+      durationMs: 128,
+      resultSummary: { success: true },
+    });
+    expect((page.items[1] as { resultSummary?: { imageCount?: number } }).resultSummary?.imageCount).toBeUndefined();
+    expect(page.items[2]).toMatchObject({
+      type: 'message.delta',
+      messageId: 'msg-1',
+      messageIndex: 2,
+      delta: 'world',
+    });
+  });
+
+  it('listConversationTurns 校验 UUID v4 并解析平台历史轮次', async () => {
+    const listTurnsMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            items: [
+              { runId: '9001', status: 'completed', question: 'Q1', answer: 'A1' },
+            ],
+            nextCursor: null,
+            hasMore: false,
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+    const bridge = {
+      resolveAgentPlatform: vi
+        .fn()
+        .mockResolvedValue({ listConversationTurns: listTurnsMock }),
+    } as unknown as WorkbenchSdkBridge;
+    const { db } = createDbStub();
+    const adapter = new WorkbenchPlatformAdapter(
+      createConfigMock(),
+      bridge,
+      db as never,
+    );
+
+    const invalidRes = await adapter.listConversationTurns('not-a-uuid');
+    expect(invalidRes.items).toEqual([]);
+    expect(listTurnsMock).not.toHaveBeenCalled();
+
+    const convId = 'ccdef493-c25e-4fa6-b49f-89fd790ee485';
+    const validRes = await adapter.listConversationTurns(convId, { limit: 20 });
+    expect(listTurnsMock).toHaveBeenCalledWith(convId, { limit: 20 });
+    expect(validRes.items).toEqual([
+      { runId: '9001', status: 'completed', question: 'Q1', answer: 'A1' },
+    ]);
+  });
 });

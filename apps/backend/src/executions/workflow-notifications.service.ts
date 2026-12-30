@@ -286,8 +286,17 @@ export class WorkflowNotificationsService {
     if (!this.sdkBridge.getWorkbenchOrigin()) return;
 
     try {
-      const options = intervention.options ?? [];
-      const quickOptions = options.slice(0, 3);
+      const seenValues = new Set<string>();
+      const dedupedOptions = (intervention.options ?? [])
+        .filter((opt) => {
+          const val = opt.value?.trim();
+          const lbl = opt.label?.trim();
+          if (!val || !lbl || seenValues.has(val)) return false;
+          seenValues.add(val);
+          return true;
+        })
+        .slice(0, 50);
+
       const actions: Array<{
         actionId: string;
         actionKey: string;
@@ -298,29 +307,52 @@ export class WorkflowNotificationsService {
         inputFields?: Array<{
           name: string;
           label: string;
-          type: 'text' | 'textarea';
+          type: 'text' | 'textarea' | 'select' | 'radio';
+          options?: Array<{ label: string; value: string }>;
           required?: boolean;
-          placeholder?: string;
           maxLength?: number;
         }>;
-      }> = quickOptions.map((opt, idx) => ({
-        actionId: `opt_${idx + 1}`,
-        actionKey: 'workflow.intervention.respond',
-        label: opt.label.slice(0, 30),
-        style: idx === 0 ? 'primary' : 'default',
-        payload: {
-          interventionId: intervention.id,
-          action: 'reply',
-          selectedOption: opt.value,
-        },
-      }));
+      }> = [];
 
-      if (intervention.allowCustomInput || quickOptions.length === 0) {
+      if (dedupedOptions.length > 0) {
+        const inputFields: NonNullable<(typeof actions)[number]['inputFields']> = [
+          {
+            name: 'selectedOption',
+            label: '处理方案',
+            type: dedupedOptions.length <= 4 ? 'radio' : 'select',
+            required: !intervention.allowCustomInput,
+            options: dedupedOptions.map((opt) => ({
+              label: opt.label.trim().slice(0, 60),
+              value: opt.value.trim(),
+            })),
+          },
+        ];
+        if (intervention.allowCustomInput) {
+          inputFields.push({
+            name: 'customInput',
+            label: '补充说明',
+            type: 'textarea',
+            required: false,
+            maxLength: 1000,
+          });
+        }
+        actions.push({
+          actionId: 'submit_decision',
+          actionKey: 'workflow.intervention.respond',
+          label: '提交处理决定',
+          style: 'primary',
+          payload: {
+            interventionId: intervention.id,
+            action: 'reply',
+          },
+          inputFields,
+        });
+      } else {
         actions.push({
           actionId: 'custom_reply',
           actionKey: 'workflow.intervention.respond',
-          label: quickOptions.length > 0 ? '自定义回复' : '填写并继续',
-          style: quickOptions.length === 0 ? 'primary' : 'default',
+          label: '填写并继续',
+          style: 'primary',
           payload: {
             interventionId: intervention.id,
             action: 'reply',
@@ -331,9 +363,6 @@ export class WorkflowNotificationsService {
               label: '补充说明或指定方案',
               type: 'textarea',
               required: true,
-              placeholder:
-                intervention.inputPlaceholder ??
-                '请填写补充业务信息或下一步处理指令',
               maxLength: 1000,
             },
           ],
@@ -352,14 +381,6 @@ export class WorkflowNotificationsService {
         },
       });
 
-      const extraOptionText =
-        options.length > 3
-          ? [
-              '可选方案（超出快捷按钮数量，可在「自定义回复」中填写对应名称）：',
-              ...options.map((opt, idx) => `${idx + 1}. ${opt.label}`),
-            ]
-          : [];
-
       const receipt = await this.sdkBridge.sendInboxNotification(
         {
           kind: 'action_card',
@@ -370,7 +391,6 @@ export class WorkflowNotificationsService {
           content: [
             `节点：${intervention.nodeId || intervention.agentCode}（第 ${intervention.round} 轮确认）`,
             `问题：${intervention.question}`,
-            ...extraOptionText,
             '确认后将沿用原会话继续执行，无需从头重跑。',
           ].join('\n'),
           actions,

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { WorkbenchError, type GatewayUserContext } from '@basilos-ai/workbench-sdk';
 import { WorkflowDelegationsService } from './workflow-delegations.service.js';
 import type { WorkflowsService } from './workflows.service.js';
 import type { WorkbenchSdkBridge } from '../integrations/workbench/workbench-sdk.bridge.js';
@@ -9,6 +10,11 @@ const USER_A = {
   username: 'alice',
   roles: [],
   authSource: 'gateway_hmac' as const,
+};
+
+const USER_CTX_A: GatewayUserContext = {
+  userId: '10001',
+  expiresAt: Date.now() + 60_000,
 };
 
 describe('WorkflowDelegationsService', () => {
@@ -227,5 +233,149 @@ describe('WorkflowDelegationsService', () => {
       null,
     ).resolveGrantStateForConductorWorkflow('cwf-1');
     expect(noneRes.state).toBe('none');
+  });
+
+  it('requestDelegation 省略 scopes 以启用动态 permissionMode=current 并透传权限摘要', async () => {
+    const db = {
+      insert: () => ({
+        values: () => ({
+          returning: async () => [
+            {
+              id: 'd-dyn',
+              workflowId: 'wf-1',
+              ownerUserId: '10001',
+              requestId: 'req-dyn',
+              grantId: null,
+              status: 'pending',
+              requestedScopes: [],
+              grantedScopes: [],
+              description: 'desc',
+              expiresAt: new Date(Date.now() + 90_000),
+              lastError: null,
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            },
+          ],
+        }),
+      }),
+    };
+    const workflows = {
+      requireRow: vi.fn().mockResolvedValue({ id: 'wf-1', name: '日报流程' }),
+    } as unknown as WorkflowsService;
+    const createOfflineDelegation = vi.fn().mockResolvedValue({
+      requestId: 'req-dyn',
+      requestExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+      maxDays: 30,
+      availableDurations: [7, 30],
+      permissionMode: 'current',
+      permissions: [{ appCode: 'studio', appName: 'Studio', scopes: [{ code: 'studio.files', name: '管理文件' }] }],
+    });
+    const bridge = {
+      createOfflineDelegation,
+      getWorkbenchOrigin: () => 'https://wb.local',
+    } as unknown as WorkbenchSdkBridge;
+
+    const svc = new WorkflowDelegationsService(db as never, workflows, bridge);
+    const res = await svc.requestDelegation('wf-1', {}, USER_A, USER_CTX_A);
+    expect(createOfflineDelegation).toHaveBeenCalledWith({
+      description: '工作流「日报流程」后台自动执行',
+      resourceRef: 'wf-1',
+      expiresInDays: 90,
+    });
+    expect(res.permissionMode).toBe('current');
+    expect(res.availableDurations).toEqual([7, 30]);
+    expect(res.canApproveInline).toBe(true);
+  });
+
+  it('approveDelegation 在线确认成功并校验 requestId 与 userId；insufficient_scope 时返回回退错误码', async () => {
+    const savedRow = {
+      id: 'd-dyn',
+      workflowId: 'wf-1',
+      ownerUserId: '10001',
+      requestId: 'req-dyn',
+      grantId: 'grant-dyn-1',
+      status: 'approved',
+      requestedScopes: [],
+      grantedScopes: [],
+      description: 'desc',
+      expiresAt: new Date(Date.now() + 30 * 86400_000),
+      lastError: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [
+              {
+                id: 'd-dyn',
+                workflowId: 'wf-1',
+                ownerUserId: '10001',
+                requestId: 'req-dyn',
+                requestedScopes: [],
+                status: 'pending',
+                expiresAt: new Date(Date.now() + 60_000),
+              },
+            ],
+          }),
+        }),
+      }),
+      transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          update: () => ({
+            set: () => ({
+              where: () => ({
+                returning: async () => [savedRow],
+              }),
+            }),
+          }),
+        }),
+    };
+    const workflows = {
+      requireRow: vi.fn().mockResolvedValue({ id: 'wf-1' }),
+    } as unknown as WorkflowsService;
+    const approveOfflineDelegation = vi.fn().mockResolvedValue({
+      requestId: 'req-dyn',
+      status: 'approved',
+      userId: '10001',
+      grantId: 'grant-dyn-1',
+      permissionMode: 'current',
+      scopes: [],
+      expiresAt: new Date(Date.now() + 30 * 86400_000).toISOString(),
+    });
+    const bridge = { approveOfflineDelegation } as unknown as WorkbenchSdkBridge;
+
+    const svc = new WorkflowDelegationsService(db as never, workflows, bridge);
+    const res = await svc.approveDelegation(
+      'wf-1',
+      { requestId: 'req-dyn', expiresInDays: 30 },
+      USER_A,
+      USER_CTX_A,
+    );
+    expect(res.delegation.status).toBe('approved');
+    expect(approveOfflineDelegation).toHaveBeenCalledWith(
+      { requestId: 'req-dyn', expiresInDays: 30 },
+      USER_CTX_A,
+    );
+
+    const forbiddenBridge = {
+      approveOfflineDelegation: vi
+        .fn()
+        .mockRejectedValue(new WorkbenchError('insufficient_scope', 'no scope', 403)),
+    } as unknown as WorkbenchSdkBridge;
+    const forbiddenSvc = new WorkflowDelegationsService(
+      db as never,
+      workflows,
+      forbiddenBridge,
+    );
+    await expect(
+      forbiddenSvc.approveDelegation(
+        'wf-1',
+        { requestId: 'req-dyn', expiresInDays: 30 },
+        USER_A,
+        USER_CTX_A,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
   });
 });

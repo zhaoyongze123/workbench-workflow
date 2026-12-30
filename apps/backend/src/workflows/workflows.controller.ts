@@ -129,7 +129,27 @@ export class WorkflowsController {
     @Body() body: unknown,
     @Req() req: WorkbenchAuthenticatedRequest,
   ) {
-    return this.delegations.requestDelegation(id, body, req.workbenchUser);
+    return this.delegations.requestDelegation(
+      id,
+      body,
+      req.workbenchUser,
+      req.workbenchUserContext,
+    );
+  }
+
+  @Post(':id/delegation/approve')
+  @ApiOperation({ summary: '在线用户直接确认工作流离线后台执行授权（SDK approveOfflineDelegation）' })
+  approveDelegation(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: WorkbenchAuthenticatedRequest,
+  ) {
+    return this.delegations.approveDelegation(
+      id,
+      body,
+      req.workbenchUser,
+      req.workbenchUserContext,
+    );
   }
 
   @Post(':id/delegation/poll')

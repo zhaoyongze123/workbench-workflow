@@ -11,6 +11,7 @@ import {
   parseAgentOutputText,
 } from './agent-message.js';
 import {
+  normalizeAgentStreamEvent,
   parseSseEventStream,
   type AgentStreamEvent,
 } from './agent-sse-parser.js';
@@ -23,6 +24,7 @@ import { WorkbenchSdkBridge } from './workbench-sdk.bridge.js';
 import {
   UnsupportedCapabilityError,
   type AgentCallerContext,
+  type AgentConversationTurnsPage,
   type AgentExecutionHandle,
   type AgentExecutionRequest,
   type AgentExecutionResult,
@@ -95,6 +97,22 @@ const workbenchRunEventsPageSchema = z.object({
   nextCursor: z.string().nullable().optional().default(null),
   hasMore: z.boolean().optional().default(false),
 });
+
+const workbenchConversationTurnSchema = z.object({
+  runId: idStringSchema,
+  status: z.string().min(1),
+  question: z.string(),
+  answer: z.string().nullable().optional().default(null),
+});
+
+const workbenchConversationTurnsPageSchema = z.object({
+  items: z.array(workbenchConversationTurnSchema),
+  nextCursor: z.string().nullable().optional().default(null),
+  hasMore: z.boolean().optional().default(false),
+});
+
+const UUID_V4_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const workbenchOutputItemSchema = z.object({
   outputId: idStringSchema.optional(),
@@ -655,7 +673,7 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
 
   async listExecutionEvents(
     executionId: string,
-    options: { cursor?: string; limit?: number } = {},
+    options: { cursor?: string; limit?: number; includeRichEvents?: boolean } = {},
     caller?: AgentCallerContext,
   ): Promise<AgentRunEventsPage> {
     if (!isValidSdkId(executionId)) {
@@ -670,17 +688,45 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     const page = await this.parseEnvelope(response, workbenchRunEventsPageSchema);
     const items: AgentStreamEvent[] = page.items.map(
       (item) =>
+        normalizeAgentStreamEvent(item, executionId) ??
         ({
           runId: executionId,
           ...item,
           type:
             typeof item.type === 'string' && item.type.trim()
               ? item.type
-              : 'run.snapshot',
-        }) as unknown as AgentStreamEvent,
+              : 'run.progress',
+        } as unknown as AgentStreamEvent),
     );
     return {
       items,
+      nextCursor: page.nextCursor,
+      hasMore: page.hasMore,
+    };
+  }
+
+  async listConversationTurns(
+    conversationId: string,
+    options: { cursor?: string; limit?: number } = {},
+    caller?: AgentCallerContext,
+  ): Promise<AgentConversationTurnsPage> {
+    if (!UUID_V4_RE.test(conversationId)) {
+      return { items: [], nextCursor: null, hasMore: false };
+    }
+    const response = await this.withAgentPlatform(
+      caller,
+      ['agents.invoke'],
+      (api) => api.listConversationTurns(conversationId, options),
+    );
+    if (response.status === 404) {
+      return { items: [], nextCursor: null, hasMore: false };
+    }
+    const page = await this.parseEnvelope(
+      response,
+      workbenchConversationTurnsPageSchema,
+    );
+    return {
+      items: page.items,
       nextCursor: page.nextCursor,
       hasMore: page.hasMore,
     };
@@ -690,13 +736,20 @@ export class WorkbenchPlatformAdapter implements WorkbenchPort {
     executionId: string,
     signal?: AbortSignal,
     caller?: AgentCallerContext,
+    options: { cursor?: string; includeRichEvents?: boolean } = {},
   ): AsyncIterable<AgentStreamEvent> {
     if (isValidSdkId(executionId)) {
       const effectiveCaller = await this.resolveStoredCaller(executionId, caller);
       const response = await this.withAgentPlatform(
         effectiveCaller,
         ['agents.invoke'],
-        (api) => api.streamAgentRunEvents(executionId, undefined, signal),
+        (api) =>
+          api.streamAgentRunEvents(
+            executionId,
+            options.cursor,
+            signal,
+            { includeRichEvents: options.includeRichEvents ?? true },
+          ),
       );
       if (!response.ok) {
         if (response.status === 404 || response.status === 501) {

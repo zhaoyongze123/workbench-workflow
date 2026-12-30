@@ -41,6 +41,7 @@ export interface AgentSessionTurnView {
   error: string | null
   startedAt: number | null
   endedAt: number | null
+  toolTraces?: AgentToolTraceItem[]
 }
 
 export interface AgentSessionView {
@@ -54,100 +55,129 @@ export interface AgentSessionView {
   turns: AgentSessionTurnView[]
 }
 
+export type AgentStreamEventBase = {
+  eventId?: string
+  cursor?: string
+  timestamp?: string
+}
+
 export type AgentStreamEvent =
-  | {
+  | (AgentStreamEventBase & {
       type: 'run.snapshot'
       runId: string
       status: string
       answer?: string
       interactionRequired: boolean
-    }
-  | {
+    })
+  | (AgentStreamEventBase & {
       type: 'run.started'
       runId: string
       summary?: string
-    }
-  | {
+    })
+  | (AgentStreamEventBase & {
       type: 'run.progress'
       runId: string
       summary?: string
-    }
-  | {
+    })
+  | (AgentStreamEventBase & {
       type: 'artifact.created'
       runId: string
       outputId?: string
       name?: string
-    }
-  | {
+    })
+  | (AgentStreamEventBase & {
       type: 'message.delta'
       runId: string
       messageId: string
+      messageIndex?: number
       delta: string
-    }
-  | {
+    })
+  | (AgentStreamEventBase & {
       type: 'message.segment.completed'
       runId: string
       messageId: string
       content: string
-    }
-  | {
+    })
+  | (AgentStreamEventBase & {
       type: 'interaction.requested'
       runId: string
       interactionRequired: boolean
-    }
-  | {
+    })
+  | (AgentStreamEventBase & {
       type: 'tool.started'
       runId: string
       toolCallId: string
       toolExecutionId?: string
       toolKey: string
+      displayName?: string
+      actionKey?: string
       arguments?: Record<string, unknown>
       argumentsTruncated?: boolean
-    }
-  | {
+    })
+  | (AgentStreamEventBase & {
       type: 'tool.completed'
       runId: string
       toolCallId: string
       toolExecutionId?: string
       toolKey: string
+      displayName?: string
+      actionKey?: string
+      durationMs?: number
+      resultSummary?: {
+        success?: boolean
+        imageCount?: number
+      }
       result?: {
         content?: string | null
         details?: Record<string, unknown> | null
       }
       resultContentTruncated?: boolean
       resultDetailsTruncated?: boolean
-    }
-  | {
+    })
+  | (AgentStreamEventBase & {
       type: 'tool.failed'
       runId: string
       toolCallId: string
       toolExecutionId?: string
       toolKey: string
+      displayName?: string
+      actionKey?: string
+      durationMs?: number
+      errorCode?: string | null
+      resultSummary?: {
+        success?: boolean
+        imageCount?: number
+      }
       code?: string | null
       message?: string | null
-    }
-  | {
+    })
+  | (AgentStreamEventBase & {
       type: 'run.completed'
       runId: string
       status: string
-    }
-  | {
+    })
+  | (AgentStreamEventBase & {
       type: 'run.failed'
       runId: string
       status: string
       errorCode?: string | null
       errorMessage?: string | null
-    }
-  | {
+    })
+  | (AgentStreamEventBase & {
       type: 'run.cancelled'
       runId: string
       status: string
-    }
+    })
 
 export interface AgentToolTraceItem {
   toolCallId: string
   toolKey: string
+  displayName?: string
+  actionKey?: string
   status: 'running' | 'completed' | 'failed'
+  durationMs?: number
+  resultSuccess?: boolean
+  resultImageCount?: number
   arguments?: Record<string, unknown>
   resultContent?: string | null
   resultDetails?: Record<string, unknown> | null
@@ -162,10 +192,14 @@ export interface AgentTurnLiveOverlay {
   progressSummary?: string
   /** 已确认的快照基线文本 */
   baselineAnswer?: string
+  /** 已处理事件 ID 集合，防止重连/重放重复拼接 */
+  seenEventIds?: Record<string, true>
   /** 正在流式接收的分段（按 messageId 归集） */
   segmentOrder: string[]
   segmentsById: Record<string, string>
-  /** 工具调用轨迹（按 toolCallId 去重更新） */
+  /** 带索引的分段缓存（按 messageId -> index 升序合并） */
+  segmentChunksById?: Record<string, Array<{ index?: number; delta: string }>>
+  /** 工具调用轨迹（按 toolExecutionId/toolCallId 去重更新） */
   toolOrder: string[]
   toolsById: Record<string, AgentToolTraceItem>
 }
@@ -187,10 +221,47 @@ export function createInitialAgentSessionState(
 
 function emptyOverlay(): AgentTurnLiveOverlay {
   return {
+    seenEventIds: {},
     segmentOrder: [],
     segmentsById: {},
+    segmentChunksById: {},
     toolOrder: [],
     toolsById: {},
+  }
+}
+
+function mergeDeltaChunks(
+  chunks: Array<{ index?: number; delta: string }>,
+  incomingIndex: number | undefined,
+  delta: string
+): {
+  nextChunks: Array<{ index?: number; delta: string }>
+  text: string
+} {
+  if (incomingIndex !== undefined) {
+    if (chunks.some((c) => c.index === incomingIndex)) {
+      return {
+        nextChunks: chunks,
+        text: chunks.map((c) => c.delta).join(''),
+      }
+    }
+    const nextChunks = [...chunks, { index: incomingIndex, delta }].sort(
+      (a, b) => {
+        if (a.index !== undefined && b.index !== undefined) {
+          return a.index - b.index
+        }
+        return 0
+      }
+    )
+    return {
+      nextChunks,
+      text: nextChunks.map((c) => c.delta).join(''),
+    }
+  }
+  const nextChunks = [...chunks, { delta }]
+  return {
+    nextChunks,
+    text: nextChunks.map((c) => c.delta).join(''),
   }
 }
 
@@ -271,12 +342,19 @@ export function reduceAgentStreamEvent(
   if (!state.session) return state
   const taskId = findTargetTaskId(state.session, event.runId)
   const prev = state.liveByTaskId[taskId] ?? emptyOverlay()
+  if (event.eventId && prev.seenEventIds?.[event.eventId]) {
+    return state
+  }
+  const nextSeenEventIds = event.eventId
+    ? { ...(prev.seenEventIds ?? {}), [event.eventId]: true as const }
+    : prev.seenEventIds
   let next: AgentTurnLiveOverlay = prev
 
   switch (event.type) {
     case 'run.snapshot': {
       next = {
         ...prev,
+        seenEventIds: nextSeenEventIds,
         status: event.status,
         interactionRequired: event.interactionRequired,
         ...(typeof event.answer === 'string'
@@ -284,12 +362,14 @@ export function reduceAgentStreamEvent(
           : {}),
         segmentOrder: [],
         segmentsById: {},
+        segmentChunksById: {},
       }
       break
     }
     case 'run.started': {
       next = {
         ...prev,
+        seenEventIds: nextSeenEventIds,
         status: 'streaming',
         ...(event.summary ? { progressSummary: event.summary } : {}),
       }
@@ -298,26 +378,40 @@ export function reduceAgentStreamEvent(
     case 'run.progress': {
       next = {
         ...prev,
+        seenEventIds: nextSeenEventIds,
         ...(event.summary ? { progressSummary: event.summary } : {}),
       }
       break
     }
     case 'artifact.created': {
-      next = prev
+      next = { ...prev, seenEventIds: nextSeenEventIds }
       break
     }
     case 'message.delta': {
       const msgKey = event.messageId || '__default__'
       const exists = prev.segmentOrder.includes(msgKey)
+      const prevChunks = prev.segmentChunksById?.[msgKey] ?? (
+        prev.segmentsById[msgKey] ? [{ delta: prev.segmentsById[msgKey] }] : []
+      )
+      const { nextChunks, text } = mergeDeltaChunks(
+        prevChunks,
+        event.messageIndex,
+        event.delta
+      )
       next = {
         ...prev,
+        seenEventIds: nextSeenEventIds,
         status: prev.status ?? 'streaming',
         segmentOrder: exists
           ? prev.segmentOrder
           : [...prev.segmentOrder, msgKey],
         segmentsById: {
           ...prev.segmentsById,
-          [msgKey]: (prev.segmentsById[msgKey] ?? '') + event.delta,
+          [msgKey]: text,
+        },
+        segmentChunksById: {
+          ...(prev.segmentChunksById ?? {}),
+          [msgKey]: nextChunks,
         },
       }
       break
@@ -327,6 +421,7 @@ export function reduceAgentStreamEvent(
       const exists = prev.segmentOrder.includes(msgKey)
       next = {
         ...prev,
+        seenEventIds: nextSeenEventIds,
         segmentOrder: exists
           ? prev.segmentOrder
           : [...prev.segmentOrder, msgKey],
@@ -334,92 +429,119 @@ export function reduceAgentStreamEvent(
           ...prev.segmentsById,
           [msgKey]: event.content,
         },
+        segmentChunksById: {
+          ...(prev.segmentChunksById ?? {}),
+          [msgKey]: [{ delta: event.content }],
+        },
       }
       break
     }
     case 'interaction.requested': {
       next = {
         ...prev,
+        seenEventIds: nextSeenEventIds,
         interactionRequired: event.interactionRequired,
         status: 'waiting_human',
       }
       break
     }
     case 'tool.started': {
-      const exists = prev.toolOrder.includes(event.toolCallId)
+      const toolId = event.toolExecutionId || event.toolCallId
+      if (!toolId) break
+      const existing = prev.toolsById[toolId]
+      const exists = prev.toolOrder.includes(toolId)
       next = {
         ...prev,
-        toolOrder: exists
-          ? prev.toolOrder
-          : [...prev.toolOrder, event.toolCallId],
+        seenEventIds: nextSeenEventIds,
+        toolOrder: exists ? prev.toolOrder : [...prev.toolOrder, toolId],
         toolsById: {
           ...prev.toolsById,
-          [event.toolCallId]: {
-            toolCallId: event.toolCallId,
-            toolKey: event.toolKey,
-            status: 'running',
-            arguments: event.arguments,
+          [toolId]: {
+            ...existing,
+            toolCallId: toolId,
+            toolKey: event.toolKey || existing?.toolKey || 'tool',
+            displayName: event.displayName ?? existing?.displayName,
+            actionKey: event.actionKey ?? existing?.actionKey,
+            status: existing?.status && existing.status !== 'running' ? existing.status : 'running',
+            arguments: event.arguments ?? existing?.arguments,
           },
         },
       }
       break
     }
     case 'tool.completed': {
-      const existing = prev.toolsById[event.toolCallId]
-      const exists = prev.toolOrder.includes(event.toolCallId)
+      const toolId = event.toolExecutionId || event.toolCallId
+      if (!toolId) break
+      const existing = prev.toolsById[toolId]
+      const exists = prev.toolOrder.includes(toolId)
       next = {
         ...prev,
-        toolOrder: exists
-          ? prev.toolOrder
-          : [...prev.toolOrder, event.toolCallId],
+        seenEventIds: nextSeenEventIds,
+        toolOrder: exists ? prev.toolOrder : [...prev.toolOrder, toolId],
         toolsById: {
           ...prev.toolsById,
-          [event.toolCallId]: {
-            toolCallId: event.toolCallId,
+          [toolId]: {
+            ...existing,
+            toolCallId: toolId,
             toolKey: event.toolKey || existing?.toolKey || 'tool',
+            displayName: event.displayName ?? existing?.displayName,
+            actionKey: event.actionKey ?? existing?.actionKey,
             status: 'completed',
+            durationMs: event.durationMs ?? existing?.durationMs,
+            resultSuccess: event.resultSummary?.success ?? existing?.resultSuccess,
+            resultImageCount:
+              event.resultSummary?.imageCount ?? existing?.resultImageCount,
             arguments: existing?.arguments,
-            resultContent: event.result?.content ?? null,
-            resultDetails: event.result?.details ?? null,
+            resultContent: event.result?.content ?? existing?.resultContent ?? null,
+            resultDetails: event.result?.details ?? existing?.resultDetails ?? null,
           },
         },
       }
       break
     }
     case 'tool.failed': {
-      const existing = prev.toolsById[event.toolCallId]
-      const exists = prev.toolOrder.includes(event.toolCallId)
+      const toolId = event.toolExecutionId || event.toolCallId
+      if (!toolId) break
+      const existing = prev.toolsById[toolId]
+      const exists = prev.toolOrder.includes(toolId)
       next = {
         ...prev,
-        toolOrder: exists
-          ? prev.toolOrder
-          : [...prev.toolOrder, event.toolCallId],
+        seenEventIds: nextSeenEventIds,
+        toolOrder: exists ? prev.toolOrder : [...prev.toolOrder, toolId],
         toolsById: {
           ...prev.toolsById,
-          [event.toolCallId]: {
-            toolCallId: event.toolCallId,
+          [toolId]: {
+            ...existing,
+            toolCallId: toolId,
             toolKey: event.toolKey || existing?.toolKey || 'tool',
+            displayName: event.displayName ?? existing?.displayName,
+            actionKey: event.actionKey ?? existing?.actionKey,
             status: 'failed',
+            durationMs: event.durationMs ?? existing?.durationMs,
+            resultSuccess: event.resultSummary?.success ?? existing?.resultSuccess,
+            resultImageCount:
+              event.resultSummary?.imageCount ?? existing?.resultImageCount,
             arguments: existing?.arguments,
-            errorCode: event.code ?? null,
-            errorMessage: event.message ?? null,
+            errorCode: event.errorCode ?? event.code ?? existing?.errorCode ?? null,
+            errorMessage: event.message ?? existing?.errorMessage ?? null,
           },
         },
       }
       break
     }
     case 'run.completed':
-      next = { ...prev, status: event.status }
+      next = { ...prev, seenEventIds: nextSeenEventIds, status: event.status }
       break
     case 'run.failed':
       next = {
         ...prev,
+        seenEventIds: nextSeenEventIds,
         status: event.status,
         error: event.errorMessage ?? prev.error ?? 'Agent 执行失败',
       }
       break
     case 'run.cancelled':
-      next = { ...prev, status: event.status }
+      next = { ...prev, seenEventIds: nextSeenEventIds, status: event.status }
       break
   }
 

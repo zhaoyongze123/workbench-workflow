@@ -84,7 +84,19 @@ function ToolTraceRow({ tool }: { tool: AgentToolTraceItem }) {
     tool.arguments !== undefined ||
     tool.resultContent !== undefined ||
     tool.resultDetails !== undefined ||
-    Boolean(tool.errorMessage)
+    Boolean(tool.actionKey) ||
+    Boolean(tool.errorCode) ||
+    Boolean(tool.errorMessage) ||
+    (typeof tool.resultImageCount === 'number' && tool.resultImageCount > 0)
+
+  const durationText =
+    typeof tool.durationMs === 'number' ? formatDuration(tool.durationMs) : null
+  const statusLabel =
+    tool.status === 'running'
+      ? '调用中'
+      : tool.status === 'failed'
+        ? [tool.errorCode, '失败'].filter(Boolean).join(' · ')
+        : ['已完成', durationText].filter(Boolean).join(' · ')
 
   const line = (
     <TraceLine status={statusProp}>
@@ -97,14 +109,8 @@ function ToolTraceRow({ tool }: { tool: AgentToolTraceItem }) {
           <Wrench />
         )}
       </TraceIcon>
-      <TraceTitle>{tool.toolKey}</TraceTitle>
-      <TraceDescription>
-        {tool.status === 'running'
-          ? '调用中'
-          : tool.status === 'failed'
-            ? '失败'
-            : '已完成'}
-      </TraceDescription>
+      <TraceTitle>{tool.displayName || tool.toolKey}</TraceTitle>
+      <TraceDescription>{statusLabel}</TraceDescription>
     </TraceLine>
   )
 
@@ -117,8 +123,21 @@ function ToolTraceRow({ tool }: { tool: AgentToolTraceItem }) {
       <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
       <TraceCollapsibleContent>
         <div className='space-y-2 text-xs'>
-          {tool.errorMessage && (
-            <p className='text-destructive'>{tool.errorMessage}</p>
+          {tool.actionKey && (
+            <p className='truncate font-mono text-[11px] text-muted-foreground'>
+              Action: {tool.actionKey}
+            </p>
+          )}
+          {typeof tool.resultImageCount === 'number' &&
+            tool.resultImageCount > 0 && (
+              <p className='text-[11px] text-muted-foreground'>
+                返回图片：{tool.resultImageCount} 张
+              </p>
+            )}
+          {(tool.errorCode || tool.errorMessage) && (
+            <p className='text-destructive'>
+              {[tool.errorCode, tool.errorMessage].filter(Boolean).join(' · ')}
+            </p>
           )}
           {tool.arguments && (
             <pre className='max-h-36 overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-[11px]'>
@@ -398,9 +417,7 @@ export function AgentSessionInspector({
                     const overlay = state.liveByTaskId[turn.taskId]
                     const effectiveStatus = overlay?.status ?? turn.status
                     const running = isTurnRunningStatus(effectiveStatus)
-                    const tools = overlay
-                      ? overlay.toolOrder.map((id) => overlay.toolsById[id])
-                      : []
+                    const tools = mergeTurnTools(turn.toolTraces, overlay)
                     const displayAnswer = resolveTurnDisplayAnswer(turn, overlay)
                     const turnError = overlay?.error ?? turn.error
                     const isFocusedTurn = turn.taskId === session.activeTaskId
@@ -593,6 +610,30 @@ export function AgentSessionInspector({
       )}
     </div>
   )
+}
+
+function mergeTurnTools(
+  historical: AgentToolTraceItem[] | undefined,
+  overlay: { toolOrder: string[]; toolsById: Record<string, AgentToolTraceItem> } | undefined
+): AgentToolTraceItem[] {
+  const order: string[] = []
+  const byId = new Map<string, AgentToolTraceItem>()
+  for (const item of historical ?? []) {
+    if (!item.toolCallId) continue
+    order.push(item.toolCallId)
+    byId.set(item.toolCallId, item)
+  }
+  if (overlay) {
+    for (const id of overlay.toolOrder) {
+      const liveItem = overlay.toolsById[id]
+      if (!liveItem) continue
+      if (!byId.has(id)) {
+        order.push(id)
+      }
+      byId.set(id, { ...byId.get(id), ...liveItem })
+    }
+  }
+  return order.map((id) => byId.get(id)!).filter(Boolean)
 }
 
 function inputRecord(value: unknown): Record<string, unknown> | undefined {

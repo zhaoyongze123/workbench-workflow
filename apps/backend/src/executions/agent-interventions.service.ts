@@ -255,6 +255,18 @@ export class AgentInterventionsService {
       });
     }
 
+    if (
+      input.action === 'reply' &&
+      selectedOption &&
+      (intervention.options ?? []).length > 0 &&
+      !(intervention.options ?? []).some((opt) => opt.value === selectedOption)
+    ) {
+      throw new BadRequestException({
+        code: 'INVALID_INTERVENTION_OPTION',
+        message: '所选处理方案不在有效选项范围内',
+      });
+    }
+
     if (input.action === 'terminate') {
       const [claimed] = await this.db
         .update(agentHumanInterventions)

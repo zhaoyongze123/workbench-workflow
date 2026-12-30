@@ -89,6 +89,19 @@ export interface AgentRunEventsPage {
   hasMore: boolean;
 }
 
+export interface AgentConversationTurnSummary {
+  runId: string;
+  status: string;
+  question: string;
+  answer: string | null;
+}
+
+export interface AgentConversationTurnsPage {
+  items: AgentConversationTurnSummary[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
 export interface AgentRunOutputSummary {
   outputId: string;
   name: string;
@@ -164,15 +177,33 @@ export interface WorkbenchCapabilityReadinessItem {
   note: string;
 }
 
+export interface DelegationPermissionScopeView {
+  code: string;
+  name: string;
+}
+
+export interface DelegationPermissionAppView {
+  appCode: string;
+  appName: string;
+  scopes: DelegationPermissionScopeView[];
+}
+
 export interface OfflineDelegationRequestView {
   requestId: string;
   expiresAt?: string;
+  requestExpiresAt?: string | null;
+  maxDays?: number | null;
+  availableDurations?: number[];
+  permissionMode?: 'current' | 'scoped';
+  permissions?: DelegationPermissionAppView[];
 }
 
 export interface OfflineDelegationStatusView {
+  requestId?: string;
   status: 'pending' | 'approved' | 'expired' | 'revoked';
   userId: string | null;
   grantId: string | null;
+  permissionMode?: 'current' | 'scoped';
   scopes: string[];
   expiresAt: string | null;
 }
@@ -180,6 +211,7 @@ export interface OfflineDelegationStatusView {
 export interface OfflineDelegationDetailView {
   grantId: string;
   status: string;
+  permissionMode?: 'current' | 'scoped';
   scopes: string[];
   expiresAt: string | null;
 }
@@ -252,14 +284,20 @@ export interface WorkbenchPort {
   ): Promise<void>;
   listExecutionEvents?(
     executionId: string,
-    options?: { cursor?: string; limit?: number },
+    options?: { cursor?: string; limit?: number; includeRichEvents?: boolean },
     caller?: AgentCallerContext,
   ): Promise<AgentRunEventsPage>;
   streamExecutionEvents?(
     executionId: string,
     signal?: AbortSignal,
     caller?: AgentCallerContext,
+    options?: { cursor?: string; includeRichEvents?: boolean },
   ): AsyncIterable<AgentStreamEvent>;
+  listConversationTurns?(
+    conversationId: string,
+    options?: { cursor?: string; limit?: number },
+    caller?: AgentCallerContext,
+  ): Promise<AgentConversationTurnsPage>;
   listExecutionOutputs?(
     executionId: string,
     options?: { cursor?: string; limit?: number },
@@ -305,9 +343,17 @@ export interface WorkbenchPlatformPort {
   createOfflineDelegation(params: {
     description: string;
     resourceRef?: string;
-    scopes: string[];
+    scopes?: string[];
     expiresInDays?: 7 | 30 | 90 | 180;
   }): Promise<OfflineDelegationRequestView>;
+  approveOfflineDelegation?(
+    params: {
+      requestId: string;
+      expiresInDays?: 7 | 30 | 90 | 180;
+      scopes?: string[];
+    },
+    userContext: GatewayUserContext,
+  ): Promise<OfflineDelegationStatusView>;
   getDelegationRequest(requestId: string): Promise<OfflineDelegationStatusView>;
   getOfflineDelegation(grantId: string): Promise<OfflineDelegationDetailView>;
   revokeOfflineDelegation(grantId: string): Promise<void>;
