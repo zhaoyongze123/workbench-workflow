@@ -233,7 +233,7 @@ export function InboxPopover() {
           </Tabs>
         </div>
 
-        <ScrollArea className='[&_[data-slot=scroll-area-viewport]]:max-h-[420px]'>
+        <ScrollArea className='[&_[data-slot=scroll-area-viewport]]:max-h-[420px] [&_[data-slot=scroll-area-viewport]>div]:!block [&_[data-slot=scroll-area-viewport]>div]:min-w-0'>
           {inboxQuery.isPending ? (
             <div className='text-muted-foreground flex items-center justify-center gap-2 py-10 text-xs'>
               <Loader2 className='size-4 animate-spin' />
@@ -279,7 +279,7 @@ export function InboxPopover() {
                       </Badge>
                     </div>
 
-                    <p className='text-muted-foreground leading-relaxed whitespace-pre-line'>
+                    <p className='text-muted-foreground leading-relaxed break-words whitespace-pre-line [overflow-wrap:anywhere]'>
                       {item.content}
                     </p>
 
@@ -316,6 +316,7 @@ export function InboxPopover() {
                                 opt.value
                               return (
                                 <Button
+                                  className='h-auto max-w-full shrink justify-start py-1.5 text-left leading-snug break-words whitespace-normal [overflow-wrap:anywhere]'
                                   key={opt.value}
                                   onClick={() =>
                                     setSelectedOptions((prev) => ({

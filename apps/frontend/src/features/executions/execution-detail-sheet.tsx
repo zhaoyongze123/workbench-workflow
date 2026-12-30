@@ -287,7 +287,7 @@ export function ExecutionDetailSheet({
             </Alert>
           </div>
         ) : detail ? (
-          <div className='flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4'>
+          <div className='flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-5 py-4'>
             {!definitionSnapshot && (
               <Alert>
                 <AlertTitle>本次运行没有保存流程快照</AlertTitle>
@@ -561,19 +561,19 @@ export function PendingInterventionCard({
   })
 
   return (
-    <Alert className='border-amber-500/40 bg-amber-500/5'>
+    <Alert className='min-w-0 border-amber-500/40 bg-amber-500/5'>
       <MessageSquareMore className='size-4 text-amber-600' />
-      <AlertTitle className='flex items-center justify-between gap-2'>
-        <span>
+      <AlertTitle className='line-clamp-none flex min-w-0 flex-wrap items-center justify-between gap-2'>
+        <span className='min-w-0 break-words'>
           等待人工确认 · {intervention.nodeId || intervention.agentCode}（第{' '}
           {intervention.round} 轮）
         </span>
-        <Badge className='text-[10px]' variant='secondary'>
+        <Badge className='shrink-0 text-[10px]' variant='secondary'>
           复用原会话
         </Badge>
       </AlertTitle>
-      <AlertDescription className='mt-2 flex flex-col gap-2.5'>
-        <p className='text-foreground text-xs leading-relaxed whitespace-pre-wrap'>
+      <AlertDescription className='mt-2 flex w-full min-w-0 flex-col gap-2.5'>
+        <p className='text-foreground w-full text-xs leading-relaxed break-words whitespace-pre-wrap [overflow-wrap:anywhere]'>
           {intervention.question}
         </p>
 
@@ -585,11 +585,12 @@ export function PendingInterventionCard({
         ) : (
           <>
             {intervention.options.length > 0 && (
-              <div className='flex flex-wrap gap-1.5'>
+              <div className='flex w-full min-w-0 flex-wrap gap-1.5'>
                 {intervention.options.map((opt) => {
                   const active = selectedOption === opt.value
                   return (
                     <Button
+                      className='h-auto max-w-full shrink justify-start py-1.5 text-left leading-snug break-words whitespace-normal [overflow-wrap:anywhere]'
                       key={opt.value}
                       onClick={() =>
                         setSelectedOption(active ? '' : opt.value)
@@ -607,6 +608,7 @@ export function PendingInterventionCard({
 
             {intervention.allowCustomInput && (
               <Textarea
+                className='w-full min-w-0'
                 onChange={(e) => setCustomInput(e.target.value)}
                 placeholder={
                   intervention.inputPlaceholder ??
