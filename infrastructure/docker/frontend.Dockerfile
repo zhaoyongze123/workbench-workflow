@@ -21,4 +21,4 @@ FROM nginx:1.27-alpine AS runtime
 COPY infrastructure/docker/nginx/default.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /app/apps/frontend/dist /usr/share/nginx/html
 
-EXPOSE 80
+EXPOSE 3109
