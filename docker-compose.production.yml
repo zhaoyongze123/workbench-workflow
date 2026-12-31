@@ -61,7 +61,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: "3000"
-      CONDUCTOR_URL: http://conductor:8080/api
+      CONDUCTOR_URL: http://conductor:8080
       DATABASE_URL: postgres://${POSTGRES_USER:-workflow}:${POSTGRES_PASSWORD:-workflow}@postgres:5432/${POSTGRES_DB:-workbench_workflow}
       ARTIFACT_LOCAL_DIR: /app/artifacts
     volumes:
