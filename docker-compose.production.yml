@@ -92,7 +92,10 @@ services:
     ports:
       - "${WORKFLOW_BIND_ADDRESS:-127.0.0.1}:${WORKFLOW_HTTP_PORT:-3109}:80"
     networks:
-      - workflow_net
+      workflow_net:
+      workbench:
+        aliases:
+          - workbench-workflow
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:80/"]
       interval: 15s
@@ -103,6 +106,9 @@ services:
 networks:
   workflow_net:
     driver: bridge
+  workbench:
+    external: true
+    name: workbench-apps
 
 volumes:
   workflow_pg_data:
