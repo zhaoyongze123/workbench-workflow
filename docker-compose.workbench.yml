@@ -1,0 +1,15 @@
+# 叠加到 docker-compose.production.yml，接入 Workbench 网关所在的已有 Docker 网络。
+# 仅 frontend（Nginx 统一入口）接入共享网络，并通过唯一别名 workbench-workflow 避免与其他应用的 frontend 服务名冲突；
+# postgres / conductor / backend 仍完全隔离在内部 workflow_net 中。
+services:
+  frontend:
+    networks:
+      workflow_net:
+      workbench:
+        aliases:
+          - workbench-workflow
+
+networks:
+  workbench:
+    external: true
+    name: "${WORKFLOW_WORKBENCH_NETWORK:?Set WORKFLOW_WORKBENCH_NETWORK to the existing Workbench gateway network}"
