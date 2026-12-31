@@ -1,0 +1,16 @@
+.git
+.github
+.claude
+.trae
+.screenshots
+node_modules
+**/node_modules
+**/dist
+**/.tanstack
+**/.vitest-attachments
+**/__screenshots__
+**/test-results
+*.log
+.env
+apps/backend/.env
+artifacts

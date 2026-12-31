@@ -1,0 +1,109 @@
+name: workbench-workflow-production
+
+# 生产编排：4 服务架构（postgres / conductor / backend / frontend-nginx）
+# 仅 frontend 对宿主机暴露受限入口端口，其余服务全部隔离在内部 bridge 网络 workflow_net 内。
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-workbench_workflow}
+      POSTGRES_USER: ${POSTGRES_USER:-workflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-workflow}
+    volumes:
+      - workflow_pg_data:/var/lib/postgresql/data
+    networks:
+      - workflow_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-workflow} -d ${POSTGRES_DB:-workbench_workflow}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  conductor:
+    image: conductoross/conductor:3.34.12
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CONFIG_PROP: config-postgres.production.properties
+      JAVA_OPTS: -Dpolyglot.engine.WarnInterpreterOnly=false
+      conductor.app.ownerEmailMandatory: "false"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-workbench_workflow}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-workflow}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-workflow}
+    volumes:
+      - ./infrastructure/docker/conductor/config-postgres.production.properties:/app/config/config-postgres.production.properties:ro
+    networks:
+      - workflow_net
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  backend:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/backend.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      conductor:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      CONDUCTOR_URL: http://conductor:8080/api
+      DATABASE_URL: postgres://${POSTGRES_USER:-workflow}:${POSTGRES_PASSWORD:-workflow}@postgres:5432/${POSTGRES_DB:-workbench_workflow}
+      ARTIFACT_LOCAL_DIR: /app/artifacts
+    volumes:
+      - workflow_artifacts:/app/artifacts
+    networks:
+      - workflow_net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+
+  frontend:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/frontend.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${WORKFLOW_BIND_ADDRESS:-127.0.0.1}:${WORKFLOW_HTTP_PORT:-3109}:80"
+    networks:
+      - workflow_net
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:80/"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+networks:
+  workflow_net:
+    driver: bridge
+
+volumes:
+  workflow_pg_data:
+  workflow_artifacts:
