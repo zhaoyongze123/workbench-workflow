@@ -302,9 +302,21 @@ export class PlatformEventsService implements OnModuleInit, OnModuleDestroy {
       );
     });
 
+    const platformManaged = remoteSubs.find(
+      (sub) =>
+        (sub.managedBy === 'contract' || sub.managedBy === 'admin') &&
+        sub.sourceApp === sourceApp &&
+        sub.eventKey === eventKey &&
+        sub.version === version,
+    );
+    if (platformManaged) {
+      return;
+    }
+
     const remoteMatch = remoteSubs.find(
       (sub) =>
         sub.managedBy !== 'contract' &&
+        sub.managedBy !== 'admin' &&
         sub.sourceApp === sourceApp &&
         sub.eventKey === eventKey &&
         sub.version === version,

@@ -280,4 +280,33 @@ describe('PlatformEventsService & EventReceiverController', () => {
     const hit = await service.waitForAgentRunTerminal('run-early-1', 50);
     expect(hit).toBe(true);
   });
+
+  it('skips subscribe and update when platform-managed admin subscription exists', async () => {
+    const { db } = createInboxDbMock();
+    const subscribePlatformEventV1 = vi.fn();
+    const updatePlatformEventSubscription = vi.fn();
+    const platform = {
+      listPlatformEventSubscriptions: vi.fn().mockResolvedValue([
+        {
+          id: 'sub-admin-1',
+          revision: '1',
+          sourceApp: 'oa123456',
+          eventKey: 'approval.approved',
+          version: 1,
+          enabled: true,
+          paused: false,
+          available: true,
+          managedBy: 'admin',
+        },
+      ]),
+      subscribePlatformEventV1,
+      updatePlatformEventSubscription,
+    } as unknown as WorkbenchPlatformPort;
+
+    const service = new PlatformEventsService(db as never, platform);
+    await service.reconcileSubscription('oa123456', 'approval.approved', 1);
+
+    expect(subscribePlatformEventV1).not.toHaveBeenCalled();
+    expect(updatePlatformEventSubscription).not.toHaveBeenCalled();
+  });
 });

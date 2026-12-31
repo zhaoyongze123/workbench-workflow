@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  BadGatewayException,
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -162,6 +163,33 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     if (this.timer) clearInterval(this.timer);
   }
 
+  private async reconcileEventSubscription(
+    sourceApp: string,
+    eventKey: string,
+    version: number,
+    strict: boolean,
+  ): Promise<void> {
+    if (!this.platformEvents) return;
+    try {
+      await this.platformEvents.reconcileSubscription(
+        sourceApp,
+        eventKey,
+        version,
+      );
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.logger.error(
+        `同步平台事件订阅失败 ${sourceApp}/${eventKey}@${version}: ${msg}`,
+      );
+      if (strict) {
+        throw new BadGatewayException({
+          code: 'EVENT_SUBSCRIPTION_SYNC_FAILED',
+          message: `同步 Workbench 事件订阅失败（${sourceApp}/${eventKey}@${version}）：${msg}`,
+        });
+      }
+    }
+  }
+
   async listGlobal(
     workflowId?: string,
     currentUser?: WorkbenchUserIdentity,
@@ -242,9 +270,20 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     });
     if (created.type === 'event') {
       const evCfg = eventConfigSchema.parse(created.config);
-      await this.platformEvents
-        ?.reconcileSubscription(evCfg.sourceApp, evCfg.eventKey, evCfg.version)
-        .catch(() => {});
+      try {
+        await this.reconcileEventSubscription(
+          evCfg.sourceApp,
+          evCfg.eventKey,
+          evCfg.version,
+          true,
+        );
+      } catch (error) {
+        await this.db
+          .delete(workflowTriggers)
+          .where(eq(workflowTriggers.id, created.id))
+          .catch(() => {});
+        throw error;
+      }
     }
     return created;
   }
@@ -302,13 +341,12 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
       const prevCfg = eventConfigSchema.safeParse(existing.trigger.config);
       const nextCfg = eventConfigSchema.safeParse(updated.config);
       if (prevCfg.success) {
-        await this.platformEvents
-          ?.reconcileSubscription(
-            prevCfg.data.sourceApp,
-            prevCfg.data.eventKey,
-            prevCfg.data.version,
-          )
-          .catch(() => {});
+        await this.reconcileEventSubscription(
+          prevCfg.data.sourceApp,
+          prevCfg.data.eventKey,
+          prevCfg.data.version,
+          true,
+        );
       }
       if (
         nextCfg.success &&
@@ -317,13 +355,12 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
           prevCfg.data.eventKey !== nextCfg.data.eventKey ||
           prevCfg.data.version !== nextCfg.data.version)
       ) {
-        await this.platformEvents
-          ?.reconcileSubscription(
-            nextCfg.data.sourceApp,
-            nextCfg.data.eventKey,
-            nextCfg.data.version,
-          )
-          .catch(() => {});
+        await this.reconcileEventSubscription(
+          nextCfg.data.sourceApp,
+          nextCfg.data.eventKey,
+          nextCfg.data.version,
+          true,
+        );
       }
     }
     return updated;
@@ -348,13 +385,12 @@ export class TriggersService implements OnModuleInit, OnModuleDestroy {
     if (existing.trigger.type === 'event') {
       const evCfg = eventConfigSchema.safeParse(existing.trigger.config);
       if (evCfg.success) {
-        await this.platformEvents
-          ?.reconcileSubscription(
-            evCfg.data.sourceApp,
-            evCfg.data.eventKey,
-            evCfg.data.version,
-          )
-          .catch(() => {});
+        await this.reconcileEventSubscription(
+          evCfg.data.sourceApp,
+          evCfg.data.eventKey,
+          evCfg.data.version,
+          false,
+        );
       }
     }
   }

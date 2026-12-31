@@ -182,6 +182,46 @@ export interface TriggerRecordView {
   createdAt: string
 }
 
+export interface PlatformEventCatalogItem {
+  sourceApp: string
+  eventKey: string
+  version: number
+  name?: string
+  description?: string
+  payloadSchema?: Record<string, unknown>
+}
+
+export interface PlatformEventSubscriptionItem {
+  id: string
+  revision: string
+  sourceApp: string
+  eventKey: string
+  version: number
+  name?: string
+  enabled: boolean
+  paused: boolean
+  available: boolean
+  managedBy?: string
+}
+
+export function listEventCatalog(
+  signal?: AbortSignal
+): Promise<PlatformEventCatalogItem[]> {
+  return apiRequest<PlatformEventCatalogItem[]>(
+    '/api/workbench/events/catalog',
+    { signal }
+  )
+}
+
+export function listEventSubscriptions(
+  signal?: AbortSignal
+): Promise<PlatformEventSubscriptionItem[]> {
+  return apiRequest<PlatformEventSubscriptionItem[]>(
+    '/api/workbench/events/subscriptions',
+    { signal }
+  )
+}
+
 export function listTriggers(workflowId?: string): Promise<TriggerView[]> {
   const query = workflowId ? `?workflowId=${encodeURIComponent(workflowId)}` : ''
   return apiRequest<TriggerView[]>(`/api/triggers${query}`)

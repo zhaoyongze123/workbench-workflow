@@ -3,6 +3,148 @@ import type { JsonValue, SchemaField } from '@workbench-workflow/contracts'
 export type TriggerType = 'manual' | 'schedule' | 'webhook' | 'event'
 export type ScheduleMode = 'daily' | 'weekdays' | 'weekly' | 'hourly' | 'custom'
 export type MappingSource = 'payload' | 'literal' | 'unmapped'
+export type EventFilterOp = 'eq' | 'in' | 'exists'
+
+export interface EventFilterRow {
+  field: string
+  op: EventFilterOp
+  value: string
+}
+
+export interface EventTriggerState {
+  sourceApp: string
+  eventKey: string
+  version: string
+  filters: EventFilterRow[]
+}
+
+export interface EventPayloadFieldMeta {
+  name: string
+  label: string
+  description: string
+  placeholder?: string
+  type: 'string' | 'number' | 'boolean'
+  enumValues?: Array<string | number | boolean>
+}
+
+const KNOWN_EVENT_FIELD_META: Record<
+  string,
+  Omit<EventPayloadFieldMeta, 'name' | 'type' | 'enumValues'>
+> = {
+  approvalId: {
+    label: '审批单 ID',
+    description: '审批实例唯一标识',
+    placeholder: '输入审批单 ID',
+  },
+  templateId: {
+    label: '审批模板 ID',
+    description: '审批模板的内部唯一 ID',
+    placeholder: '输入审批模板 ID',
+  },
+  templateCode: {
+    label: '审批模板编码',
+    description: '用于按模板筛选，例如请假或采购结算模板编码',
+    placeholder: '例如：tpl_procurement_payment',
+  },
+  category: {
+    label: '审批分类',
+    description: '模板所属业务分类，例如人事行政、财务采购',
+    placeholder: '例如：财务采购',
+  },
+  runId: {
+    label: '运行 ID',
+    description: 'Agent 运行实例唯一标识',
+    placeholder: '输入运行 ID',
+  },
+  agentId: {
+    label: 'Agent ID',
+    description: '执行任务的 Agent 标识',
+    placeholder: '输入 Agent ID',
+  },
+  status: {
+    label: '状态',
+    description: '事件对应的业务状态',
+    placeholder: '输入状态值',
+  },
+  userId: {
+    label: '用户 ID',
+    description: '相关成员唯一标识',
+    placeholder: '输入用户 ID',
+  },
+  workspaceId: {
+    label: '工作空间 ID',
+    description: '所属工作空间标识',
+    placeholder: '输入工作空间 ID',
+  },
+  surveyId: {
+    label: '问卷 ID',
+    description: '问卷唯一标识',
+    placeholder: '输入问卷 ID',
+  },
+  formId: {
+    label: '表单 ID',
+    description: '表单唯一标识',
+    placeholder: '输入表单 ID',
+  },
+}
+
+export function extractEventPayloadFields(
+  payloadSchema?: Record<string, unknown>
+): EventPayloadFieldMeta[] {
+  if (
+    !payloadSchema ||
+    typeof payloadSchema !== 'object' ||
+    !('properties' in payloadSchema) ||
+    !payloadSchema.properties ||
+    typeof payloadSchema.properties !== 'object' ||
+    Array.isArray(payloadSchema.properties)
+  ) {
+    return []
+  }
+
+  const fields: EventPayloadFieldMeta[] = []
+  for (const [name, rawProp] of Object.entries(
+    payloadSchema.properties as Record<string, unknown>
+  )) {
+    const prop =
+      rawProp && typeof rawProp === 'object' && !Array.isArray(rawProp)
+        ? (rawProp as Record<string, unknown>)
+        : {}
+    const known = KNOWN_EVENT_FIELD_META[name]
+    const rawTitle =
+      typeof prop.title === 'string' && prop.title.trim()
+        ? prop.title.trim()
+        : null
+    const rawDesc =
+      typeof prop.description === 'string' && prop.description.trim()
+        ? prop.description.trim()
+        : null
+    const rawType = prop.type
+    const type: 'string' | 'number' | 'boolean' =
+      rawType === 'boolean'
+        ? 'boolean'
+        : rawType === 'number' || rawType === 'integer'
+          ? 'number'
+          : 'string'
+    const enumValues = Array.isArray(prop.enum)
+      ? prop.enum.filter(
+          (item): item is string | number | boolean =>
+            typeof item === 'string' ||
+            typeof item === 'number' ||
+            typeof item === 'boolean'
+        )
+      : undefined
+    fields.push({
+      name,
+      label: rawTitle ?? known?.label ?? name,
+      description: rawDesc ?? known?.description ?? '',
+      placeholder: known?.placeholder,
+      type,
+      ...(enumValues && enumValues.length > 0 ? { enumValues } : {}),
+    })
+  }
+  return fields
+}
 
 export interface TriggerInputState {
   source: MappingSource
@@ -95,6 +237,184 @@ export function defaultScheduleState(): ScheduleState {
     minute: '0',
     cron: '0 9 * * *',
     zoneId: 'Asia/Shanghai',
+  }
+}
+
+export function defaultEventState(): EventTriggerState {
+  return {
+    sourceApp: '',
+    eventKey: '',
+    version: '1',
+    filters: [],
+  }
+}
+
+function parseEventScalarText(raw: string): string | number | boolean {
+  const trimmed = raw.trim()
+  if (trimmed === 'true') return true
+  if (trimmed === 'false') return false
+  if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+    const parsed = Number(trimmed)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return trimmed
+}
+
+export function parseEventState(
+  config: Record<string, unknown>
+): EventTriggerState {
+  const sourceApp = typeof config.sourceApp === 'string' ? config.sourceApp : ''
+  const eventKey = typeof config.eventKey === 'string' ? config.eventKey : ''
+  const version =
+    typeof config.version === 'number' && Number.isInteger(config.version)
+      ? String(config.version)
+      : '1'
+  const filters: EventFilterRow[] = []
+  if (Array.isArray(config.filter)) {
+    for (const item of config.filter) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const record = item as {
+        field?: unknown
+        op?: unknown
+        value?: unknown
+      }
+      if (typeof record.field !== 'string') continue
+      if (record.op === 'eq') {
+        filters.push({
+          field: record.field,
+          op: 'eq',
+          value: record.value === undefined ? '' : String(record.value),
+        })
+      } else if (record.op === 'in' && Array.isArray(record.value)) {
+        filters.push({
+          field: record.field,
+          op: 'in',
+          value: record.value.map((v) => String(v)).join(', '),
+        })
+      } else if (record.op === 'exists') {
+        filters.push({
+          field: record.field,
+          op: 'exists',
+          value: record.value === false ? 'false' : 'true',
+        })
+      }
+    }
+  }
+  return { sourceApp, eventKey, version, filters }
+}
+
+export function buildEventTriggerPayload(state: EventTriggerState): {
+  sourceApp: string
+  eventKey: string
+  version: number
+  filter?: Array<
+    | { field: string; op: 'eq'; value: string | number | boolean }
+    | { field: string; op: 'in'; value: Array<string | number | boolean> }
+    | { field: string; op: 'exists'; value: boolean }
+  >
+  error: string | null
+} {
+  const sourceApp = state.sourceApp.trim()
+  const eventKey = state.eventKey.trim()
+  if (!sourceApp || sourceApp.length > 128) {
+    return {
+      sourceApp,
+      eventKey,
+      version: 1,
+      error: '请填写来源应用标识（sourceApp，1–128 字符）',
+    }
+  }
+  if (!eventKey || eventKey.length > 128) {
+    return {
+      sourceApp,
+      eventKey,
+      version: 1,
+      error: '请填写事件标识（eventKey，1–128 字符）',
+    }
+  }
+  const versionRaw = state.version.trim()
+  if (!/^[1-9]\d*$/.test(versionRaw)) {
+    return {
+      sourceApp,
+      eventKey,
+      version: 1,
+      error: '事件版本必须是正整数（例如 1）',
+    }
+  }
+  const version = Number(versionRaw)
+  if (!Number.isSafeInteger(version) || version < 1 || version > 2147483647) {
+    return {
+      sourceApp,
+      eventKey,
+      version: 1,
+      error: '事件版本超出有效范围',
+    }
+  }
+  if (state.filters.length > 12) {
+    return {
+      sourceApp,
+      eventKey,
+      version,
+      error: '过滤条件最多支持 12 条',
+    }
+  }
+  const filter: Array<
+    | { field: string; op: 'eq'; value: string | number | boolean }
+    | { field: string; op: 'in'; value: Array<string | number | boolean> }
+    | { field: string; op: 'exists'; value: boolean }
+  > = []
+  for (let i = 0; i < state.filters.length; i += 1) {
+    const row = state.filters[i]
+    const field = row.field.trim()
+    if (!field || field.length > 128) {
+      return {
+        sourceApp,
+        eventKey,
+        version,
+        error: `第 ${i + 1} 条过滤条件请填写有效的字段名`,
+      }
+    }
+    if (row.op === 'exists') {
+      filter.push({
+        field,
+        op: 'exists',
+        value: row.value !== 'false',
+      })
+      continue
+    }
+    if (row.op === 'in') {
+      const items = row.value
+        .split(/[,，]/)
+        .map((item) => item.trim())
+        .filter(Boolean)
+        .map(parseEventScalarText)
+      if (items.length === 0 || items.length > 32) {
+        return {
+          sourceApp,
+          eventKey,
+          version,
+          error: `第 ${i + 1} 条过滤条件请填写 1–32 个逗号分隔值`,
+        }
+      }
+      filter.push({ field, op: 'in', value: items })
+      continue
+    }
+    if (!row.value.trim()) {
+      return {
+        sourceApp,
+        eventKey,
+        version,
+        error: `第 ${i + 1} 条过滤条件请填写匹配值`,
+      }
+    }
+    filter.push({ field, op: 'eq', value: parseEventScalarText(row.value) })
+  }
+  return {
+    sourceApp,
+    eventKey,
+    version,
+    ...(filter.length > 0 ? { filter } : {}),
+    error: null,
   }
 }
 
@@ -407,7 +727,13 @@ export function describeTriggerInputs(trigger: {
       lines.push(`${key} 已映射`)
     }
   }
-  if (lines.length === 0) lines.push('请求内容直接作为工作流输入')
+  if (lines.length === 0) {
+    lines.push(
+      trigger.type === 'event'
+        ? '事件载荷直接作为工作流输入'
+        : '请求内容直接作为工作流输入'
+    )
+  }
   return lines
 }
 

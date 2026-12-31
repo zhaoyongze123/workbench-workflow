@@ -163,7 +163,7 @@ export function StartTriggerSection({
       <div className='flex items-center justify-between gap-2'>
         <div className='flex items-center gap-1.5'>
           <h3 className='text-xs font-medium'>触发方式</h3>
-          <InfoTooltip content='支持配置定时调度、Webhook 外部调用或手动触发，自动启动正式运行。' />
+          <InfoTooltip content='支持配置平台事件、定时调度或手动触发，自动启动正式运行。' />
         </div>
         <div className='flex shrink-0 items-center gap-1'>
           <Button
@@ -196,7 +196,7 @@ export function StartTriggerSection({
       {!canCreate && (
         <p className='text-xs text-muted-foreground'>
           {publishedVersion === null
-            ? '发布流程后，可在此添加定时、Webhook 或手动触发方式。'
+            ? '发布流程后，可在此添加平台事件、定时或手动触发方式。'
             : '当前工作流已停用，启用后可添加或接收触发请求。'}
         </p>
       )}
